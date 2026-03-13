@@ -23,9 +23,7 @@ receiver.app.get('/health', (req, res) => {
 
 receiver.app.get('/api/users/sync', async (req, res) => {
   try {
-    const result = await app.client.users.list({
-      token: process.env.SLACK_BOT_TOKEN,
-    });
+    const result = await app.client.users.list({ token: process.env.SLACK_BOT_TOKEN });
     const users = result.members.filter(u => !u.is_bot && !u.deleted);
     for (const user of users) {
       await pool.query(
@@ -36,6 +34,26 @@ receiver.app.get('/api/users/sync', async (req, res) => {
       );
     }
     res.json({ synced: users.length });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.get('/api/users', async (req, res) => {
+  try {
+    const result = await pool.query('SELECT * FROM users ORDER BY name');
+    res.json({ users: result.rows });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.get('/api/surveys', async (req, res) => {
+  try {
+    const result = await pool.query('SELECT * FROM surveys ORDER BY created_at DESC');
+    res.json({ surveys: result.rows });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: error.message });
@@ -71,7 +89,7 @@ receiver.app.post('/api/surveys/:id/send', async (req, res) => {
           type: 'section',
           text: {
             type: 'mrkdwn',
-            text: `*${survey.title}*\nTu opinión es importante. Por favor responde estas preguntas:`,
+            text: `*${survey.title}*\nTu opinión es importante. Por favor responde estas preguntas del 1 al 10:`,
           },
         },
         { type: 'divider' },
@@ -81,13 +99,26 @@ receiver.app.post('/api/surveys/:id/send', async (req, res) => {
           accessory: {
             type: 'static_select',
             action_id: `answer_${i}`,
-            placeholder: { type: 'plain_text', text: 'Selecciona una opción' },
-            options: [1, 2, 3, 4, 5].map(n => ({
+            placeholder: { type: 'plain_text', text: 'Selecciona' },
+            options: [1,2,3,4,5,6,7,8,9,10].map(n => ({
               text: { type: 'plain_text', text: `${n}` },
               value: `${n}`,
             })),
           },
         })),
+        { type: 'divider' },
+        {
+          type: 'actions',
+          elements: [
+            {
+              type: 'button',
+              text: { type: 'plain_text', text: '📩 Enviar respuestas' },
+              style: 'primary',
+              action_id: 'submit_survey',
+              value: `${id}`,
+            },
+          ],
+        },
       ];
       await app.client.chat.postMessage({
         token: process.env.SLACK_BOT_TOKEN,
@@ -106,10 +137,7 @@ receiver.app.post('/api/surveys/:id/send', async (req, res) => {
 receiver.app.get('/api/surveys/:id/results', async (req, res) => {
   try {
     const { id } = req.params;
-    const surveyResult = await pool.query(
-      'SELECT * FROM surveys WHERE id = $1',
-      [id]
-    );
+    const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [id]);
     if (surveyResult.rows.length === 0) {
       return res.status(404).json({ error: 'Encuesta no encontrada' });
     }
@@ -135,61 +163,45 @@ const app = new App({
   receiver,
 });
 
-app.action(/answer_\d+/, async ({ ack, body, action, client }) => {
+app.action(/answer_\d+/, async ({ ack }) => {
+  await ack();
+});
+
+app.action('submit_survey', async ({ ack, body, action, client }) => {
   await ack();
   const userId = body.user.id;
-  const actionId = action.action_id;
-  const value = action.selected_option.value;
+  const surveyId = action.value;
 
-  // Leer el surveyId del título del mensaje original
-  const messageText = body.message?.text || '';
-  const surveyRes = await pool.query(
-    'SELECT id, questions FROM surveys WHERE title = $1',
-    [messageText]
-  );
-  if (surveyRes.rows.length === 0) return;
-  const surveyId = surveyRes.rows[0].id;
-  const totalQuestions = surveyRes.rows[0].questions.length;
-
-  await pool.query(
-    `INSERT INTO responses (survey_id, user_id, answers)
-     VALUES ($1, $2, $3)`,
-    [surveyId, userId, JSON.stringify({ [actionId]: value })]
-  );
-
-  const userResponses = await pool.query(
-    'SELECT answers FROM responses WHERE survey_id = $1 AND user_id = $2',
-    [surveyId, userId]
-  );
-
-  if (userResponses.rows.length === totalQuestions) {
-    await client.chat.postMessage({
-      channel: userId,
-      text: '¡Gracias por tu feedback! 🎉 Tus respuestas han sido registradas.',
-    });
+  const stateValues = body.state?.values || {};
+  const answers = {};
+  for (const blockId of Object.keys(stateValues)) {
+    const block = stateValues[blockId];
+    for (const actionId of Object.keys(block)) {
+      if (actionId.startsWith('answer_')) {
+        const selected = block[actionId]?.selected_option?.value;
+        if (selected) answers[actionId] = selected;
+      }
+    }
   }
 
-  console.log(`Respuesta guardada: ${userId} - survey ${surveyId} - ${actionId}: ${value}`);
-});
-
-receiver.app.get('/api/users', async (req, res) => {
-  try {
-    const result = await pool.query('SELECT * FROM users ORDER BY name');
-    res.json({ users: result.rows });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
+  for (const [actionId, value] of Object.entries(answers)) {
+    await pool.query(
+      `INSERT INTO responses (survey_id, user_id, answers) VALUES ($1, $2, $3)`,
+      [surveyId, userId, JSON.stringify({ [actionId]: value })]
+    );
   }
-});
 
-receiver.app.get('/api/surveys', async (req, res) => {
-  try {
-    const result = await pool.query('SELECT * FROM surveys ORDER BY created_at DESC');
-    res.json({ surveys: result.rows });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
-  }
+  await client.chat.delete({
+    channel: body.channel.id,
+    ts: body.message.ts,
+  });
+
+  await client.chat.postMessage({
+    channel: userId,
+    text: '¡Gracias por tu feedback! 🎉 Tus respuestas han sido registradas.',
+  });
+
+  console.log(`Survey ${surveyId} completado por ${userId}: ${JSON.stringify(answers)}`);
 });
 
 (async () => {
