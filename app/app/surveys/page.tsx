@@ -61,11 +61,27 @@ export default function SurveysPage() {
   const [surveys, setSurveys] = useState<any[]>([]);
   const [sending, setSending] = useState(false);
   const [selectedSurvey, setSelectedSurvey] = useState<number | null>(null);
-  const [userIds, setUserIds] = useState('');
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [users, setUsers] = useState<any[]>([]);
+  const [groups, setGroups] = useState<any[]>([]);
   const [showSendModal, setShowSendModal] = useState(false);
   const [openCategory, setOpenCategory] = useState<string | null>('Engagement');
 
-  useEffect(() => { loadSurveys(); }, []);
+  useEffect(() => { 
+    loadSurveys(); 
+    loadUsers();
+    loadGroups();
+  }, []);
+
+  const loadUsers = async () => {
+    const res = await api.get('/api/users');
+    setUsers(res.data.users);
+  };
+
+  const loadGroups = async () => {
+    const res = await api.get('/api/groups');
+    setGroups(res.data.groups);
+  };
 
   const loadSurveys = async () => {
     const res = await api.get('/api/surveys');
@@ -112,13 +128,12 @@ export default function SurveysPage() {
   };
 
   const sendSurvey = async () => {
-    if (!selectedSurvey) return;
+    if (!selectedSurvey || selectedUserIds.length === 0) return;
     setSending(true);
-    const ids = userIds.split(',').map(id => id.trim()).filter(Boolean);
-    await api.post(`/api/surveys/${selectedSurvey}/send`, { user_ids: ids });
+    await api.post(`/api/surveys/${selectedSurvey}/send`, { user_ids: selectedUserIds });
     setSending(false);
     setShowSendModal(false);
-    setUserIds('');
+    setSelectedUserIds([]);
     alert('Encuesta enviada por Slack ✅');
   };
 
@@ -241,17 +256,65 @@ export default function SurveysPage() {
         {/* MODAL ENVIAR */}
         {showSendModal && (
           <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-            <div className="bg-white rounded-xl p-6 w-full max-w-md">
+            <div className="bg-white rounded-xl p-6 w-full max-w-md max-h-[80vh] overflow-y-auto">
               <h2 className="font-bold text-gray-800 mb-4">Enviar encuesta</h2>
-              <input
-                className="w-full border rounded-lg p-2 mb-4 text-gray-800"
-                placeholder="IDs de usuarios separados por coma"
-                value={userIds}
-                onChange={e => setUserIds(e.target.value)}
-              />
+
+              {/* GRUPOS */}
+              {groups.length > 0 && (
+                <div className="mb-4">
+                  <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Grupos</p>
+                  <div className="divide-y border rounded-lg">
+                    {groups.map(g => (
+                      <label key={g.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          className="accent-blue-600"
+                          onChange={e => {
+                            const ids = g.member_ids || [];
+                            if (e.target.checked) {
+                              setSelectedUserIds(prev => [...new Set([...prev, ...ids])]);
+                            } else {
+                              setSelectedUserIds(prev => prev.filter(id => !ids.includes(id)));
+                            }
+                          }}
+                        />
+                        <span className="text-gray-700 text-sm font-medium">{g.name}</span>
+                        <span className="text-gray-400 text-xs">{g.member_ids?.length} miembros</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* USUARIOS INDIVIDUALES */}
+              <div className="mb-4">
+                <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Usuarios individuales</p>
+                <div className="divide-y border rounded-lg max-h-48 overflow-y-auto">
+                  {users.map(u => (
+                    <label key={u.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="accent-blue-600"
+                        checked={selectedUserIds.includes(u.id)}
+                        onChange={e => {
+                          if (e.target.checked) {
+                            setSelectedUserIds(prev => [...prev, u.id]);
+                          } else {
+                            setSelectedUserIds(prev => prev.filter(id => id !== u.id));
+                          }
+                        }}
+                      />
+                      <span className="text-gray-700 text-sm">{u.name}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <p className="text-sm text-gray-500 mb-4">{selectedUserIds.length} destinatario{selectedUserIds.length !== 1 ? 's' : ''} seleccionado{selectedUserIds.length !== 1 ? 's' : ''}</p>
+
               <div className="flex gap-2">
-                <button onClick={() => setShowSendModal(false)} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg">Cancelar</button>
-                <button onClick={sendSurvey} disabled={sending} className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg disabled:opacity-50">
+                <button onClick={() => { setShowSendModal(false); setSelectedUserIds([]); }} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg">Cancelar</button>
+                <button onClick={sendSurvey} disabled={sending || selectedUserIds.length === 0} className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg disabled:opacity-50">
                   {sending ? 'Enviando...' : 'Enviar por Slack'}
                 </button>
               </div>

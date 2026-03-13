@@ -204,6 +204,38 @@ app.action('submit_survey', async ({ ack, body, action, client }) => {
   console.log(`Survey ${surveyId} completado por ${userId}: ${JSON.stringify(answers)}`);
 });
 
+receiver.app.get("/api/groups", async (req, res) => {
+  try {
+    const result = await pool.query("SELECT * FROM groups ORDER BY name");
+    res.json({ groups: result.rows });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.post("/api/groups", async (req, res) => {
+  try {
+    const { name, member_ids } = req.body;
+    const result = await pool.query(
+      "INSERT INTO groups (name, member_ids) VALUES ($1, $2) RETURNING *",
+      [name, member_ids]
+    );
+    res.json(result.rows[0]);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.delete("/api/groups/:id", async (req, res) => {
+  try {
+    await pool.query("DELETE FROM groups WHERE id = $1", [req.params.id]);
+    res.json({ deleted: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+
 (async () => {
   try {
     await app.start(process.env.PORT || 3001);
