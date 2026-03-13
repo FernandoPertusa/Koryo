@@ -138,9 +138,18 @@ const app = new App({
 app.action(/answer_\d+/, async ({ ack, body, action, client }) => {
   await ack();
   const userId = body.user.id;
-  const surveyId = 1;
   const actionId = action.action_id;
   const value = action.selected_option.value;
+
+  // Leer el surveyId del título del mensaje original
+  const messageText = body.message?.text || '';
+  const surveyRes = await pool.query(
+    'SELECT id, questions FROM surveys WHERE title = $1',
+    [messageText]
+  );
+  if (surveyRes.rows.length === 0) return;
+  const surveyId = surveyRes.rows[0].id;
+  const totalQuestions = surveyRes.rows[0].questions.length;
 
   await pool.query(
     `INSERT INTO responses (survey_id, user_id, answers)
@@ -148,7 +157,6 @@ app.action(/answer_\d+/, async ({ ack, body, action, client }) => {
     [surveyId, userId, JSON.stringify({ [actionId]: value })]
   );
 
-  const totalQuestions = 3;
   const userResponses = await pool.query(
     'SELECT answers FROM responses WHERE survey_id = $1 AND user_id = $2',
     [surveyId, userId]
@@ -161,7 +169,7 @@ app.action(/answer_\d+/, async ({ ack, body, action, client }) => {
     });
   }
 
-  console.log(`Respuesta guardada: ${userId} - ${actionId}: ${value}`);
+  console.log(`Respuesta guardada: ${userId} - survey ${surveyId} - ${actionId}: ${value}`);
 });
 
 receiver.app.get('/api/users', async (req, res) => {
