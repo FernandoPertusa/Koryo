@@ -57,12 +57,12 @@ export default function ResultsPage() {
                 <div key={key} className="mb-6">
                   <div className="flex justify-between mb-1">
                     <span className="text-gray-700 font-medium">{questionText}</span>
-                    <span className="text-gray-500">{avg.toFixed(1)} / 5</span>
+                    <span className="text-gray-500">{avg.toFixed(1)} / 10</span>
                   </div>
                   <div className="w-full bg-gray-200 rounded-full h-3">
                     <div
                       className="bg-blue-600 h-3 rounded-full"
-                      style={{ width: `${(avg / 5) * 100}%` }}
+                      style={{ width: `${(avg / 10) * 100}%` }}
                     />
                   </div>
                 </div>
