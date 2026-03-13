@@ -164,6 +164,26 @@ app.action(/answer_\d+/, async ({ ack, body, action, client }) => {
   console.log(`Respuesta guardada: ${userId} - ${actionId}: ${value}`);
 });
 
+receiver.app.get('/api/users', async (req, res) => {
+  try {
+    const result = await pool.query('SELECT * FROM users ORDER BY name');
+    res.json({ users: result.rows });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.get('/api/surveys', async (req, res) => {
+  try {
+    const result = await pool.query('SELECT * FROM surveys ORDER BY created_at DESC');
+    res.json({ surveys: result.rows });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 (async () => {
   try {
     await app.start(process.env.PORT || 3001);
