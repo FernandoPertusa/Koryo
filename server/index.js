@@ -42,6 +42,20 @@ receiver.app.get('/api/users/sync', async (req, res) => {
   }
 });
 
+receiver.app.post('/api/surveys', async (req, res) => {
+  try {
+    const { title, questions } = req.body;
+    const result = await pool.query(
+      'INSERT INTO surveys (title, questions) VALUES ($1, $2) RETURNING id',
+      [title, JSON.stringify(questions)]
+    );
+    res.json({ id: result.rows[0].id });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 receiver.app.post('/api/surveys/:id/send', async (req, res) => {
   try {
     const { id } = req.params;
@@ -92,11 +106,23 @@ receiver.app.post('/api/surveys/:id/send', async (req, res) => {
 receiver.app.get('/api/surveys/:id/results', async (req, res) => {
   try {
     const { id } = req.params;
-    const result = await pool.query(
+    const surveyResult = await pool.query(
+      'SELECT * FROM surveys WHERE id = $1',
+      [id]
+    );
+    if (surveyResult.rows.length === 0) {
+      return res.status(404).json({ error: 'Encuesta no encontrada' });
+    }
+    const survey = surveyResult.rows[0];
+    const responsesResult = await pool.query(
       'SELECT answers FROM responses WHERE survey_id = $1',
       [id]
     );
-    res.json({ responses: result.rows });
+    res.json({
+      title: survey.title,
+      questions: survey.questions,
+      responses: responsesResult.rows,
+    });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: error.message });
@@ -109,32 +135,33 @@ const app = new App({
   receiver,
 });
 
-app.action(/answer_\d+/, async ({ ack, body, action }) => {
+app.action(/answer_\d+/, async ({ ack, body, action, client }) => {
   await ack();
   const userId = body.user.id;
   const surveyId = 1;
   const actionId = action.action_id;
   const value = action.selected_option.value;
+
   await pool.query(
     `INSERT INTO responses (survey_id, user_id, answers)
      VALUES ($1, $2, $3)`,
     [surveyId, userId, JSON.stringify({ [actionId]: value })]
   );
-  console.log(`Respuesta guardada: ${userId} - ${actionId}: ${value}`);
-});
 
-receiver.app.post('/api/surveys', async (req, res) => {
-  try {
-    const { title, questions } = req.body;
-    const result = await pool.query(
-      'INSERT INTO surveys (title, questions) VALUES ($1, $2) RETURNING id',
-      [title, JSON.stringify(questions)]
-    );
-    res.json({ id: result.rows[0].id });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
+  const totalQuestions = 3;
+  const userResponses = await pool.query(
+    'SELECT answers FROM responses WHERE survey_id = $1 AND user_id = $2',
+    [surveyId, userId]
+  );
+
+  if (userResponses.rows.length === totalQuestions) {
+    await client.chat.postMessage({
+      channel: userId,
+      text: '¡Gracias por tu feedback! 🎉 Tus respuestas han sido registradas.',
+    });
   }
+
+  console.log(`Respuesta guardada: ${userId} - ${actionId}: ${value}`);
 });
 
 (async () => {

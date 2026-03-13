@@ -4,23 +4,25 @@ import api from '../lib/api';
 
 export default function ResultsPage() {
   const [surveyId, setSurveyId] = useState('');
-  const [results, setResults] = useState<any[]>([]);
+  const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
 
   const loadResults = async () => {
     setLoading(true);
     const res = await api.get(`/api/surveys/${surveyId}/results`);
-    setResults(res.data.responses);
+    setData(res.data);
     setLoading(false);
   };
 
   const aggregated: Record<string, number[]> = {};
-  results.forEach(r => {
-    Object.entries(r.answers).forEach(([key, val]) => {
-      if (!aggregated[key]) aggregated[key] = [];
-      aggregated[key].push(Number(val));
+  if (data) {
+    data.responses.forEach((r: any) => {
+      Object.entries(r.answers).forEach(([key, val]) => {
+        if (!aggregated[key]) aggregated[key] = [];
+        aggregated[key].push(Number(val));
+      });
     });
-  });
+  }
 
   return (
     <div className="min-h-screen bg-gray-50 p-8">
@@ -43,15 +45,18 @@ export default function ResultsPage() {
           </button>
         </div>
 
-        {results.length > 0 && (
+        {data && (
           <div className="bg-white rounded-xl shadow p-6">
-            <p className="text-gray-500 mb-4">{results.length} respuestas recibidas</p>
+            <h2 className="font-bold text-gray-800 text-lg mb-1">{data.title}</h2>
+            <p className="text-gray-500 mb-6">{data.responses.length} respuestas recibidas</p>
             {Object.entries(aggregated).map(([key, values]) => {
-              const avg = values.reduce((a, b) => a + b, 0) / values.length;
+              const index = parseInt(key.replace('answer_', ''));
+              const questionText = data.questions[index]?.text || key;
+              const avg = values.reduce((a: number, b: number) => a + b, 0) / values.length;
               return (
-                <div key={key} className="mb-4">
+                <div key={key} className="mb-6">
                   <div className="flex justify-between mb-1">
-                    <span className="text-gray-700 font-medium">{key}</span>
+                    <span className="text-gray-700 font-medium">{questionText}</span>
                     <span className="text-gray-500">{avg.toFixed(1)} / 5</span>
                   </div>
                   <div className="w-full bg-gray-200 rounded-full h-3">
