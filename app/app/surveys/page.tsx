@@ -2,60 +2,69 @@
 import { useState, useEffect } from 'react';
 import api from '../lib/api';
 
-const QUESTION_BANK = {
+type Question = { text: string; sub: string; };
+
+const QUESTION_BANK: Record<string, Question[]> = {
   Engagement: [
-    "How likely is it that you would recommend this company as a place to work?",
-    "Would you recommend our products or services to friends and family?",
-    "How likely is it that you would stay with us if offered the same job elsewhere?",
-    "I feel like my work has an impact.",
-    "I regularly feel a sense of accomplishment from what I do.",
-    "I have enough freedom to decide how to do my work.",
-    "I'm satisfied with the amount of flexibility I have in my work schedule.",
-    "I feel respected by my colleagues.",
-    "I feel that my opinions are taken into account at work.",
-    "I feel safe to express my opinions, even if they are different.",
-    "I feel that I'm growing professionally.",
-    "My job enables me to learn and develop new skills.",
-    "My manager communicates openly and honestly with me.",
-    "My manager cares about my well-being.",
-    "I get enough feedback from my manager to understand if I'm doing my job well.",
-    "The work I do is meaningful to me.",
-    "I understand how my work contributes to the success of the company.",
-    "I have confidence in the leadership of this company.",
-    "In my team, people help each other to get the job done.",
-    "I know the company will recognize me for the impact I've made.",
-    "I am rewarded fairly for my contributions.",
-    "My workload is manageable.",
+    { text: "How likely is it that you would recommend this company as a place to work?", sub: "Engagement" },
+    { text: "Would you recommend our products or services to friends and family?", sub: "Belief" },
+    { text: "How likely is it that you would stay with us if offered the same job elsewhere?", sub: "Loyalty" },
+    { text: "I feel like my work has an impact.", sub: "Accomplishment" },
+    { text: "I regularly feel a sense of accomplishment from what I do.", sub: "Accomplishment" },
+    { text: "I have enough freedom to decide how to do my work.", sub: "Autonomy" },
+    { text: "I'm satisfied with the amount of flexibility I have in my work schedule.", sub: "Flexibility" },
+    { text: "I feel respected by my colleagues.", sub: "Freedom of Opinion" },
+    { text: "I feel that my opinions are taken into account at work.", sub: "Freedom of Opinion" },
+    { text: "I feel safe to express my opinions, even if they are different.", sub: "Team" },
+    { text: "I feel that I'm growing professionally.", sub: "Growth" },
+    { text: "My job enables me to learn and develop new skills.", sub: "Learning" },
+    { text: "My manager communicates openly and honestly with me.", sub: "Management Support" },
+    { text: "My manager cares about my well-being.", sub: "Caring" },
+    { text: "I get enough feedback from my manager to understand if I'm doing my job well.", sub: "Openness" },
+    { text: "The work I do is meaningful to me.", sub: "Meaningful Work" },
+    { text: "I understand how my work contributes to the success of the company.", sub: "Mission" },
+    { text: "I have confidence in the leadership of this company.", sub: "Strategy" },
+    { text: "In my team, people help each other to get the job done.", sub: "Peer Relationships" },
+    { text: "I know the company will recognize me for the impact I've made.", sub: "Recognition" },
+    { text: "I am rewarded fairly for my contributions.", sub: "Reward" },
+    { text: "My workload is manageable.", sub: "Workload" },
   ],
   "Diversity & Inclusion": [
-    "I'm satisfied with our efforts to support diversity and inclusion.",
-    "People from all backgrounds are treated fairly.",
-    "At this company, people of all backgrounds are accepted for who they are.",
-    "I feel a sense of belonging here.",
-    "I feel like I'm valued as a person.",
-    "I'm confident I won't be discriminated against.",
-    "People of all backgrounds have the same opportunities here.",
+    { text: "I'm satisfied with our efforts to support diversity and inclusion.", sub: "Diversity and Inclusion" },
+    { text: "People from all backgrounds are treated fairly.", sub: "Equality" },
+    { text: "At this company, people of all backgrounds are accepted for who they are.", sub: "Inclusiveness" },
+    { text: "I feel a sense of belonging here.", sub: "Belonging" },
+    { text: "I feel like I'm valued as a person.", sub: "Feeling valued" },
+    { text: "I'm confident I won't be discriminated against.", sub: "Non-discrimination" },
+    { text: "People of all backgrounds have the same opportunities here.", sub: "Fair opportunities" },
   ],
   "Health & Wellbeing": [
-    "Employee health and wellbeing is a priority at this company.",
-    "I am satisfied with the balance between my private and work life.",
-    "The company supports employees in looking after their mental health.",
-    "Any stress in my role is easily manageable.",
-    "I feel able to take time away from work when I am unwell.",
-    "I have mutually supportive relationships with people at work.",
+    { text: "Employee health and wellbeing is a priority at this company.", sub: "Health and Wellbeing" },
+    { text: "I am satisfied with the balance between my private and work life.", sub: "Balance" },
+    { text: "The company supports employees in looking after their mental health.", sub: "Mental Wellbeing" },
+    { text: "Any stress in my role is easily manageable.", sub: "Role-related stress" },
+    { text: "I feel able to take time away from work when I am unwell.", sub: "Taking sick days" },
+    { text: "I have mutually supportive relationships with people at work.", sub: "Social Wellbeing" },
   ],
   "Transformation & Change": [
-    "Organizational change is managed well at this company.",
-    "I believe planned changes contribute to the future success of the organization.",
-    "I am kept informed on the status of organizational changes.",
-    "The reasons for change are well communicated.",
-    "I am encouraged to share my views on any changes that happen.",
+    { text: "Organizational change is managed well at this company.", sub: "Transformation and Change" },
+    { text: "I believe planned changes contribute to the future success of the organization.", sub: "Belief in Change" },
+    { text: "I am kept informed on the status of organizational changes.", sub: "Communicating Change" },
+    { text: "The reasons for change are well communicated.", sub: "Rationale for Change" },
+    { text: "I am encouraged to share my views on any changes that happen.", sub: "Individual Input" },
   ],
+};
+
+const detectCategory = (q: Question): string => {
+  for (const [cat, questions] of Object.entries(QUESTION_BANK)) {
+    if (questions.some(bq => bq.text === q.text)) return cat;
+  }
+  return 'Custom';
 };
 
 export default function SurveysPage() {
   const [title, setTitle] = useState('');
-  const [selectedQuestions, setSelectedQuestions] = useState<string[]>([]);
+  const [selectedQuestions, setSelectedQuestions] = useState<Question[]>([]);
   const [customQuestion, setCustomQuestion] = useState('');
   const [customQuestions, setCustomQuestions] = useState<{text: string, active: boolean}[]>([]);
   const [surveys, setSurveys] = useState<any[]>([]);
@@ -66,9 +75,11 @@ export default function SurveysPage() {
   const [groups, setGroups] = useState<any[]>([]);
   const [showSendModal, setShowSendModal] = useState(false);
   const [openCategory, setOpenCategory] = useState<string | null>('Engagement');
+  const [showHistory, setShowHistory] = useState<number | null>(null);
+  const [history, setHistory] = useState<any[]>([]);
 
-  useEffect(() => { 
-    loadSurveys(); 
+  useEffect(() => {
+    loadSurveys();
     loadUsers();
     loadGroups();
   }, []);
@@ -88,9 +99,15 @@ export default function SurveysPage() {
     setSurveys(res.data.surveys);
   };
 
-  const toggleBankQuestion = (q: string) => {
+  const loadHistory = async (surveyId: number) => {
+    const res = await api.get(`/api/surveys/${surveyId}/sends`);
+    setHistory(res.data.sends);
+    setShowHistory(surveyId);
+  };
+
+  const toggleBankQuestion = (q: Question) => {
     setSelectedQuestions(prev =>
-      prev.includes(q) ? prev.filter(x => x !== q) : [...prev, q]
+      prev.some(x => x.text === q.text) ? prev.filter(x => x.text !== q.text) : [...prev, q]
     );
   };
 
@@ -116,8 +133,8 @@ export default function SurveysPage() {
       return;
     }
     const questions = [
-      ...selectedQuestions.map(text => ({ text })),
-      ...customQuestions.filter(q => q.active).map(q => ({ text: q.text })),
+      ...selectedQuestions.map(q => ({ text: q.text, category: detectCategory(q), sub: q.sub })),
+      ...customQuestions.filter(q => q.active).map(q => ({ text: q.text, category: 'Custom', sub: 'Custom' })),
     ];
     await api.post('/api/surveys', { title, questions });
     setTitle('');
@@ -164,21 +181,24 @@ export default function SurveysPage() {
                 >
                   <span className="font-medium text-gray-700">{category}</span>
                   <span className="text-gray-400 text-sm">
-                    {questions.filter(q => selectedQuestions.includes(q)).length}/{questions.length} seleccionadas
+                    {questions.filter(q => selectedQuestions.some(s => s.text === q.text)).length}/{questions.length} seleccionadas
                     {openCategory === category ? ' ▲' : ' ▼'}
                   </span>
                 </button>
                 {openCategory === category && (
                   <div className="divide-y">
                     {questions.map(q => (
-                      <label key={q} className="flex items-start gap-3 px-4 py-3 hover:bg-blue-50 cursor-pointer">
+                      <label key={q.text} className="flex items-center gap-3 px-4 py-3 hover:bg-blue-50 cursor-pointer">
                         <input
                           type="checkbox"
-                          checked={selectedQuestions.includes(q)}
+                          checked={selectedQuestions.some(s => s.text === q.text)}
                           onChange={() => toggleBankQuestion(q)}
-                          className="mt-1 accent-blue-600"
+                          className="mt-0.5 accent-blue-600 shrink-0"
                         />
-                        <span className="text-gray-700 text-sm">{q}</span>
+                        <div className="flex items-center justify-between gap-2 flex-1 min-w-0">
+                          <span className="text-gray-700 text-sm">{q.text}</span>
+                          <span className="text-xs text-gray-400 bg-gray-100 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">{q.sub}</span>
+                        </div>
                       </label>
                     ))}
                   </div>
@@ -207,12 +227,14 @@ export default function SurveysPage() {
             </div>
             {customQuestions.map((q, i) => (
               <div key={i} className="flex items-center gap-3 py-2 border-b last:border-0">
-                <input
-                  type="checkbox"
-                  checked={q.active}
-                  onChange={() => toggleCustomQuestion(i)}
-                  className="accent-blue-600"
-                />
+                <label className="toggle-switch">
+                  <input
+                    type="checkbox"
+                    checked={q.active}
+                    onChange={() => toggleCustomQuestion(i)}
+                  />
+                  <span className="toggle-slider" />
+                </label>
                 <span className={`flex-1 text-sm ${q.active ? 'text-gray-700' : 'text-gray-400 line-through'}`}>{q.text}</span>
                 <button onClick={() => removeCustomQuestion(i)} className="text-red-400 hover:text-red-600 text-xs">✕</button>
               </div>
@@ -237,17 +259,44 @@ export default function SurveysPage() {
             <p className="text-gray-400">No hay encuestas todavía.</p>
           ) : (
             surveys.map(s => (
-              <div key={s.id} className="flex justify-between items-center border-b py-3 last:border-0">
-                <div>
-                  <p className="font-medium text-gray-800">{s.title}</p>
-                  <p className="text-sm text-gray-400">{s.questions?.length} preguntas · ID: {s.id}</p>
+              <div key={s.id}>
+                <div className="flex justify-between items-center border-b py-3 last:border-0">
+                  <div>
+                    <p className="font-medium text-gray-800">{s.title}</p>
+                    <p className="text-sm text-gray-400">{s.questions?.length} preguntas · ID: {s.id}</p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => showHistory === s.id ? setShowHistory(null) : loadHistory(s.id)}
+                      className="bg-gray-100 text-gray-600 px-3 py-1 rounded-lg text-sm hover:bg-gray-200"
+                    >
+                      {showHistory === s.id ? 'Cerrar' : 'Historial'}
+                    </button>
+                    <button
+                      onClick={() => { setSelectedSurvey(s.id); setShowSendModal(true); }}
+                      className="bg-green-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-green-700"
+                    >
+                      Enviar
+                    </button>
+                  </div>
                 </div>
-                <button
-                  onClick={() => { setSelectedSurvey(s.id); setShowSendModal(true); }}
-                  className="bg-green-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-green-700"
-                >
-                  Enviar
-                </button>
+
+                {/* HISTORIAL DE ENVÍOS */}
+                {showHistory === s.id && (
+                  <div className="bg-gray-50 rounded-lg p-4 mb-2 border">
+                    <p className="text-sm font-semibold text-gray-600 mb-2">Historial de envíos</p>
+                    {history.length === 0 ? (
+                      <p className="text-gray-400 text-sm">Esta encuesta no se ha enviado todavía.</p>
+                    ) : (
+                      history.map((h, i) => (
+                        <div key={i} className="flex justify-between items-center py-1 border-b last:border-0 text-sm">
+                          <span className="text-gray-600">{new Date(h.sent_at).toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                          <span className="text-gray-400">{h.user_ids?.length} destinatario{h.user_ids?.length !== 1 ? 's' : ''}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
               </div>
             ))
           )}
@@ -259,7 +308,6 @@ export default function SurveysPage() {
             <div className="bg-white rounded-xl p-6 w-full max-w-md max-h-[80vh] overflow-y-auto">
               <h2 className="font-bold text-gray-800 mb-4">Enviar encuesta</h2>
 
-              {/* GRUPOS */}
               {groups.length > 0 && (
                 <div className="mb-4">
                   <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Grupos</p>
@@ -286,7 +334,6 @@ export default function SurveysPage() {
                 </div>
               )}
 
-              {/* USUARIOS INDIVIDUALES */}
               <div className="mb-4">
                 <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Usuarios individuales</p>
                 <div className="divide-y border rounded-lg max-h-48 overflow-y-auto">

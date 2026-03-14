@@ -52,7 +52,14 @@ receiver.app.get('/api/users', async (req, res) => {
 
 receiver.app.get('/api/surveys', async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM surveys ORDER BY created_at DESC');
+    const { search } = req.query;
+    let query = "SELECT * FROM surveys ORDER BY created_at DESC";
+    let params = [];
+    if (search) {
+      query = "SELECT * FROM surveys WHERE LOWER(title) LIKE $1 OR id::text = $1 ORDER BY created_at DESC";
+      params = [`%${search.toLowerCase()}%`];
+    }
+    const result = await pool.query(query, params);
     res.json({ surveys: result.rows });
   } catch (error) {
     console.error(error);
@@ -235,6 +242,44 @@ receiver.app.delete("/api/groups/:id", async (req, res) => {
   }
 });
 
+receiver.app.put('/api/users/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { join_date, role } = req.body;
+    await pool.query(
+      'UPDATE users SET join_date = $1, role = $2 WHERE id = $3',
+      [join_date || null, role || null, id]
+    );
+    res.json({ updated: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.put('/api/groups/:id', async (req, res) => {
+  try {
+    const { name, member_ids } = req.body;
+    const result = await pool.query(
+      'UPDATE groups SET name = $1, member_ids = $2 WHERE id = $3 RETURNING *',
+      [name, member_ids, req.params.id]
+    );
+    res.json(result.rows[0]);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.get('/api/surveys/:id/sends', async (req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT * FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC',
+      [req.params.id]
+    );
+    res.json({ sends: result.rows });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
 
 (async () => {
   try {
