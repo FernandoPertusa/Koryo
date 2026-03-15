@@ -67,6 +67,31 @@ receiver.app.get('/api/surveys', async (req, res) => {
   }
 });
 
+receiver.app.get('/api/surveys/with-stats', async (req, res) => {
+  try {
+    const surveys = await pool.query('SELECT * FROM surveys ORDER BY created_at DESC');
+    const result = await Promise.all(surveys.rows.map(async (s) => {
+      const lastSend = await pool.query(
+        'SELECT sent_at, user_ids FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC LIMIT 1',
+        [s.id]
+      );
+      const responseCount = await pool.query(
+        'SELECT COUNT(DISTINCT user_id) FROM responses WHERE survey_id = $1',
+        [s.id]
+      );
+      return {
+        ...s,
+        last_sent_at: lastSend.rows[0]?.sent_at || null,
+        last_sent_to: lastSend.rows[0]?.user_ids?.length || 0,
+        response_count: parseInt(responseCount.rows[0].count),
+      };
+    }));
+    res.json({ surveys: result });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 receiver.app.post('/api/surveys', async (req, res) => {
   try {
     const { title, questions } = req.body;
@@ -146,17 +171,27 @@ receiver.app.get('/api/surveys/:id/results', async (req, res) => {
     const { id } = req.params;
     const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [id]);
     if (surveyResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Encuesta no encontrada' });
+      return res.status(404).json({ error: 'Survey not found' });
     }
     const survey = surveyResult.rows[0];
     const responsesResult = await pool.query(
-      'SELECT answers FROM responses WHERE survey_id = $1',
+      'SELECT answers, user_id FROM responses WHERE survey_id = $1',
       [id]
     );
+    // Total de personas que recibieron la encuesta (suma de todos los envíos)
+    const sendsResult = await pool.query(
+      'SELECT user_ids, sent_at FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC',
+      [id]
+    );
+    const allSentIds = [...new Set(sendsResult.rows.flatMap(r => r.user_ids))];
+    const lastSentAt = sendsResult.rows[0]?.sent_at || null;
+
     res.json({
       title: survey.title,
       questions: survey.questions,
       responses: responsesResult.rows,
+      sent_to: allSentIds.length,
+      last_sent_at: lastSentAt,
     });
   } catch (error) {
     console.error(error);
@@ -280,6 +315,8 @@ receiver.app.get('/api/surveys/:id/sends', async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
+
+
 
 (async () => {
   try {

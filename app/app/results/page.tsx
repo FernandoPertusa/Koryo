@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import api from '../lib/api';
 
 const ScoreBar = ({ label, values }: { label: string; values: number[] }) => {
@@ -26,21 +26,44 @@ const ScoreBar = ({ label, values }: { label: string; values: number[] }) => {
 
 export default function ResultsPage() {
   const [search, setSearch] = useState('');
-  const [surveyList, setSurveyList] = useState<any[]>([]);
+  const [allSurveys, setAllSurveys] = useState<any[]>([]);
+  const [filteredSurveys, setFilteredSurveys] = useState<any[]>([]);
+  const [selectedSurvey, setSelectedSurvey] = useState<any>(null);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [view, setView] = useState<'question' | 'category' | 'subcategory'>('question');
 
-  const searchSurveys = async (term: string) => {
-    setSearch(term);
-    if (!term) { setSurveyList([]); return; }
-    const res = await api.get(`/api/surveys?search=${encodeURIComponent(term)}`);
-    setSurveyList(res.data.surveys);
+  useEffect(() => {
+    loadAllSurveys();
+  }, []);
+
+  const loadAllSurveys = async () => {
+    const res = await api.get('/api/surveys/with-stats');
+    setAllSurveys(res.data.surveys);
+    setFilteredSurveys(res.data.surveys);
   };
 
-  const loadResults = async (id: number) => {
+  const handleSearch = (term: string) => {
+    setSearch(term);
+    if (!term) {
+      setFilteredSurveys(allSurveys);
+      return;
+    }
+    const lower = term.toLowerCase();
+    setFilteredSurveys(allSurveys.filter(s =>
+      s.title.toLowerCase().includes(lower) || s.id.toString() === term
+    ));
+  };
+
+  const loadResults = async (survey: any) => {
+    if (selectedSurvey?.id === survey.id) {
+      setSelectedSurvey(null);
+      setData(null);
+      return;
+    }
+    setSelectedSurvey(survey);
     setLoading(true);
-    const res = await api.get(`/api/surveys/${id}/results`);
+    const res = await api.get(`/api/surveys/${survey.id}/results`);
     setData(res.data);
     setLoading(false);
   };
@@ -90,94 +113,149 @@ export default function ResultsPage() {
     a.click();
   };
 
+  const responseRate = data
+    ? Math.round((data.responses.length / Math.max(data.sent_to, 1)) * 100)
+    : 0;
+
   return (
     <div className="min-h-screen bg-gray-50 p-8">
-      <div className="max-w-2xl mx-auto">
+      <div className="max-w-3xl mx-auto">
         <h1 className="text-2xl font-bold text-gray-900 mb-6">📊 Results</h1>
 
         {/* SEARCH */}
-        <div className="bg-white rounded-xl shadow p-6 mb-6">
-          <div className="relative">
-            <input
-              className="w-full border rounded-lg p-3 text-gray-800"
-              placeholder="Search survey by name or ID..."
-              value={search}
-              onChange={e => searchSurveys(e.target.value)}
-            />
-            {surveyList.length > 0 && (
-              <div className="absolute top-full left-0 right-0 bg-white border rounded-lg shadow-lg z-10 mt-1">
-                {surveyList.map(s => (
-                  <button
-                    key={s.id}
-                    onClick={() => {
-                      setSearch(s.title);
-                      setSurveyList([]);
-                      loadResults(s.id);
-                    }}
-                    className="w-full text-left px-4 py-3 hover:bg-blue-50 border-b last:border-0"
-                  >
-                    <span className="font-medium text-gray-800">{s.title}</span>
-                    <span className="text-gray-400 text-sm ml-2">ID: {s.id}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          {loading && <p className="text-gray-400 text-sm mt-3">Loading...</p>}
+        <div className="bg-white rounded-xl shadow p-4 mb-4">
+          <input
+            className="w-full border rounded-lg p-3 text-gray-800"
+            placeholder="Search survey by name or ID..."
+            value={search}
+            onChange={e => handleSearch(e.target.value)}
+          />
         </div>
 
-        {/* RESULTS */}
-        {data && (
-          <div className="bg-white rounded-xl shadow p-6">
-            <div className="flex justify-between items-start mb-4">
-              <div>
-                <h2 className="font-bold text-gray-800 text-lg">{data.title}</h2>
-                <p className="text-gray-500 text-sm">{data.responses.length} responses received</p>
-              </div>
-              <button
-                onClick={exportCSV}
-                className="bg-gray-100 text-gray-600 px-3 py-2 rounded-lg text-sm hover:bg-gray-200"
-              >
-                Export CSV
-              </button>
-            </div>
-
-            {/* VIEW TABS */}
-            <div className="flex gap-0 mb-6 border-b">
-              {(['question', 'category', 'subcategory'] as const).map(v => (
+        {/* SURVEY LIST */}
+        <div className="bg-white rounded-xl shadow mb-6 overflow-hidden">
+          {filteredSurveys.length === 0 ? (
+            <p className="text-gray-400 text-sm p-6">No surveys found.</p>
+          ) : (
+            filteredSurveys.map(s => (
+              <div key={s.id}>
+                {/* SURVEY ROW */}
                 <button
-                  key={v}
-                  onClick={() => setView(v)}
-                  className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-                    view === v
-                      ? 'border-blue-600 text-blue-600'
-                      : 'border-transparent text-gray-500 hover:text-gray-700'
+                  onClick={() => loadResults(s)}
+                  className={`w-full text-left px-6 py-4 border-b hover:bg-gray-50 transition-colors ${
+                    selectedSurvey?.id === s.id ? 'bg-indigo-50 border-l-4 border-l-indigo-500' : ''
                   }`}
                 >
-                  {{ question: 'By question', category: 'By category', subcategory: 'By subcategory' }[v]}
+                  <div className="flex justify-between items-center">
+                    <div>
+                      <p className="font-medium text-gray-800">{s.title}</p>
+                      <div className="flex gap-4 mt-1">
+                        <span className="text-xs text-gray-400">
+                          {s.questions?.length} question{s.questions?.length !== 1 ? 's' : ''}
+                        </span>
+                        {s.last_sent_at ? (
+                          <span className="text-xs text-gray-400">
+                            Last sent: {new Date(s.last_sent_at).toLocaleDateString('en-GB', {
+                              day: '2-digit', month: 'short', year: 'numeric',
+                              hour: '2-digit', minute: '2-digit'
+                            })}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-gray-300">Not sent yet</span>
+                        )}
+                        {s.response_count > 0 && (
+                          <span className="text-xs text-green-600 font-medium">
+                            {s.response_count} response{s.response_count !== 1 ? 's' : ''}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <span className="text-gray-400 text-sm">
+                      {selectedSurvey?.id === s.id ? '▲' : '▼'}
+                    </span>
+                  </div>
                 </button>
-              ))}
-            </div>
 
-            {view === 'question' && Object.entries(aggregated).map(([key, values]) => {
-              const index = parseInt(key.replace('answer_', ''));
-              const questionText = data.questions[index]?.text || key;
-              return <ScoreBar key={key} label={questionText} values={values} />;
-            })}
+                {/* RESULTS PANEL */}
+                {selectedSurvey?.id === s.id && (
+                  <div className="px-6 py-5 bg-gray-50 border-b">
+                    {loading ? (
+                      <p className="text-gray-400 text-sm">Loading...</p>
+                    ) : data ? (
+                      <>
+                        {/* STATS ROW */}
+                        <div className="flex gap-4 mb-6">
+                          <div className="bg-white rounded-lg px-4 py-3 border flex-1 text-center">
+                            <p className="text-2xl font-bold text-gray-800">{data.responses.length}</p>
+                            <p className="text-xs text-gray-400 mt-1">Responses received</p>
+                          </div>
+                          <div className="bg-white rounded-lg px-4 py-3 border flex-1 text-center">
+                            <p className="text-2xl font-bold text-gray-800">{data.sent_to}</p>
+                            <p className="text-xs text-gray-400 mt-1">People surveyed</p>
+                          </div>
+                          <div className={`rounded-lg px-4 py-3 border flex-1 text-center ${
+                            responseRate >= 70 ? 'bg-green-50' : responseRate >= 40 ? 'bg-yellow-50' : 'bg-red-50'
+                          }`}>
+                            <p className={`text-2xl font-bold ${
+                              responseRate >= 70 ? 'text-green-600' : responseRate >= 40 ? 'text-yellow-600' : 'text-red-500'
+                            }`}>{responseRate}%</p>
+                            <p className="text-xs text-gray-400 mt-1">Response rate</p>
+                          </div>
+                        </div>
 
-            {view === 'category' && Object.entries(groupedByCategory).map(([cat, values]) => (
-              <ScoreBar key={cat} label={cat} values={values} />
-            ))}
+                        {/* EXPORT */}
+                        <div className="flex justify-end mb-4">
+                          <button
+                            onClick={exportCSV}
+                            className="bg-white border text-gray-600 px-3 py-1.5 rounded-lg text-sm hover:bg-gray-100"
+                          >
+                            Export CSV
+                          </button>
+                        </div>
 
-            {view === 'subcategory' && Object.entries(groupedBySub).map(([sub, values]) => (
-              <ScoreBar key={sub} label={sub} values={values} />
-            ))}
+                        {/* VIEW TABS */}
+                        <div className="flex gap-0 mb-5 border-b">
+                          {(['question', 'category', 'subcategory'] as const).map(v => (
+                            <button
+                              key={v}
+                              onClick={() => setView(v)}
+                              className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+                                view === v
+                                  ? 'border-indigo-600 text-indigo-600'
+                                  : 'border-transparent text-gray-500 hover:text-gray-700'
+                              }`}
+                            >
+                              {{ question: 'By question', category: 'By category', subcategory: 'By subcategory' }[v]}
+                            </button>
+                          ))}
+                        </div>
 
-            {data.responses.length === 0 && (
-              <p className="text-gray-400 text-sm">This survey has no responses yet.</p>
-            )}
-          </div>
-        )}
+                        {/* SCORES */}
+                        {view === 'question' && Object.entries(aggregated).map(([key, values]) => {
+                          const index = parseInt(key.replace('answer_', ''));
+                          const questionText = data.questions[index]?.text || key;
+                          return <ScoreBar key={key} label={questionText} values={values} />;
+                        })}
+
+                        {view === 'category' && Object.entries(groupedByCategory).map(([cat, values]) => (
+                          <ScoreBar key={cat} label={cat} values={values} />
+                        ))}
+
+                        {view === 'subcategory' && Object.entries(groupedBySub).map(([sub, values]) => (
+                          <ScoreBar key={sub} label={sub} values={values} />
+                        ))}
+
+                        {data.responses.length === 0 && (
+                          <p className="text-gray-400 text-sm">This survey has no responses yet.</p>
+                        )}
+                      </>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
       </div>
     </div>
   );
