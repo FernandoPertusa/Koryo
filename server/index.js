@@ -159,6 +159,10 @@ receiver.app.post('/api/surveys/:id/send', async (req, res) => {
         blocks,
       });
     }
+    await pool.query(
+      'INSERT INTO survey_sends (survey_id, user_ids) VALUES ($1, $2)',
+      [id, user_ids]
+    );  
     res.json({ sent: user_ids.length });
   } catch (error) {
     console.error(error);
@@ -178,19 +182,21 @@ receiver.app.get('/api/surveys/:id/results', async (req, res) => {
       'SELECT answers, user_id FROM responses WHERE survey_id = $1',
       [id]
     );
-    // Total de personas que recibieron la encuesta (suma de todos los envíos)
     const sendsResult = await pool.query(
       'SELECT user_ids, sent_at FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC',
       [id]
     );
     const allSentIds = [...new Set(sendsResult.rows.flatMap(r => r.user_ids))];
     const lastSentAt = sendsResult.rows[0]?.sent_at || null;
+    // Usuarios únicos que han respondido (no número de respuestas)
+    const uniqueResponders = [...new Set(responsesResult.rows.map(r => r.user_id))];
 
     res.json({
       title: survey.title,
       questions: survey.questions,
       responses: responsesResult.rows,
       sent_to: allSentIds.length,
+      responded: uniqueResponders.length,
       last_sent_at: lastSentAt,
     });
   } catch (error) {

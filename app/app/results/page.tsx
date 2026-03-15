@@ -114,8 +114,8 @@ export default function ResultsPage() {
   };
 
   const responseRate = data
-    ? Math.round((data.responses.length / Math.max(data.sent_to, 1)) * 100)
-    : 0;
+  ? Math.round((data.responded / Math.max(data.sent_to, 1)) * 100)
+  : 0;
 
   return (
     <div className="min-h-screen bg-gray-50 p-8">
@@ -185,23 +185,23 @@ export default function ResultsPage() {
                       <>
                         {/* STATS ROW */}
                         <div className="flex gap-4 mb-6">
-                          <div className="bg-white rounded-lg px-4 py-3 border flex-1 text-center">
-                            <p className="text-2xl font-bold text-gray-800">{data.responses.length}</p>
-                            <p className="text-xs text-gray-400 mt-1">Responses received</p>
-                          </div>
-                          <div className="bg-white rounded-lg px-4 py-3 border flex-1 text-center">
-                            <p className="text-2xl font-bold text-gray-800">{data.sent_to}</p>
-                            <p className="text-xs text-gray-400 mt-1">People surveyed</p>
-                          </div>
-                          <div className={`rounded-lg px-4 py-3 border flex-1 text-center ${
-                            responseRate >= 70 ? 'bg-green-50' : responseRate >= 40 ? 'bg-yellow-50' : 'bg-red-50'
-                          }`}>
-                            <p className={`text-2xl font-bold ${
-                              responseRate >= 70 ? 'text-green-600' : responseRate >= 40 ? 'text-yellow-600' : 'text-red-500'
-                            }`}>{responseRate}%</p>
-                            <p className="text-xs text-gray-400 mt-1">Response rate</p>
-                          </div>
-                        </div>
+  <div className="bg-white rounded-lg px-4 py-3 border flex-1 text-center">
+    <p className="text-2xl font-bold text-gray-800">{data.responded}</p>
+    <p className="text-xs text-gray-400 mt-1">Users responded</p>
+  </div>
+  <div className="bg-white rounded-lg px-4 py-3 border flex-1 text-center">
+    <p className="text-2xl font-bold text-gray-800">{data.sent_to}</p>
+    <p className="text-xs text-gray-400 mt-1">People surveyed</p>
+  </div>
+  <div className={`rounded-lg px-4 py-3 border flex-1 text-center ${
+    responseRate >= 70 ? 'bg-green-50' : responseRate >= 40 ? 'bg-yellow-50' : 'bg-red-50'
+  }`}>
+    <p className={`text-2xl font-bold ${
+      responseRate >= 70 ? 'text-green-600' : responseRate >= 40 ? 'text-yellow-600' : 'text-red-500'
+    }`}>{responseRate}%</p>
+    <p className="text-xs text-gray-400 mt-1">Response rate</p>
+  </div>
+</div>
 
                         {/* EXPORT */}
                         <div className="flex justify-end mb-4">
