@@ -327,7 +327,7 @@ receiver.app.get('/api/surveys/:id/sends', async (req, res) => {
   }
 });
 
-receiver.router.post('/api/surveys/:id/analyze', async (req, res) => {
+receiver.app.post('/api/analyze', async (req, res) => {
   try {
     const { title, questions, scores, responseRate, responded, sentTo } = req.body;
 

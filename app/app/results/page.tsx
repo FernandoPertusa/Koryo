@@ -133,7 +133,7 @@ const analyzeWithAI = async () => {
       return { text: data.questions[index]?.text || key, score: avg.toFixed(1) };
     }).sort((a, b) => parseFloat(a.score) - parseFloat(b.score));
 
-    const res = await api.post(`/api/surveys/${selectedSurvey?.id}/analyze`, {
+    const res = await api.post(`/api/analyze`, {
       title: data.title,
       questions: questionScores,
       scores,
