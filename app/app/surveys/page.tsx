@@ -62,11 +62,36 @@ const detectCategory = (q: Question): string => {
   return 'Custom';
 };
 
+const Toggle = ({ checked, onChange }: { checked: boolean; onChange: () => void }) => (
+  <label style={{ position: 'relative', display: 'inline-block', width: '44px', height: '24px', flexShrink: 0 }}>
+    <input
+      type="checkbox"
+      checked={checked}
+      onChange={onChange}
+      style={{ opacity: 0, width: 0, height: 0, position: 'absolute' }}
+    />
+    <span style={{
+      position: 'absolute', cursor: 'pointer', top: 0, left: 0, right: 0, bottom: 0,
+      backgroundColor: checked ? '#4F46E5' : '#E5E7EB',
+      borderRadius: '24px', transition: '0.3s'
+    }}>
+      <span style={{
+        position: 'absolute',
+        height: '18px', width: '18px',
+        left: checked ? '23px' : '3px',
+        bottom: '3px',
+        backgroundColor: 'white', borderRadius: '50%', transition: '0.3s',
+        boxShadow: '0 1px 3px rgba(0,0,0,0.2)'
+      }} />
+    </span>
+  </label>
+);
+
 export default function SurveysPage() {
   const [title, setTitle] = useState('');
-  const [selectedQuestions, setSelectedQuestions] = useState<Question[]>([]);
+  const [activeQuestions, setActiveQuestions] = useState<Record<string, boolean>>({});
   const [customQuestion, setCustomQuestion] = useState('');
-  const [customQuestions, setCustomQuestions] = useState<{text: string, active: boolean}[]>([]);
+  const [customQuestions, setCustomQuestions] = useState<{ text: string; active: boolean }[]>([]);
   const [surveys, setSurveys] = useState<any[]>([]);
   const [sending, setSending] = useState(false);
   const [selectedSurvey, setSelectedSurvey] = useState<number | null>(null);
@@ -106,9 +131,7 @@ export default function SurveysPage() {
   };
 
   const toggleBankQuestion = (q: Question) => {
-    setSelectedQuestions(prev =>
-      prev.some(x => x.text === q.text) ? prev.filter(x => x.text !== q.text) : [...prev, q]
-    );
+    setActiveQuestions(prev => ({ ...prev, [q.text]: !prev[q.text] }));
   };
 
   const addCustomQuestion = () => {
@@ -125,7 +148,7 @@ export default function SurveysPage() {
     setCustomQuestions(prev => prev.filter((_, idx) => idx !== i));
   };
 
-  const totalActive = selectedQuestions.length + customQuestions.filter(q => q.active).length;
+  const totalActive = Object.values(activeQuestions).filter(Boolean).length + customQuestions.filter(q => q.active).length;
 
   const createSurvey = async () => {
     if (!title.trim() || totalActive === 0) {
@@ -133,12 +156,17 @@ export default function SurveysPage() {
       return;
     }
     const questions = [
-      ...selectedQuestions.map(q => ({ text: q.text, category: detectCategory(q), sub: q.sub })),
+      ...Object.entries(activeQuestions)
+        .filter(([_, active]) => active)
+        .map(([text]) => {
+          const found = Object.values(QUESTION_BANK).flat().find(q => q.text === text);
+          return { text, category: found ? detectCategory(found) : 'Custom', sub: found?.sub || 'Custom' };
+        }),
       ...customQuestions.filter(q => q.active).map(q => ({ text: q.text, category: 'Custom', sub: 'Custom' })),
     ];
     await api.post('/api/surveys', { title, questions });
     setTitle('');
-    setSelectedQuestions([]);
+    setActiveQuestions({});
     setCustomQuestions([]);
     alert('Encuesta creada ✅');
     loadSurveys();
@@ -181,25 +209,23 @@ export default function SurveysPage() {
                 >
                   <span className="font-medium text-gray-700">{category}</span>
                   <span className="text-gray-400 text-sm">
-                    {questions.filter(q => selectedQuestions.some(s => s.text === q.text)).length}/{questions.length} seleccionadas
+                    {questions.filter(q => activeQuestions[q.text]).length}/{questions.length} activas
                     {openCategory === category ? ' ▲' : ' ▼'}
                   </span>
                 </button>
                 {openCategory === category && (
                   <div className="divide-y">
                     {questions.map(q => (
-                      <label key={q.text} className="flex items-center gap-3 px-4 py-3 hover:bg-blue-50 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={selectedQuestions.some(s => s.text === q.text)}
+                      <div key={q.text} className="flex items-center gap-3 px-4 py-3 hover:bg-gray-50">
+                        <Toggle
+                          checked={!!activeQuestions[q.text]}
                           onChange={() => toggleBankQuestion(q)}
-                          className="mt-0.5 accent-blue-600 shrink-0"
                         />
                         <div className="flex items-center justify-between gap-2 flex-1 min-w-0">
                           <span className="text-gray-700 text-sm">{q.text}</span>
                           <span className="text-xs text-gray-400 bg-gray-100 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">{q.sub}</span>
                         </div>
-                      </label>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -227,14 +253,10 @@ export default function SurveysPage() {
             </div>
             {customQuestions.map((q, i) => (
               <div key={i} className="flex items-center gap-3 py-2 border-b last:border-0">
-                <label className="toggle-switch">
-                  <input
-                    type="checkbox"
-                    checked={q.active}
-                    onChange={() => toggleCustomQuestion(i)}
-                  />
-                  <span className="toggle-slider" />
-                </label>
+                <Toggle
+                  checked={q.active}
+                  onChange={() => toggleCustomQuestion(i)}
+                />
                 <span className={`flex-1 text-sm ${q.active ? 'text-gray-700' : 'text-gray-400 line-through'}`}>{q.text}</span>
                 <button onClick={() => removeCustomQuestion(i)} className="text-red-400 hover:text-red-600 text-xs">✕</button>
               </div>
@@ -260,7 +282,7 @@ export default function SurveysPage() {
           ) : (
             surveys.map(s => (
               <div key={s.id}>
-                <div className="flex justify-between items-center border-b py-3 last:border-0">
+                <div className="flex justify-between items-center border-b py-3">
                   <div>
                     <p className="font-medium text-gray-800">{s.title}</p>
                     <p className="text-sm text-gray-400">{s.questions?.length} preguntas · ID: {s.id}</p>
@@ -280,8 +302,6 @@ export default function SurveysPage() {
                     </button>
                   </div>
                 </div>
-
-                {/* HISTORIAL DE ENVÍOS */}
                 {showHistory === s.id && (
                   <div className="bg-gray-50 rounded-lg p-4 mb-2 border">
                     <p className="text-sm font-semibold text-gray-600 mb-2">Historial de envíos</p>
