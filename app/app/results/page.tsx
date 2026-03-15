@@ -45,7 +45,6 @@ export default function ResultsPage() {
     setLoading(false);
   };
 
-  // Agrupar respuestas por pregunta
   const aggregated: Record<string, number[]> = {};
   if (data) {
     data.responses.forEach((r: any) => {
@@ -56,7 +55,6 @@ export default function ResultsPage() {
     });
   }
 
-  // Agrupar por categoría
   const groupedByCategory: Record<string, number[]> = {};
   const groupedBySub: Record<string, number[]> = {};
   if (data) {
@@ -64,8 +62,8 @@ export default function ResultsPage() {
       Object.entries(r.answers).forEach(([key, val]) => {
         const index = parseInt(key.replace('answer_', ''));
         const q = data.questions[index];
-        const cat = q?.category || 'Sin categoría';
-        const sub = q?.sub || 'Sin subcategoría';
+        const cat = q?.category || 'Uncategorized';
+        const sub = q?.sub || 'Uncategorized';
         if (!groupedByCategory[cat]) groupedByCategory[cat] = [];
         groupedByCategory[cat].push(Number(val));
         if (!groupedBySub[sub]) groupedBySub[sub] = [];
@@ -76,7 +74,7 @@ export default function ResultsPage() {
 
   const exportCSV = () => {
     if (!data) return;
-    const rows = [['Pregunta', 'Categoría', 'Subcategoría', 'Media', 'Respuestas']];
+    const rows = [['Question', 'Category', 'Subcategory', 'Average', 'Responses']];
     Object.entries(aggregated).forEach(([key, values]) => {
       const index = parseInt(key.replace('answer_', ''));
       const q = data.questions[index];
@@ -88,21 +86,21 @@ export default function ResultsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `resultados-${data.title}-${new Date().toISOString().split('T')[0]}.csv`;
+    a.download = `results-${data.title}-${new Date().toISOString().split('T')[0]}.csv`;
     a.click();
   };
 
   return (
     <div className="min-h-screen bg-gray-50 p-8">
       <div className="max-w-2xl mx-auto">
-        <h1 className="text-2xl font-bold text-gray-900 mb-6">📊 Resultados</h1>
+        <h1 className="text-2xl font-bold text-gray-900 mb-6">📊 Results</h1>
 
-        {/* BUSCADOR */}
+        {/* SEARCH */}
         <div className="bg-white rounded-xl shadow p-6 mb-6">
           <div className="relative">
             <input
               className="w-full border rounded-lg p-3 text-gray-800"
-              placeholder="Buscar encuesta por nombre o ID..."
+              placeholder="Search survey by name or ID..."
               value={search}
               onChange={e => searchSurveys(e.target.value)}
             />
@@ -125,26 +123,26 @@ export default function ResultsPage() {
               </div>
             )}
           </div>
-          {loading && <p className="text-gray-400 text-sm mt-3">Cargando...</p>}
+          {loading && <p className="text-gray-400 text-sm mt-3">Loading...</p>}
         </div>
 
-        {/* RESULTADOS */}
+        {/* RESULTS */}
         {data && (
           <div className="bg-white rounded-xl shadow p-6">
             <div className="flex justify-between items-start mb-4">
               <div>
                 <h2 className="font-bold text-gray-800 text-lg">{data.title}</h2>
-                <p className="text-gray-500 text-sm">{data.responses.length} respuestas recibidas</p>
+                <p className="text-gray-500 text-sm">{data.responses.length} responses received</p>
               </div>
               <button
                 onClick={exportCSV}
                 className="bg-gray-100 text-gray-600 px-3 py-2 rounded-lg text-sm hover:bg-gray-200"
               >
-                Exportar CSV
+                Export CSV
               </button>
             </div>
 
-            {/* TABS DE VISTA */}
+            {/* VIEW TABS */}
             <div className="flex gap-0 mb-6 border-b">
               {(['question', 'category', 'subcategory'] as const).map(v => (
                 <button
@@ -156,30 +154,27 @@ export default function ResultsPage() {
                       : 'border-transparent text-gray-500 hover:text-gray-700'
                   }`}
                 >
-                  {{ question: 'Por pregunta', category: 'Por categoría', subcategory: 'Por subcategoría' }[v]}
+                  {{ question: 'By question', category: 'By category', subcategory: 'By subcategory' }[v]}
                 </button>
               ))}
             </div>
 
-            {/* VISTA POR PREGUNTA */}
             {view === 'question' && Object.entries(aggregated).map(([key, values]) => {
               const index = parseInt(key.replace('answer_', ''));
               const questionText = data.questions[index]?.text || key;
               return <ScoreBar key={key} label={questionText} values={values} />;
             })}
 
-            {/* VISTA POR CATEGORÍA */}
             {view === 'category' && Object.entries(groupedByCategory).map(([cat, values]) => (
               <ScoreBar key={cat} label={cat} values={values} />
             ))}
 
-            {/* VISTA POR SUBCATEGORÍA */}
             {view === 'subcategory' && Object.entries(groupedBySub).map(([sub, values]) => (
               <ScoreBar key={sub} label={sub} values={values} />
             ))}
 
             {data.responses.length === 0 && (
-              <p className="text-gray-400 text-sm">Esta encuesta aún no tiene respuestas.</p>
+              <p className="text-gray-400 text-sm">This survey has no responses yet.</p>
             )}
           </div>
         )}

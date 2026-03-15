@@ -34,7 +34,7 @@ export default function UsersPage() {
     setSyncing(true);
     const res = await api.get('/api/users/sync');
     setSyncing(false);
-    alert(`${res.data.synced} usuarios sincronizados`);
+    alert(`${res.data.synced} users synced`);
     loadUsers();
   };
 
@@ -46,7 +46,7 @@ export default function UsersPage() {
 
   const createGroup = async () => {
     if (!groupName.trim() || selectedMembers.length === 0) {
-      alert('Añade un nombre y selecciona al menos un miembro');
+      alert('Add a name and select at least one member');
       return;
     }
     await api.post('/api/groups', { name: groupName, member_ids: selectedMembers });
@@ -57,7 +57,7 @@ export default function UsersPage() {
   };
 
   const deleteGroup = async (id: number) => {
-    if (!confirm('¿Eliminar este grupo?')) return;
+    if (!confirm('Delete this group?')) return;
     await api.delete(`/api/groups/${id}`);
     loadGroups();
   };
@@ -94,25 +94,25 @@ export default function UsersPage() {
   return (
     <div className="min-h-screen bg-gray-50 p-6">
       <div className="max-w-4xl mx-auto">
-        <h1 className="text-2xl font-bold text-gray-900 mb-6">👥 Usuarios</h1>
+        <h1 className="text-2xl font-bold text-gray-900 mb-6">👥 Users</h1>
 
-        {/* USUARIOS */}
+        {/* USERS */}
         <div className="bg-white rounded-xl shadow p-6 mb-6">
           <div className="flex justify-between items-center mb-4">
-            <h2 className="font-semibold text-gray-700 text-lg">Miembros del workspace</h2>
+            <h2 className="font-semibold text-gray-700 text-lg">Workspace members</h2>
             <div className="flex gap-2">
               <button
                 onClick={() => { loadUsers(); loadGroups(); }}
                 className="bg-gray-200 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-300 text-sm"
               >
-                Actualizar
+                Refresh
               </button>
               <button
                 onClick={syncUsers}
                 disabled={syncing}
                 className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-50 text-sm"
               >
-                {syncing ? 'Sincronizando...' : 'Sincronizar desde Slack'}
+                {syncing ? 'Syncing...' : 'Sync from Slack'}
               </button>
             </div>
           </div>
@@ -122,11 +122,11 @@ export default function UsersPage() {
               <table className="w-full">
                 <thead className="bg-gray-50 border-b">
                   <tr>
-                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Nombre</th>
+                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Name</th>
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Email</th>
-                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Cargo</th>
-                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Fecha incorporación</th>
-                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Acciones</th>
+                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Role</th>
+                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Start date</th>
+                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -142,7 +142,7 @@ export default function UsersPage() {
                             className="border rounded p-1 text-sm w-full"
                             value={editData.role}
                             onChange={e => setEditData(d => ({ ...d, role: e.target.value }))}
-                            placeholder="Cargo..."
+                            placeholder="Role..."
                           />
                         </td>
                       ) : (
@@ -160,7 +160,7 @@ export default function UsersPage() {
                         </td>
                       ) : (
                         <td className="p-3 text-gray-500 text-sm">
-                          {user.join_date ? new Date(user.join_date).toLocaleDateString('es-ES') : '—'}
+                          {user.join_date ? new Date(user.join_date).toLocaleDateString('en-GB') : '—'}
                         </td>
                       )}
 
@@ -170,13 +170,13 @@ export default function UsersPage() {
                             onClick={() => saveUser(user.id)}
                             className="bg-green-600 text-white px-2 py-1 rounded text-xs"
                           >
-                            Guardar
+                            Save
                           </button>
                           <button
                             onClick={() => setEditingUser(null)}
                             className="bg-gray-200 text-gray-700 px-2 py-1 rounded text-xs"
                           >
-                            Cancelar
+                            Cancel
                           </button>
                         </td>
                       ) : (
@@ -191,7 +191,7 @@ export default function UsersPage() {
                             }}
                             className="text-blue-500 hover:text-blue-700 text-xs"
                           >
-                            Editar
+                            Edit
                           </button>
                         </td>
                       )}
@@ -203,19 +203,19 @@ export default function UsersPage() {
           )}
 
           {users.length === 0 && (
-            <p className="text-gray-400 text-sm">No hay usuarios. Pulsa "Sincronizar desde Slack" para importarlos.</p>
+            <p className="text-gray-400 text-sm">No users yet. Click "Sync from Slack" to import them.</p>
           )}
         </div>
 
-        {/* GRUPOS */}
+        {/* GROUPS */}
         <div className="bg-white rounded-xl shadow p-6">
           <div className="flex justify-between items-center mb-4">
-            <h2 className="font-semibold text-gray-700 text-lg">Grupos</h2>
+            <h2 className="font-semibold text-gray-700 text-lg">Groups</h2>
             <button
               onClick={() => setShowCreateGroup(!showCreateGroup)}
               className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 text-sm"
             >
-              + Crear grupo
+              + Create group
             </button>
           </div>
 
@@ -223,11 +223,11 @@ export default function UsersPage() {
             <div className="border rounded-xl p-4 mb-4 bg-gray-50">
               <input
                 className="w-full border rounded-lg p-2 mb-3 text-gray-800"
-                placeholder="Nombre del grupo (ej: Finanzas, HR...)"
+                placeholder="Group name (e.g. Engineering, HR...)"
                 value={groupName}
                 onChange={e => setGroupName(e.target.value)}
               />
-              <p className="text-sm text-gray-500 mb-2">Selecciona los miembros:</p>
+              <p className="text-sm text-gray-500 mb-2">Select members:</p>
               <div className="divide-y border rounded-lg bg-white mb-3 max-h-48 overflow-y-auto">
                 {users.map(user => (
                   <label key={user.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
@@ -242,57 +242,49 @@ export default function UsersPage() {
                 ))}
               </div>
               <div className="flex justify-between items-center">
-                <span className="text-sm text-gray-500">{selectedMembers.length} miembro{selectedMembers.length !== 1 ? 's' : ''} seleccionado{selectedMembers.length !== 1 ? 's' : ''}</span>
+                <span className="text-sm text-gray-500">
+                  {selectedMembers.length} member{selectedMembers.length !== 1 ? 's' : ''} selected
+                </span>
                 <div className="flex gap-2">
-                  <button onClick={() => setShowCreateGroup(false)} className="bg-gray-200 text-gray-700 px-3 py-1 rounded-lg text-sm">Cancelar</button>
-                  <button onClick={createGroup} className="bg-blue-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-blue-700">Guardar grupo</button>
+                  <button onClick={() => setShowCreateGroup(false)} className="bg-gray-200 text-gray-700 px-3 py-1 rounded-lg text-sm">Cancel</button>
+                  <button onClick={createGroup} className="bg-blue-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-blue-700">Save group</button>
                 </div>
               </div>
             </div>
           )}
 
           {groups.length === 0 ? (
-            <p className="text-gray-400 text-sm">No hay grupos todavía.</p>
+            <p className="text-gray-400 text-sm">No groups yet.</p>
           ) : (
             groups.map(g => (
               <div key={g.id} className="flex justify-between items-center border-b py-3 last:border-0">
                 <div>
                   <p className="font-medium text-gray-800">{g.name}</p>
                   <p className="text-sm text-gray-400">
-                    {g.member_ids?.length} miembro{g.member_ids?.length !== 1 ? 's' : ''}: {g.member_ids?.map(getUserName).join(', ')}
+                    {g.member_ids?.length} member{g.member_ids?.length !== 1 ? 's' : ''}: {g.member_ids?.map(getUserName).join(', ')}
                   </p>
                 </div>
                 <div className="flex gap-2">
-                  <button
-                    onClick={() => openEditGroup(g)}
-                    className="text-blue-500 hover:text-blue-700 text-sm"
-                  >
-                    Editar
-                  </button>
-                  <button
-                    onClick={() => deleteGroup(g.id)}
-                    className="text-red-400 hover:text-red-600 text-sm"
-                  >
-                    Eliminar
-                  </button>
+                  <button onClick={() => openEditGroup(g)} className="text-blue-500 hover:text-blue-700 text-sm">Edit</button>
+                  <button onClick={() => deleteGroup(g.id)} className="text-red-400 hover:text-red-600 text-sm">Delete</button>
                 </div>
               </div>
             ))
           )}
         </div>
 
-        {/* MODAL EDITAR GRUPO */}
+        {/* MODAL EDIT GROUP */}
         {editingGroup && (
           <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
             <div className="bg-white rounded-xl p-6 w-full max-w-md max-h-[80vh] overflow-y-auto">
-              <h2 className="font-bold text-gray-800 mb-4">Editar grupo</h2>
+              <h2 className="font-bold text-gray-800 mb-4">Edit group</h2>
               <input
                 className="w-full border rounded-lg p-2 mb-3 text-gray-800"
-                placeholder="Nombre del grupo"
+                placeholder="Group name"
                 value={editGroupName}
                 onChange={e => setEditGroupName(e.target.value)}
               />
-              <p className="text-sm text-gray-500 mb-2">Miembros:</p>
+              <p className="text-sm text-gray-500 mb-2">Members:</p>
               <div className="divide-y border rounded-lg bg-white mb-4 max-h-48 overflow-y-auto">
                 {users.map(user => (
                   <label key={user.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
@@ -306,25 +298,16 @@ export default function UsersPage() {
                   </label>
                 ))}
               </div>
-              <p className="text-sm text-gray-500 mb-4">{editGroupMembers.length} miembro{editGroupMembers.length !== 1 ? 's' : ''} seleccionado{editGroupMembers.length !== 1 ? 's' : ''}</p>
+              <p className="text-sm text-gray-500 mb-4">
+                {editGroupMembers.length} member{editGroupMembers.length !== 1 ? 's' : ''} selected
+              </p>
               <div className="flex gap-2">
-                <button
-                  onClick={() => setEditingGroup(null)}
-                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg"
-                >
-                  Cancelar
-                </button>
-                <button
-                  onClick={saveGroupEdit}
-                  className="flex-1 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700"
-                >
-                  Guardar cambios
-                </button>
+                <button onClick={() => setEditingGroup(null)} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg">Cancel</button>
+                <button onClick={saveGroupEdit} className="flex-1 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700">Save changes</button>
               </div>
             </div>
           </div>
         )}
-
       </div>
     </div>
   );

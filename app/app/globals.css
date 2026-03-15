@@ -22,8 +22,9 @@
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sora), Arial, sans-serif;
 }
+
 /* Toggle switch Apple-style */
 .toggle-switch {
   position: relative; display: inline-block; width: 44px; height: 24px;
@@ -40,3 +41,58 @@ body {
 }
 input:checked + .toggle-slider { background-color: #4F46E5; }
 input:checked + .toggle-slider:before { transform: translateX(20px); }
+
+[data-theme="dark"] {
+  --background: #0F172A;
+  --foreground: #F1F5F9;
+}
+
+[data-theme="dark"] .bg-white {
+  background-color: #1E293B !important;
+}
+
+[data-theme="dark"] .bg-gray-50 {
+  background-color: #0F172A !important;
+}
+
+[data-theme="dark"] .text-gray-900 {
+  color: #F1F5F9 !important;
+}
+
+[data-theme="dark"] .text-gray-800 {
+  color: #E2E8F0 !important;
+}
+
+[data-theme="dark"] .text-gray-700 {
+  color: #CBD5E1 !important;
+}
+
+[data-theme="dark"] .text-gray-600 {
+  color: #94A3B8 !important;
+}
+
+[data-theme="dark"] .text-gray-500 {
+  color: #64748B !important;
+}
+
+[data-theme="dark"] .border {
+  border-color: #334155 !important;
+}
+
+[data-theme="dark"] .border-b {
+  border-color: #334155 !important;
+}
+
+[data-theme="dark"] .shadow {
+  box-shadow: 0 1px 3px rgba(0,0,0,0.4) !important;
+}
+
+[data-theme="dark"] input {
+  background-color: #1E293B !important;
+  color: #F1F5F9 !important;
+  border-color: #334155 !important;
+}
+
+[data-theme="dark"] .bg-gray-100 {
+  background-color: #334155 !important;
+}

@@ -76,10 +76,8 @@ const Toggle = ({ checked, onChange }: { checked: boolean; onChange: () => void 
       borderRadius: '24px', transition: '0.3s'
     }}>
       <span style={{
-        position: 'absolute',
-        height: '18px', width: '18px',
-        left: checked ? '23px' : '3px',
-        bottom: '3px',
+        position: 'absolute', height: '18px', width: '18px',
+        left: checked ? '23px' : '3px', bottom: '3px',
         backgroundColor: 'white', borderRadius: '50%', transition: '0.3s',
         boxShadow: '0 1px 3px rgba(0,0,0,0.2)'
       }} />
@@ -152,7 +150,7 @@ export default function SurveysPage() {
 
   const createSurvey = async () => {
     if (!title.trim() || totalActive === 0) {
-      alert('Añade un título y al menos una pregunta');
+      alert('Add a title and at least one question');
       return;
     }
     const questions = [
@@ -168,7 +166,7 @@ export default function SurveysPage() {
     setTitle('');
     setActiveQuestions({});
     setCustomQuestions([]);
-    alert('Encuesta creada ✅');
+    alert('Survey created ✅');
     loadSurveys();
   };
 
@@ -179,28 +177,28 @@ export default function SurveysPage() {
     setSending(false);
     setShowSendModal(false);
     setSelectedUserIds([]);
-    alert('Encuesta enviada por Slack ✅');
+    alert('Survey sent via Slack ✅');
   };
 
   return (
     <div className="min-h-screen bg-gray-50 p-6">
       <div className="max-w-3xl mx-auto">
-        <h1 className="text-2xl font-bold text-gray-900 mb-6">📋 Encuestas</h1>
+        <h1 className="text-2xl font-bold text-gray-900 mb-6">📋 Surveys</h1>
 
-        {/* CREAR ENCUESTA */}
+        {/* CREATE SURVEY */}
         <div className="bg-white rounded-xl shadow p-6 mb-6">
-          <h2 className="font-semibold text-gray-700 mb-4 text-lg">Crear encuesta</h2>
+          <h2 className="font-semibold text-gray-700 mb-4 text-lg">Create survey</h2>
 
           <input
             className="w-full border rounded-lg p-3 mb-5 text-gray-800"
-            placeholder="Título de la encuesta"
+            placeholder="Survey title"
             value={title}
             onChange={e => setTitle(e.target.value)}
           />
 
-          {/* BANCO DE PREGUNTAS */}
+          {/* QUESTION BANK */}
           <div className="mb-5">
-            <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-3">Banco de preguntas</p>
+            <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-3">Question bank</p>
             {Object.entries(QUESTION_BANK).map(([category, questions]) => (
               <div key={category} className="border rounded-lg mb-2 overflow-hidden">
                 <button
@@ -209,7 +207,7 @@ export default function SurveysPage() {
                 >
                   <span className="font-medium text-gray-700">{category}</span>
                   <span className="text-gray-400 text-sm">
-                    {questions.filter(q => activeQuestions[q.text]).length}/{questions.length} activas
+                    {questions.filter(q => activeQuestions[q.text]).length}/{questions.length} active
                     {openCategory === category ? ' ▲' : ' ▼'}
                   </span>
                 </button>
@@ -233,13 +231,13 @@ export default function SurveysPage() {
             ))}
           </div>
 
-          {/* PREGUNTAS PERSONALIZADAS */}
+          {/* CUSTOM QUESTIONS */}
           <div className="mb-5">
-            <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-3">Preguntas propias</p>
+            <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-3">Custom questions</p>
             <div className="flex gap-2 mb-3">
               <input
                 className="flex-1 border rounded-lg p-2 text-gray-800 text-sm"
-                placeholder="Escribe una pregunta..."
+                placeholder="Write a question..."
                 value={customQuestion}
                 onChange={e => setCustomQuestion(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && addCustomQuestion()}
@@ -248,7 +246,7 @@ export default function SurveysPage() {
                 onClick={addCustomQuestion}
                 className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-blue-700"
               >
-                + Añadir
+                + Add
               </button>
             </div>
             {customQuestions.map((q, i) => (
@@ -264,54 +262,54 @@ export default function SurveysPage() {
           </div>
 
           <div className="flex justify-between items-center">
-            <span className="text-sm text-gray-500">{totalActive} pregunta{totalActive !== 1 ? 's' : ''} seleccionada{totalActive !== 1 ? 's' : ''}</span>
+            <span className="text-sm text-gray-500">{totalActive} question{totalActive !== 1 ? 's' : ''} selected</span>
             <button
               onClick={createSurvey}
               className="bg-blue-600 text-white px-6 py-2 rounded-lg hover:bg-blue-700 font-medium"
             >
-              Guardar encuesta
+              Save survey
             </button>
           </div>
         </div>
 
-        {/* LISTA DE ENCUESTAS */}
+        {/* SURVEY LIST */}
         <div className="bg-white rounded-xl shadow p-6">
-          <h2 className="font-semibold text-gray-700 mb-4 text-lg">Encuestas creadas</h2>
+          <h2 className="font-semibold text-gray-700 mb-4 text-lg">Created surveys</h2>
           {surveys.length === 0 ? (
-            <p className="text-gray-400">No hay encuestas todavía.</p>
+            <p className="text-gray-400">No surveys yet.</p>
           ) : (
             surveys.map(s => (
               <div key={s.id}>
                 <div className="flex justify-between items-center border-b py-3">
                   <div>
                     <p className="font-medium text-gray-800">{s.title}</p>
-                    <p className="text-sm text-gray-400">{s.questions?.length} preguntas · ID: {s.id}</p>
+                    <p className="text-sm text-gray-400">{s.questions?.length} questions · ID: {s.id}</p>
                   </div>
                   <div className="flex gap-2">
                     <button
                       onClick={() => showHistory === s.id ? setShowHistory(null) : loadHistory(s.id)}
                       className="bg-gray-100 text-gray-600 px-3 py-1 rounded-lg text-sm hover:bg-gray-200"
                     >
-                      {showHistory === s.id ? 'Cerrar' : 'Historial'}
+                      {showHistory === s.id ? 'Close' : 'History'}
                     </button>
                     <button
                       onClick={() => { setSelectedSurvey(s.id); setShowSendModal(true); }}
                       className="bg-green-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-green-700"
                     >
-                      Enviar
+                      Send
                     </button>
                   </div>
                 </div>
                 {showHistory === s.id && (
                   <div className="bg-gray-50 rounded-lg p-4 mb-2 border">
-                    <p className="text-sm font-semibold text-gray-600 mb-2">Historial de envíos</p>
+                    <p className="text-sm font-semibold text-gray-600 mb-2">Send history</p>
                     {history.length === 0 ? (
-                      <p className="text-gray-400 text-sm">Esta encuesta no se ha enviado todavía.</p>
+                      <p className="text-gray-400 text-sm">This survey hasn't been sent yet.</p>
                     ) : (
                       history.map((h, i) => (
                         <div key={i} className="flex justify-between items-center py-1 border-b last:border-0 text-sm">
-                          <span className="text-gray-600">{new Date(h.sent_at).toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
-                          <span className="text-gray-400">{h.user_ids?.length} destinatario{h.user_ids?.length !== 1 ? 's' : ''}</span>
+                          <span className="text-gray-600">{new Date(h.sent_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                          <span className="text-gray-400">{h.user_ids?.length} recipient{h.user_ids?.length !== 1 ? 's' : ''}</span>
                         </div>
                       ))
                     )}
@@ -322,15 +320,15 @@ export default function SurveysPage() {
           )}
         </div>
 
-        {/* MODAL ENVIAR */}
+        {/* SEND MODAL */}
         {showSendModal && (
           <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
             <div className="bg-white rounded-xl p-6 w-full max-w-md max-h-[80vh] overflow-y-auto">
-              <h2 className="font-bold text-gray-800 mb-4">Enviar encuesta</h2>
+              <h2 className="font-bold text-gray-800 mb-4">Send survey</h2>
 
               {groups.length > 0 && (
                 <div className="mb-4">
-                  <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Grupos</p>
+                  <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Groups</p>
                   <div className="divide-y border rounded-lg">
                     {groups.map(g => (
                       <label key={g.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
@@ -347,7 +345,7 @@ export default function SurveysPage() {
                           }}
                         />
                         <span className="text-gray-700 text-sm font-medium">{g.name}</span>
-                        <span className="text-gray-400 text-xs">{g.member_ids?.length} miembros</span>
+                        <span className="text-gray-400 text-xs">{g.member_ids?.length} members</span>
                       </label>
                     ))}
                   </div>
@@ -355,7 +353,7 @@ export default function SurveysPage() {
               )}
 
               <div className="mb-4">
-                <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Usuarios individuales</p>
+                <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Individual users</p>
                 <div className="divide-y border rounded-lg max-h-48 overflow-y-auto">
                   {users.map(u => (
                     <label key={u.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
@@ -377,12 +375,12 @@ export default function SurveysPage() {
                 </div>
               </div>
 
-              <p className="text-sm text-gray-500 mb-4">{selectedUserIds.length} destinatario{selectedUserIds.length !== 1 ? 's' : ''} seleccionado{selectedUserIds.length !== 1 ? 's' : ''}</p>
+              <p className="text-sm text-gray-500 mb-4">{selectedUserIds.length} recipient{selectedUserIds.length !== 1 ? 's' : ''} selected</p>
 
               <div className="flex gap-2">
-                <button onClick={() => { setShowSendModal(false); setSelectedUserIds([]); }} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg">Cancelar</button>
+                <button onClick={() => { setShowSendModal(false); setSelectedUserIds([]); }} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg">Cancel</button>
                 <button onClick={sendSurvey} disabled={sending || selectedUserIds.length === 0} className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg disabled:opacity-50">
-                  {sending ? 'Enviando...' : 'Enviar por Slack'}
+                  {sending ? 'Sending...' : 'Send via Slack'}
                 </button>
               </div>
             </div>
