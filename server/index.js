@@ -234,9 +234,11 @@ app.action('submit_survey', async ({ ack, body, action, client }) => {
 
   for (const [actionId, value] of Object.entries(answers)) {
     await pool.query(
-      `INSERT INTO responses (survey_id, user_id, answers) VALUES ($1, $2, $3)`,
-      [surveyId, userId, JSON.stringify({ [actionId]: value })]
-    );
+  `INSERT INTO users (id, slack_workspace_id, name, email)
+   VALUES ($1, $2, $3, $4)
+   ON CONFLICT (id) DO UPDATE SET name = $3, email = $4`,
+  [user.id, user.team_id, user.real_name, user.profile?.email]
+);
   }
 
   await client.chat.delete({

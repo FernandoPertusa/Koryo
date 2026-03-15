@@ -63,9 +63,14 @@ export default function UsersPage() {
   };
 
   const saveUser = async (userId: string) => {
-    await api.put(`/api/users/${userId}`, editData);
-    setEditingUser(null);
-    loadUsers();
+    try {
+      await api.put(`/api/users/${userId}`, editData);
+      setEditingUser(null);
+      await loadUsers();
+    } catch (error) {
+      console.error('Error saving user:', error);
+      alert('Error saving. Check console.');
+    }
   };
 
   const openEditGroup = (g: any) => {
@@ -139,7 +144,7 @@ export default function UsersPage() {
                         <td className="p-2">
                           <input
                             type="text"
-                            className="border rounded p-1 text-sm w-full"
+                            className="border rounded p-1 text-sm w-full text-gray-800 bg-white"
                             value={editData.role}
                             onChange={e => setEditData(d => ({ ...d, role: e.target.value }))}
                             placeholder="Role..."
@@ -153,7 +158,7 @@ export default function UsersPage() {
                         <td className="p-2">
                           <input
                             type="date"
-                            className="border rounded p-1 text-sm"
+                            className="border rounded p-1 text-sm text-gray-800 bg-white"
                             value={editData.join_date}
                             onChange={e => setEditData(d => ({ ...d, join_date: e.target.value }))}
                           />
