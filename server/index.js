@@ -3,6 +3,8 @@ require('dotenv').config();
 const Anthropic = require('@anthropic-ai/sdk');
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
+
+
 const { App, ExpressReceiver } = require('@slack/bolt');
 const pool = require('./db');
 
@@ -237,11 +239,9 @@ app.action('submit_survey', async ({ ack, body, action, client }) => {
 
   for (const [actionId, value] of Object.entries(answers)) {
     await pool.query(
-  `INSERT INTO users (id, slack_workspace_id, name, email)
-   VALUES ($1, $2, $3, $4)
-   ON CONFLICT (id) DO UPDATE SET name = $3, email = $4`,
-  [user.id, user.team_id, user.real_name, user.profile?.email]
-);
+      `INSERT INTO responses (survey_id, user_id, answers) VALUES ($1, $2, $3)`,
+      [surveyId, userId, JSON.stringify({ [actionId]: value })]
+    );
   }
 
   await client.chat.delete({
@@ -327,7 +327,7 @@ receiver.app.get('/api/surveys/:id/sends', async (req, res) => {
   }
 });
 
-receiver.app.post('/api/surveys/:id/analyze', async (req, res) => {
+receiver.router.post('/api/surveys/:id/analyze', async (req, res) => {
   try {
     const { title, questions, scores, responseRate, responded, sentTo } = req.body;
 
@@ -345,7 +345,7 @@ ${questions.slice(0, 3).map(q => `- ${q.text}: ${q.score}/10`).join('\n')}
 Respond with exactly 3 bullet points starting with •`;
 
     const message = await anthropic.messages.create({
-      model: 'claude-opus-4-6',
+      model: 'claude-haiku-4-5-20251001',
       max_tokens: 300,
       messages: [{ role: 'user', content: prompt }],
     });
