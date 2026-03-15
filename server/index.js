@@ -1,5 +1,8 @@
 require('dotenv').config();
 
+const Anthropic = require('@anthropic-ai/sdk');
+const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
 const { App, ExpressReceiver } = require('@slack/bolt');
 const pool = require('./db');
 
@@ -324,7 +327,35 @@ receiver.app.get('/api/surveys/:id/sends', async (req, res) => {
   }
 });
 
+receiver.app.post('/api/surveys/:id/analyze', async (req, res) => {
+  try {
+    const { title, questions, scores, responseRate, responded, sentTo } = req.body;
 
+    const prompt = `You are an HR analyst. Analyze this employee survey and give exactly 3 short bullet points (max 20 words each) in English. Be direct and actionable.
+
+Survey: "${title}"
+Response rate: ${responseRate}% (${responded} of ${sentTo} people responded)
+
+Scores by category (out of 10):
+${Object.entries(scores).map(([cat, score]) => `- ${cat}: ${score}`).join('\n')}
+
+Lowest scoring questions:
+${questions.slice(0, 3).map(q => `- ${q.text}: ${q.score}/10`).join('\n')}
+
+Respond with exactly 3 bullet points starting with •`;
+
+    const message = await anthropic.messages.create({
+      model: 'claude-opus-4-6',
+      max_tokens: 300,
+      messages: [{ role: 'user', content: prompt }],
+    });
+
+    res.json({ analysis: message.content[0].text });
+  } catch (error) {
+    console.error('AI analysis error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
 
 (async () => {
   try {

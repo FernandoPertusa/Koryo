@@ -32,6 +32,9 @@ export default function ResultsPage() {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [view, setView] = useState<'question' | 'category' | 'subcategory'>('question');
+  const [analysis, setAnalysis] = useState<string | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+
 
   useEffect(() => {
     loadAllSurveys();
@@ -111,6 +114,36 @@ export default function ResultsPage() {
     a.href = url;
     a.download = `results-${data.title}-${new Date().toISOString().split('T')[0]}.csv`;
     a.click();
+  };
+
+const analyzeWithAI = async () => {
+    if (!data) return;
+    setAnalyzing(true);
+    setAnalysis(null);
+
+    const scores: Record<string, string> = {};
+    Object.entries(groupedByCategory).forEach(([cat, values]) => {
+      const avg = values.reduce((a, b) => a + b, 0) / values.length;
+      scores[cat] = avg.toFixed(1);
+    });
+
+    const questionScores = Object.entries(aggregated).map(([key, values]) => {
+      const index = parseInt(key.replace('answer_', ''));
+      const avg = values.reduce((a, b) => a + b, 0) / values.length;
+      return { text: data.questions[index]?.text || key, score: avg.toFixed(1) };
+    }).sort((a, b) => parseFloat(a.score) - parseFloat(b.score));
+
+    const res = await api.post(`/api/surveys/${selectedSurvey?.id}/analyze`, {
+      title: data.title,
+      questions: questionScores,
+      scores,
+      responseRate,
+      responded: data.responded,
+      sentTo: data.sent_to,
+    });
+
+    setAnalysis(res.data.analysis);
+    setAnalyzing(false);
   };
 
   const responseRate = data
@@ -211,6 +244,29 @@ export default function ResultsPage() {
                           >
                             Export CSV
                           </button>
+                        </div>
+
+{/* AI ANALYSIS */}
+                        <div className="mb-5">
+                          <button
+                            onClick={analyzeWithAI}
+                            disabled={analyzing || data.responses.length === 0}
+                            className="w-full bg-indigo-600 text-white px-4 py-2.5 rounded-lg text-sm font-medium hover:bg-indigo-700 disabled:opacity-50 flex items-center justify-center gap-2"
+                          >
+                            {analyzing ? (
+                              <>⟳ Analyzing...</>
+                            ) : (
+                              <>✦ Analyze with AI</>
+                            )}
+                          </button>
+                          {analysis && (
+                            <div className="mt-3 bg-indigo-50 border border-indigo-100 rounded-lg p-4">
+                              <p className="text-xs font-semibold text-indigo-400 uppercase tracking-wide mb-2">AI Summary</p>
+                              {analysis.split('\n').filter(line => line.trim()).map((line, i) => (
+                                <p key={i} className="text-sm text-gray-700 mb-1">{line}</p>
+                              ))}
+                            </div>
+                          )}
                         </div>
 
                         {/* VIEW TABS */}
