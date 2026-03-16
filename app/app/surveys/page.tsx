@@ -182,7 +182,7 @@ export default function SurveysPage() {
 
   return (
     <div className="min-h-screen bg-gray-50 p-6">
-      <div className="max-w-3xl mx-auto">
+  <div className="max-w-3xl">
         <h1 className="text-2xl font-bold text-gray-900 mb-6">📋 Surveys</h1>
 
         {/* CREATE SURVEY */}
@@ -265,7 +265,7 @@ export default function SurveysPage() {
             <span className="text-sm text-gray-500">{totalActive} question{totalActive !== 1 ? 's' : ''} selected</span>
             <button
               onClick={createSurvey}
-              className="bg-blue-600 text-white px-6 py-2 rounded-lg hover:bg-blue-700 font-medium"
+              className="btn-liquid"
             >
               Save survey
             </button>

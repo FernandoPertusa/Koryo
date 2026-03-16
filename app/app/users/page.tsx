@@ -115,8 +115,7 @@ export default function UsersPage() {
               <button
                 onClick={syncUsers}
                 disabled={syncing}
-                className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-50 text-sm"
-              >
+                className="btn-liquid"              >
                 {syncing ? 'Syncing...' : 'Sync from Slack'}
               </button>
             </div>
@@ -218,7 +217,7 @@ export default function UsersPage() {
             <h2 className="font-semibold text-gray-700 text-lg">Groups</h2>
             <button
               onClick={() => setShowCreateGroup(!showCreateGroup)}
-              className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 text-sm"
+              className="btn-liquid"
             >
               + Create group
             </button>

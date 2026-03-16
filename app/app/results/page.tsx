@@ -248,17 +248,19 @@ const analyzeWithAI = async () => {
 
 {/* AI ANALYSIS */}
                         <div className="mb-5">
-                          <button
-                            onClick={analyzeWithAI}
-                            disabled={analyzing || data.responses.length === 0}
-                            className="w-full bg-indigo-600 text-white px-4 py-2.5 rounded-lg text-sm font-medium hover:bg-indigo-700 disabled:opacity-50 flex items-center justify-center gap-2"
-                          >
-                            {analyzing ? (
-                              <>⟳ Analyzing...</>
-                            ) : (
-                              <>✦ Analyze with AI</>
-                            )}
-                          </button>
+                          {analyzing ? (
+  <button className="btn-analyzing" disabled>
+    <span>✦ Analyzing...</span>
+  </button>
+) : (
+  <button
+    onClick={analyzeWithAI}
+    disabled={data.responses.length === 0}
+    className="glow-on-hover"
+  >
+    ✦ Analyze with AI
+  </button>
+)}
                           {analysis && (
                             <div className="mt-3 bg-indigo-50 border border-indigo-100 rounded-lg p-4">
                               <p className="text-xs font-semibold text-indigo-400 uppercase tracking-wide mb-2">AI Summary</p>

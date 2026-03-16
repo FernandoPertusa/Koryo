@@ -60,16 +60,41 @@ export default function Sidebar() {
       </div>
 
       <nav style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: 1 }}>
+        <style>{`
+          .nav-link {
+            display: block;
+            padding: 8px 12px;
+            border-radius: 8px;
+            font-size: 0.875rem;
+            text-decoration: none;
+            color: #D1D5DB;
+            transition: color 0.45s;
+            width: 100%;
+            height: 40px;
+            line-height: 24px;
+            background-repeat: repeat-x;
+            background-position: 0 100%;
+            background-size: 390px 50px;
+            transition: background-position-x 0.9s linear, color 0.45s;
+          }
+          .nav-link:hover {
+            color: #4F46E5;
+            background-image: url("data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPHN2ZyB2ZXJzaW9uPSIxLjEiIGlkPSJMYXllcl8xIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIiB4PSIwcHgiIHk9IjBweCIgd2lkdGg9IjM5MHB4IiBoZWlnaHQ9IjUwcHgiIHZpZXdCb3g9IjAgMCAzOTAgNTAiIGVuYWJsZS1iYWNrZ3JvdW5kPSJuZXcgMCAwIDM5MCA1MCIgeG1sOnNwYWNlPSJwcmVzZXJ2ZSI+PHBhdGggZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNEY0NkU1IiBzdHJva2Utd2lkdGg9IjEuNSIgc3Ryb2tlLW1pdGVybGltaXQ9IjEwIiBkPSJNMCw0Ny41ODVjMCwwLDk3LjUsMCwxMzAsMGMxMy43NSwwLDI4Ljc0LTM4Ljc3OCw0Ni4xNjgtMTkuNDE2QzE5Mi42NjksNDYuNSwyNDMuNjAzLDQ3LjU4NSwyNjAsNDcuNTg1YzMxLjgyMSwwLDEzMCwwLDEzMCwwIi8+PC9zdmc+");
+            animation: navline 1s;
+          }
+          .nav-link.active {
+            color: #818CF8;
+            font-weight: 600;
+          }
+          @keyframes navline {
+            0% { background-position-x: 390px; }
+          }
+        `}</style>
         {links.map(l => (
           <Link
             key={l.href}
             href={l.href}
-            style={{
-              padding: '8px 12px', borderRadius: '8px', fontSize: '0.875rem',
-              textDecoration: 'none',
-              backgroundColor: path.startsWith(l.href) ? '#4F46E5' : 'transparent',
-              color: path.startsWith(l.href) ? 'white' : '#D1D5DB',
-            }}
+            className={`nav-link${path.startsWith(l.href) ? ' active' : ''}`}
           >
             {l.label}
           </Link>
