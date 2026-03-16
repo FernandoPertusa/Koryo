@@ -62,6 +62,13 @@ const detectCategory = (q: Question): string => {
   return 'Custom';
 };
 
+const CATEGORIES: Record<string, string[]> = {
+  'Engagement': ['Engagement', 'Belief', 'Loyalty', 'Accomplishment', 'Autonomy', 'Flexibility', 'Freedom of Opinion', 'Team', 'Growth', 'Learning', 'Management Support', 'Caring', 'Openness', 'Meaningful Work', 'Mission', 'Strategy', 'Peer Relationships', 'Recognition', 'Reward', 'Workload'],
+  'Diversity & Inclusion': ['Diversity and Inclusion', 'Equality', 'Inclusiveness', 'Belonging', 'Feeling valued', 'Non-discrimination', 'Fair opportunities'],
+  'Health & Wellbeing': ['Health and Wellbeing', 'Balance', 'Mental Wellbeing', 'Role-related stress', 'Taking sick days', 'Social Wellbeing'],
+  'Transformation & Change': ['Transformation and Change', 'Belief in Change', 'Communicating Change', 'Rationale for Change', 'Individual Input'],
+};
+
 const Toggle = ({ checked, onChange }: { checked: boolean; onChange: () => void }) => (
   <label style={{ position: 'relative', display: 'inline-block', width: '44px', height: '24px', flexShrink: 0 }}>
     <input
@@ -89,7 +96,7 @@ export default function SurveysPage() {
   const [title, setTitle] = useState('');
   const [activeQuestions, setActiveQuestions] = useState<Record<string, boolean>>({});
   const [customQuestion, setCustomQuestion] = useState('');
-  const [customQuestions, setCustomQuestions] = useState<{ text: string; active: boolean }[]>([]);
+  const [customQuestions, setCustomQuestions] = useState<{ text: string; active: boolean; category: string; sub: string }[]>([]);
   const [surveys, setSurveys] = useState<any[]>([]);
   const [sending, setSending] = useState(false);
   const [selectedSurvey, setSelectedSurvey] = useState<number | null>(null);
@@ -97,8 +104,7 @@ export default function SurveysPage() {
   const [users, setUsers] = useState<any[]>([]);
   const [groups, setGroups] = useState<any[]>([]);
   const [showSendModal, setShowSendModal] = useState(false);
-  const [openCategory, setOpenCategory] = useState<string | null>('Engagement');
-  const [showHistory, setShowHistory] = useState<number | null>(null);
+  const [openCategory, setOpenCategory] = useState<string | null>(null);  const [showHistory, setShowHistory] = useState<number | null>(null);
   const [history, setHistory] = useState<any[]>([]);
 
   useEffect(() => {
@@ -133,10 +139,10 @@ export default function SurveysPage() {
   };
 
   const addCustomQuestion = () => {
-    if (!customQuestion.trim()) return;
-    setCustomQuestions(prev => [...prev, { text: customQuestion.trim(), active: true }]);
-    setCustomQuestion('');
-  };
+  if (!customQuestion.trim()) return;
+  setCustomQuestions(prev => [...prev, { text: customQuestion.trim(), active: true, category: '', sub: '' }]);
+  setCustomQuestion('');
+};
 
   const toggleCustomQuestion = (i: number) => {
     setCustomQuestions(prev => prev.map((q, idx) => idx === i ? { ...q, active: !q.active } : q));
@@ -160,7 +166,7 @@ export default function SurveysPage() {
           const found = Object.values(QUESTION_BANK).flat().find(q => q.text === text);
           return { text, category: found ? detectCategory(found) : 'Custom', sub: found?.sub || 'Custom' };
         }),
-      ...customQuestions.filter(q => q.active).map(q => ({ text: q.text, category: 'Custom', sub: 'Custom' })),
+      ...customQuestions.filter(q => q.active).map(q => ({ text: q.text, category: q.category || 'Custom', sub: q.sub || 'Custom' })),
     ];
     await api.post('/api/surveys', { title, questions });
     setTitle('');
@@ -250,15 +256,55 @@ export default function SurveysPage() {
               </button>
             </div>
             {customQuestions.map((q, i) => (
-              <div key={i} className="flex items-center gap-3 py-2 border-b last:border-0">
-                <Toggle
-                  checked={q.active}
-                  onChange={() => toggleCustomQuestion(i)}
-                />
-                <span className={`flex-1 text-sm ${q.active ? 'text-gray-700' : 'text-gray-400 line-through'}`}>{q.text}</span>
-                <button onClick={() => removeCustomQuestion(i)} className="text-red-400 hover:text-red-600 text-xs">✕</button>
-              </div>
-            ))}
+  <div key={i} className="border rounded-lg p-3 mb-2">
+    <div className="flex items-center gap-3 mb-2">
+      <Toggle checked={q.active} onChange={() => toggleCustomQuestion(i)} />
+      <span className={`flex-1 text-sm ${q.active ? 'text-gray-700' : 'text-gray-400 line-through'}`}>{q.text}</span>
+      <button onClick={() => removeCustomQuestion(i)} className="text-red-400 hover:text-red-600 text-xs">✕</button>
+    </div>
+    <div className="flex gap-2 mt-2">
+      <select
+        value={q.category}
+        onChange={e => {
+          const cat = e.target.value;
+          setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, category: cat, sub: '' } : item));
+        }}
+        className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white"
+      >
+        <option value="">Category...</option>
+        {Object.keys(CATEGORIES).map(cat => (
+          <option key={cat} value={cat}>{cat}</option>
+        ))}
+      </select>
+      <select
+        value={q.sub}
+        onChange={e => setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, sub: e.target.value } : item))}
+        className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white"
+        disabled={!q.category}
+      >
+        <option value="">Subcategory...</option>
+        {q.category && CATEGORIES[q.category]?.map(sub => (
+          <option key={sub} value={sub}>{sub}</option>
+        ))}
+      </select>
+      <button
+        onClick={async () => {
+          try {
+            const res = await api.post('/api/categorize-question', { question: q.text });
+            setCustomQuestions(prev => prev.map((item, idx) =>
+              idx === i ? { ...item, category: res.data.category, sub: res.data.subcategory } : item
+            ));
+          } catch (e) {
+            alert('AI categorization failed');
+          }
+        }}
+        className="bg-indigo-600 text-white px-2 py-1 rounded text-xs hover:bg-indigo-700 whitespace-nowrap"
+      >
+        ✦ AI
+      </button>
+    </div>
+  </div>
+))}
           </div>
 
           <div className="flex justify-between items-center">

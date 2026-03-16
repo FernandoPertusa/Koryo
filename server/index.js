@@ -357,6 +357,37 @@ Respond with exactly 3 bullet points starting with •`;
   }
 });
 
+receiver.app.post('/api/categorize-question', async (req, res) => {
+  try {
+    const { question } = req.body;
+    const prompt = `You are an HR survey expert. Given this employee survey question, classify it into one of these categories and subcategories.
+
+Categories and subcategories:
+- Engagement: Engagement, Belief, Loyalty, Accomplishment, Autonomy, Flexibility, Freedom of Opinion, Team, Growth, Learning, Management Support, Caring, Openness, Meaningful Work, Mission, Strategy, Peer Relationships, Recognition, Reward, Workload
+- Diversity & Inclusion: Diversity and Inclusion, Equality, Inclusiveness, Belonging, Feeling valued, Non-discrimination, Fair opportunities
+- Health & Wellbeing: Health and Wellbeing, Balance, Mental Wellbeing, Role-related stress, Taking sick days, Social Wellbeing
+- Transformation & Change: Transformation and Change, Belief in Change, Communicating Change, Rationale for Change, Individual Input
+
+Question: "${question}"
+
+Respond ONLY with valid JSON, no markdown, no explanation:
+{"category": "category name", "subcategory": "subcategory name"}`;
+
+    const message = await anthropic.messages.create({
+      model: 'claude-haiku-4-5-20251001',
+      max_tokens: 100,
+      messages: [{ role: 'user', content: prompt }],
+    });
+
+    const text = message.content[0].text.replace(/```json\n?|\n?```/g, '').trim();
+    const result = JSON.parse(text);
+    res.json(result);
+  } catch (error) {
+    console.error('Categorize error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 (async () => {
   try {
     await app.start(process.env.PORT || 3001);
