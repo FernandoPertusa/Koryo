@@ -3,13 +3,105 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useState, useEffect } from 'react';
 
+const PATTERNS = [
+  {
+    id: 'none',
+    label: 'None',
+    light: { background: 'transparent' },
+    dark: { background: 'transparent' },
+  },
+  {
+    id: 'radial-lines',
+    label: 'Radial',
+    light: {
+      backgroundColor: '#eeecfb',
+      backgroundImage: 'repeating-radial-gradient(circle at 0 0, transparent 0, #eeecfb 10px), repeating-linear-gradient(#4F46E522, #4F46E5)',
+      opacity: 1,
+    },
+    dark: {
+      backgroundColor: '#0F172A',
+      backgroundImage: 'repeating-radial-gradient(circle at 0 0, transparent 0, #0F172A 10px), repeating-linear-gradient(#4F46E515, #4F46E530)',
+    },
+  },
+  {
+    id: 'dots',
+    label: 'Dots',
+    light: {
+      backgroundColor: '#eeecfb',
+      backgroundImage: 'radial-gradient(#4F46E5 0.5px, #eeecfb 0.5px)',
+      backgroundSize: '10px 10px',
+    },
+    dark: {
+      backgroundColor: '#0F172A',
+      backgroundImage: 'radial-gradient(#4F46E5 0.5px, #0F172A 0.5px)',
+      backgroundSize: '10px 10px',
+    },
+  },
+  {
+    id: 'diagonal',
+    label: 'Lines',
+    light: {
+      backgroundColor: '#eeecfb',
+      backgroundSize: '10px 10px',
+      backgroundImage: 'repeating-linear-gradient(45deg, #4F46E5 0, #4F46E5 1px, #eeecfb 0, #eeecfb 50%)',
+    },
+    dark: {
+      backgroundColor: '#0F172A',
+      backgroundSize: '10px 10px',
+      backgroundImage: 'repeating-linear-gradient(45deg, #4F46E540 0, #4F46E540 1px, #0F172A 0, #0F172A 50%)',
+    },
+  },
+  {
+    id: 'grid',
+    label: 'Grid',
+    light: {
+      backgroundColor: '#eeecfb',
+      background: 'radial-gradient(circle, transparent 20%, #eeecfb 20%, #eeecfb 80%, transparent 80%, transparent), radial-gradient(circle, transparent 20%, #eeecfb 20%, #eeecfb 80%, transparent 80%, transparent) 25px 25px, linear-gradient(#4F46E5 2px, transparent 2px) 0 -1px, linear-gradient(90deg, #4F46E5 2px, #eeecfb 2px) -1px 0',
+      backgroundSize: '50px 50px, 50px 50px, 25px 25px, 25px 25px',
+    },
+    dark: {
+      backgroundColor: '#0F172A',
+      background: 'radial-gradient(circle, transparent 20%, #0F172A 20%, #0F172A 80%, transparent 80%, transparent), radial-gradient(circle, transparent 20%, #0F172A 20%, #0F172A 80%, transparent 80%, transparent) 25px 25px, linear-gradient(#4F46E540 2px, transparent 2px) 0 -1px, linear-gradient(90deg, #4F46E540 2px, #0F172A 2px) -1px 0',
+      backgroundSize: '50px 50px, 50px 50px, 25px 25px, 25px 25px',
+    },
+  },
+];
+
 export default function Sidebar() {
   const path = usePathname();
   const [dark, setDark] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [patternId, setPatternId] = useState('none');
+
+  useEffect(() => {
+    const savedPattern = localStorage.getItem('koryo-pattern') || 'none';
+    const savedDark = localStorage.getItem('koryo-dark') === 'true';
+    setPatternId(savedPattern);
+    setDark(savedDark);
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    localStorage.setItem('koryo-dark', String(dark));
   }, [dark]);
+
+  useEffect(() => {
+    const pattern = PATTERNS.find(p => p.id === patternId);
+    if (!pattern) return;
+    const styles = dark ? pattern.dark : pattern.light;
+    const main = document.querySelector('main') as HTMLElement;
+    if (!main) return;
+    // Reset first
+    main.style.background = '';
+    main.style.backgroundColor = '';
+    main.style.backgroundImage = '';
+    main.style.backgroundSize = '';
+    // Apply new styles
+    Object.entries(styles).forEach(([key, val]) => {
+      (main.style as any)[key] = val;
+    });
+    localStorage.setItem('koryo-pattern', patternId);
+  }, [patternId, dark]);
 
   const links = [
     { href: '/users', label: '👥 Users' },
@@ -52,7 +144,7 @@ export default function Sidebar() {
       width: '220px', minHeight: '100vh',
       backgroundColor: dark ? '#0F172A' : '#111827',
       color: 'white', display: 'flex', flexDirection: 'column',
-      padding: '2rem 1rem', flexShrink: 0
+      padding: '2rem 1rem', flexShrink: 0, position: 'relative'
     }}>
       <div style={{ marginBottom: '2.5rem' }}>
         <p style={{ fontSize: '1.25rem', fontWeight: 'bold', color: '#818CF8', margin: 0 }}>🟣 Koryo</p>
@@ -68,7 +160,6 @@ export default function Sidebar() {
             font-size: 0.875rem;
             text-decoration: none;
             color: #D1D5DB;
-            transition: color 0.45s;
             width: 100%;
             height: 40px;
             line-height: 24px;
@@ -99,6 +190,52 @@ export default function Sidebar() {
             {l.label}
           </Link>
         ))}
+
+        {/* SETTINGS BUTTON */}
+        <button
+          onClick={() => setShowSettings(!showSettings)}
+          style={{
+            display: 'block', padding: '8px 12px', borderRadius: '8px',
+            fontSize: '0.875rem', textDecoration: 'none', color: '#9CA3AF',
+            background: 'transparent', border: 'none', cursor: 'pointer',
+            textAlign: 'left', width: '100%', marginTop: '8px',
+            transition: 'color 0.3s',
+          }}
+          onMouseEnter={e => (e.currentTarget.style.color = '#D1D5DB')}
+          onMouseLeave={e => (e.currentTarget.style.color = '#9CA3AF')}
+        >
+          ⚙️ Settings
+        </button>
+
+        {/* SETTINGS PANEL */}
+        {showSettings && (
+          <div style={{
+            background: '#1F2937', borderRadius: '10px', padding: '12px',
+            marginTop: '4px', border: '1px solid #374151'
+          }}>
+            <p style={{ fontSize: '0.7rem', color: '#9CA3AF', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Background</p>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+              {PATTERNS.map(p => (
+                <button
+                  key={p.id}
+                  onClick={() => setPatternId(p.id)}
+                  style={{
+                    height: '36px', borderRadius: '6px', border: patternId === p.id ? '2px solid #4F46E5' : '1px solid #374151',
+                    cursor: 'pointer', fontSize: '0.7rem', color: patternId === p.id ? '#818CF8' : '#9CA3AF',
+                    background: p.id === 'none' ? '#111827' : (() => {
+                      const s = p.light as any;
+                      return s.background || s.backgroundColor || '#111827';
+                    })(),
+                    fontWeight: patternId === p.id ? 600 : 400,
+                    transition: 'all 0.2s',
+                  }}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </nav>
 
       {/* SOCIAL BUTTONS */}
@@ -111,25 +248,18 @@ export default function Sidebar() {
               target="_blank"
               rel="noopener noreferrer"
               style={{
-                width: '36px', height: '36px',
-                backgroundColor: 'white',
-                borderRadius: '50%',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                color: '#262626',
-                textDecoration: 'none',
-                position: 'relative',
-                overflow: 'hidden',
-                border: '2px solid white',
-                transition: 'all 0.3s',
-                flexShrink: 0,
+                width: '36px', height: '36px', backgroundColor: 'white',
+                borderRadius: '50%', display: 'flex', alignItems: 'center',
+                justifyContent: 'center', color: '#262626', textDecoration: 'none',
+                border: '2px solid white', transition: 'all 0.3s', flexShrink: 0,
               }}
               onMouseEnter={e => {
-                (e.currentTarget as HTMLElement).style.backgroundColor = btn.color;
-                (e.currentTarget as HTMLElement).style.color = 'white';
+                (e.currentTarget as HTMLAnchorElement).style.backgroundColor = btn.color;
+                (e.currentTarget as HTMLAnchorElement).style.color = 'white';
               }}
               onMouseLeave={e => {
-                (e.currentTarget as HTMLElement).style.backgroundColor = 'white';
-                (e.currentTarget as HTMLElement).style.color = '#262626';
+                (e.currentTarget as HTMLAnchorElement).style.backgroundColor = 'white';
+                (e.currentTarget as HTMLAnchorElement).style.color = '#262626';
               }}
             >
               {btn.icon}
