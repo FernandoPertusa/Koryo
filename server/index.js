@@ -34,7 +34,7 @@ receiver.app.get('/api/users/sync', async (req, res) => {
       await pool.query(
         `INSERT INTO users (id, slack_workspace_id, name, email)
          VALUES ($1, $2, $3, $4)
-         ON CONFLICT (id) DO NOTHING`,
+         ON CONFLICT (id) DO UPDATE SET name = $3, email = $4`,
         [user.id, user.team_id, user.real_name, user.profile?.email]
       );
     }
