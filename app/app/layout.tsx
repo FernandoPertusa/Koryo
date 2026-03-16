@@ -25,7 +25,8 @@ export default function RootLayout({
         style={{ display: 'flex', minHeight: '100vh', margin: 0, fontFamily: 'var(--font-sora)' }}
       >
         <Sidebar />
-        <main style={{ flex: 1, overflow: 'auto' }}>
+        <main id="main-content" style={{ flex: 1, overflow: 'auto' }}>
+ 
           {children}
         </main>
       </body>

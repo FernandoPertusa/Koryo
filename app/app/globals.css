@@ -48,8 +48,9 @@ input:checked + .toggle-slider:before { transform: translateX(20px); }
 }
 
 [data-theme="dark"] .bg-white {
-  background-color: #1E293B !important;
+  background-color: rgba(30, 41, 59, 0.95) !important;
 }
+
 
 [data-theme="dark"] .bg-gray-50 {
   background-color: #0F172A !important;
@@ -215,4 +216,78 @@ input:checked + .toggle-slider:before { transform: translateX(20px); }
 .btn-liquid:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* Background patterns */
+html[data-pattern="radial-lines"] #main-content {
+  background-color: #eeecfb !important;
+  background-image: repeating-radial-gradient(circle at 0 0, transparent 0, #eeecfb 10px), repeating-linear-gradient(#4F46E522, #4F46E5) !important;
+}
+html[data-pattern="dots"] #main-content {
+  background-color: #eeecfb !important;
+  background-image: radial-gradient(#4F46E5 0.5px, #eeecfb 0.5px) !important;
+  background-size: 10px 10px !important;
+}
+html[data-pattern="diagonal"] #main-content {
+  background-color: #eeecfb !important;
+  background-image: repeating-linear-gradient(45deg, #4F46E5 0, #4F46E5 1px, #eeecfb 0, #eeecfb 50%) !important;
+  background-size: 10px 10px !important;
+}
+html[data-pattern="grid"] #main-content {
+  background-color: #eeecfb !important;
+  background: radial-gradient(circle, transparent 20%, #eeecfb 20%, #eeecfb 80%, transparent 80%, transparent), radial-gradient(circle, transparent 20%, #eeecfb 20%, #eeecfb 80%, transparent 80%, transparent) 25px 25px, linear-gradient(#4F46E5 2px, transparent 2px) 0 -1px, linear-gradient(90deg, #4F46E5 2px, #eeecfb 2px) -1px 0 !important;
+  background-size: 50px 50px, 50px 50px, 25px 25px, 25px 25px !important;
+}
+
+/* Dark mode patterns */
+html[data-theme="dark"][data-pattern="radial-lines"] #main-content {
+  background-color: #0F172A !important;
+  background-image: repeating-radial-gradient(circle at 0 0, transparent 0, #0F172A 10px), repeating-linear-gradient(#4F46E560, #4F46E580) !important;
+}
+html[data-theme="dark"][data-pattern="dots"] #main-content {
+  background-color: #0F172A !important;
+  background-image: radial-gradient(#4F46E599 0.5px, #0F172A 0.5px) !important;
+  background-size: 10px 10px !important;
+}
+html[data-theme="dark"][data-pattern="diagonal"] #main-content {
+  background-color: #0F172A !important;
+  background-image: repeating-linear-gradient(45deg, #4F46E580 0, #4F46E580 1px, #0F172A 0, #0F172A 50%) !important;
+  background-size: 10px 10px !important;
+}
+html[data-theme="dark"][data-pattern="grid"] #main-content {
+  background-color: #0F172A !important;
+  background: radial-gradient(circle, transparent 20%, #0F172A 20%, #0F172A 80%, transparent 80%, transparent), radial-gradient(circle, transparent 20%, #0F172A 20%, #0F172A 80%, transparent 80%, transparent) 25px 25px, linear-gradient(#4F46E580 2px, transparent 2px) 0 -1px, linear-gradient(90deg, #4F46E580 2px, #0F172A 2px) -1px 0 !important;
+  background-size: 50px 50px, 50px 50px, 25px 25px, 25px 25px !important;
+}
+
+/* Make cards transparent to show background pattern */
+html[data-pattern="radial-lines"] .bg-white,
+html[data-pattern="dots"] .bg-white,
+html[data-pattern="diagonal"] .bg-white,
+html[data-pattern="grid"] .bg-white {
+  background-color: rgba(255, 255, 255, 0.85) !important;
+  backdrop-filter: blur(4px);
+}
+
+html[data-pattern="radial-lines"] .bg-gray-50,
+html[data-pattern="dots"] .bg-gray-50,
+html[data-pattern="diagonal"] .bg-gray-50,
+html[data-pattern="grid"] .bg-gray-50 {
+  background-color: rgba(249, 250, 251, 0.7) !important;
+}
+
+/* Dark mode */
+html[data-theme="dark"][data-pattern="radial-lines"] .bg-white,
+html[data-theme="dark"][data-pattern="dots"] .bg-white,
+html[data-theme="dark"][data-pattern="diagonal"] .bg-white,
+html[data-theme="dark"][data-pattern="grid"] .bg-white {
+  background-color: rgba(30, 41, 59, 0.85) !important;
+  backdrop-filter: blur(4px);
+}
+
+html[data-theme="dark"][data-pattern="radial-lines"] .bg-gray-50,
+html[data-theme="dark"][data-pattern="dots"] .bg-gray-50,
+html[data-theme="dark"][data-pattern="diagonal"] .bg-gray-50,
+html[data-theme="dark"][data-pattern="grid"] .bg-gray-50 {
+  background-color: rgba(15, 23, 42, 0.7) !important;
 }

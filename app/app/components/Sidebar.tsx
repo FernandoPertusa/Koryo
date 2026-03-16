@@ -81,27 +81,28 @@ export default function Sidebar() {
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
-    localStorage.setItem('koryo-dark', String(dark));
-  }, [dark]);
+    document.documentElement.setAttribute('data-pattern', patternId);
+    localStorage.setItem('koryo-pattern', patternId);
+    const main = document.getElementById('main-content') as HTMLElement;
+    if (main) {
+      main.style.background = '';
+      main.style.backgroundColor = '';
+      main.style.backgroundImage = '';
+      main.style.backgroundSize = '';
+    }
+  }, [patternId]);
 
   useEffect(() => {
-    const pattern = PATTERNS.find(p => p.id === patternId);
-    if (!pattern) return;
-    const styles = dark ? pattern.dark : pattern.light;
-    const main = document.querySelector('main') as HTMLElement;
-    if (!main) return;
-    // Reset first
-    main.style.background = '';
-    main.style.backgroundColor = '';
-    main.style.backgroundImage = '';
-    main.style.backgroundSize = '';
-    // Apply new styles
-    Object.entries(styles).forEach(([key, val]) => {
-      (main.style as any)[key] = val;
-    });
-    localStorage.setItem('koryo-pattern', patternId);
-  }, [patternId, dark]);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    localStorage.setItem('koryo-dark', String(dark));
+    const main = document.getElementById('main-content') as HTMLElement;
+    if (main) {
+      main.style.background = '';
+      main.style.backgroundColor = '';
+      main.style.backgroundImage = '';
+      main.style.backgroundSize = '';
+    }
+  }, [dark]);
 
   const links = [
     { href: '/users', label: '👥 Users' },
@@ -193,19 +194,12 @@ export default function Sidebar() {
 
         {/* SETTINGS BUTTON */}
         <button
-          onClick={() => setShowSettings(!showSettings)}
-          style={{
-            display: 'block', padding: '8px 12px', borderRadius: '8px',
-            fontSize: '0.875rem', textDecoration: 'none', color: '#9CA3AF',
-            background: 'transparent', border: 'none', cursor: 'pointer',
-            textAlign: 'left', width: '100%', marginTop: '8px',
-            transition: 'color 0.3s',
-          }}
-          onMouseEnter={e => (e.currentTarget.style.color = '#D1D5DB')}
-          onMouseLeave={e => (e.currentTarget.style.color = '#9CA3AF')}
-        >
-          ⚙️ Settings
-        </button>
+  onClick={() => setShowSettings(!showSettings)}
+  className="nav-link"
+  style={{ border: 'none', cursor: 'pointer', textAlign: 'left' }}
+>
+  ⚙️ Settings
+</button>
 
         {/* SETTINGS PANEL */}
         {showSettings && (
@@ -218,7 +212,7 @@ export default function Sidebar() {
               {PATTERNS.map(p => (
                 <button
                   key={p.id}
-                  onClick={() => setPatternId(p.id)}
+                  onClick={() => { setPatternId(p.id); setShowSettings(false); }}
                   style={{
                     height: '36px', borderRadius: '6px', border: patternId === p.id ? '2px solid #4F46E5' : '1px solid #374151',
                     cursor: 'pointer', fontSize: '0.7rem', color: patternId === p.id ? '#818CF8' : '#9CA3AF',
