@@ -27,6 +27,7 @@ const PATTERNS = [
   },
 ];
 
+const WAVE_B64 = 'PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPHN2ZyB2ZXJzaW9uPSIxLjEiIGlkPSJMYXllcl8xIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIiB4PSIwcHgiIHk9IjBweCIgd2lkdGg9IjM5MHB4IiBoZWlnaHQ9IjUwcHgiIHZpZXdCb3g9IjAgMCAzOTAgNTAiIGVuYWJsZS1iYWNrZ3JvdW5kPSJuZXcgMCAwIDM5MCA1MCIgeG1sOnNwYWNlPSJwcmVzZXJ2ZSI+CjxwYXRoIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzRGNDZFNSIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZS1taXRlcmxpbWl0PSIxMCIgZD0iTTAsNDcuNTg1YzAsMCw5Ny41LDAsMTMwLDAKCWMxMy43NSwwLDI4Ljc0LTM4Ljc3OCw0Ni4xNjgtMTkuNDE2QzE5Mi42NjksNDYuNSwyNDMuNjAzLDQ3LjU4NSwyNjAsNDcuNTg1YzMxLjgyMSwwLDEzMCwwLDEzMCwwIi8+Cjwvc3ZnPgo=';
 export default function Sidebar() {
   const path = usePathname();
   const [dark, setDark] = useState(false);
@@ -89,17 +90,23 @@ export default function Sidebar() {
   return (
     <aside style={{ width: '220px', minHeight: '100vh', backgroundColor: dark ? '#0F172A' : '#111827', color: 'white', display: 'flex', flexDirection: 'column', padding: '2rem 1rem', flexShrink: 0, position: 'relative' }}>
       <div style={{ marginBottom: '2.5rem' }}>
-        <p style={{ fontSize: '1.25rem', fontWeight: 'bold', color: '#818CF8', margin: 0 }}>🟣 Koryo</p>
-        <p style={{ fontSize: '0.75rem', color: '#9CA3AF', marginTop: '4px' }}>Employee Experience</p>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <svg width="32" height="32" viewBox="0 0 36 36" fill="none">
+            <polyline points="2,18 8,18 11,8 14,26 17,14 20,22 23,18 34,18" stroke="#818CF8" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
+            <circle cx="34" cy="18" r="2" fill="#4F46E5"/>
+          </svg>
+          <span style={{ fontSize: '1.25rem', fontWeight: 700, color: '#818CF8', letterSpacing: '-0.3px' }}>koryo</span>
+        </div>
+        <p style={{ fontSize: '0.75rem', color: '#9CA3AF', marginTop: '6px', marginLeft: '42px' }}>Employee Experience</p>
       </div>
 
       <nav style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: 1 }}>
         <style>{`
           .nav-link { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 8px; font-size: 0.875rem; text-decoration: none; color: #9CA3AF; width: 100%; height: 40px; background-repeat: repeat-x; background-position: 0 100%; background-size: 390px 50px; transition: background-position-x 0.9s linear, color 0.45s; }
-          .nav-link:hover { color: #4F46E5; background-image: url("data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPHN2ZyB2ZXJzaW9uPSIxLjEiIGlkPSJMYXllcl8xIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIiB4PSIwcHgiIHk9IjBweCIgd2lkdGg9IjM5MHB4IiBoZWlnaHQ9IjUwcHgiIHZpZXdCb3g9IjAgMCAzOTAgNTAiIGVuYWJsZS1iYWNrZ3JvdW5kPSJuZXcgMCAwIDM5MCA1MCIgeG1sOnNwYWNlPSJwcmVzZXJ2ZSI+PHBhdGggZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNEY0NkU1IiBzdHJva2Utd2lkdGg9IjEuNSIgc3Ryb2tlLW1pdGVybGltaXQ9IjEwIiBkPSJNMCw0Ny41ODVjMCwwLDk3LjUsMCwxMzAsMGMxMy43NSwwLDI4Ljc0LTM4Ljc3OCw0Ni4xNjgtMTkuNDE2QzE5Mi42NjksNDYuNSwyNDMuNjAzLDQ3LjU4NSwyNjAsNDcuNTg1YzMxLjgyMSwwLDEzMCwwLDEzMCwwIi8+PC9zdmc+"); animation: navline 1s; }
+          .nav-link:hover { color: #4F46E5; background-image: url("data:image/svg+xml;base64,${WAVE_B64}"); animation: navline 1s; }
           .nav-link.active { color: #818CF8; font-weight: 600; }
           button.nav-link { font-family: var(--font-sora), Arial, sans-serif; background-repeat: repeat-x; background-position: 0 100%; background-size: 390px 50px; }
-          button.nav-link:hover { color: #4F46E5; background-image: url("data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPHN2ZyB2ZXJzaW9uPSIxLjEiIGlkPSJMYXllcl8xIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIiB4PSIwcHgiIHk9IjBweCIgd2lkdGg9IjM5MHB4IiBoZWlnaHQ9IjUwcHgiIHZpZXdCb3g9IjAgMCAzOTAgNTAiIGVuYWJsZS1iYWNrZ3JvdW5kPSJuZXcgMCAwIDM5MCA1MCIgeG1sOnNwYWNlPSJwcmVzZXJ2ZSI+PHBhdGggZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNEY0NkU1IiBzdHJva2Utd2lkdGg9IjEuNSIgc3Ryb2tlLW1pdGVybGltaXQ9IjEwIiBkPSJNMCw0Ny41ODVjMCwwLDk3LjUsMCwxMzAsMGMxMy43NSwwLDI4Ljc0LTM4Ljc3OCw0Ni4xNjgtMTkuNDE2QzE5Mi42NjksNDYuNSwyNDMuNjAzLDQ3LjU4NSwyNjAsNDcuNTg1YzMxLjgyMSwwLDEzMCwwLDEzMCwwIi8+PC9zdmc+"); animation: navline 1s; }
+          button.nav-link:hover { color: #4F46E5; background-image: url("data:image/svg+xml;base64,${WAVE_B64}"); animation: navline 1s; }
           @keyframes navline { 0% { background-position-x: 390px; } }
         `}</style>
 
