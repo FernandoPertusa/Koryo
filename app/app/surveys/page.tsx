@@ -104,8 +104,12 @@ export default function SurveysPage() {
   const [users, setUsers] = useState<any[]>([]);
   const [groups, setGroups] = useState<any[]>([]);
   const [showSendModal, setShowSendModal] = useState(false);
-  const [openCategory, setOpenCategory] = useState<string | null>(null);  const [showHistory, setShowHistory] = useState<number | null>(null);
+  const [openCategory, setOpenCategory] = useState<string | null>(null);
+  const [showHistory, setShowHistory] = useState<number | null>(null);
   const [history, setHistory] = useState<any[]>([]);
+  // Block 1 — new state
+  const [showConfirmSend, setShowConfirmSend] = useState(false);
+  const [surveyToDelete, setSurveyToDelete] = useState<number | null>(null);
 
   useEffect(() => {
     loadSurveys();
@@ -139,10 +143,10 @@ export default function SurveysPage() {
   };
 
   const addCustomQuestion = () => {
-  if (!customQuestion.trim()) return;
-  setCustomQuestions(prev => [...prev, { text: customQuestion.trim(), active: true, category: '', sub: '' }]);
-  setCustomQuestion('');
-};
+    if (!customQuestion.trim()) return;
+    setCustomQuestions(prev => [...prev, { text: customQuestion.trim(), active: true, category: '', sub: '' }]);
+    setCustomQuestion('');
+  };
 
   const toggleCustomQuestion = (i: number) => {
     setCustomQuestions(prev => prev.map((q, idx) => idx === i ? { ...q, active: !q.active } : q));
@@ -176,19 +180,30 @@ export default function SurveysPage() {
     loadSurveys();
   };
 
+  // Block 1 — delete survey (only allowed if never sent)
+  const deleteSurvey = async (id: number) => {
+    await api.delete(`/api/surveys/${id}`);
+    setSurveyToDelete(null);
+    loadSurveys();
+  };
+
+  // Block 1 — helper: has this survey been sent at least once?
+  const hasSent = (s: any) => Number(s.send_count) > 0;
+
   const sendSurvey = async () => {
     if (!selectedSurvey || selectedUserIds.length === 0) return;
     setSending(true);
     await api.post(`/api/surveys/${selectedSurvey}/send`, { user_ids: selectedUserIds });
     setSending(false);
     setShowSendModal(false);
+    setShowConfirmSend(false);
     setSelectedUserIds([]);
-    alert('Survey sent via Slack ✅');
+    loadSurveys();
   };
 
   return (
     <div className="min-h-screen bg-gray-50 p-6">
-  <div className="max-w-3xl mx-auto">
+      <div className="max-w-3xl mx-auto">
         <h1 className="text-2xl font-bold text-gray-900 mb-6">📋 Surveys</h1>
 
         {/* CREATE SURVEY */}
@@ -256,63 +271,60 @@ export default function SurveysPage() {
               </button>
             </div>
             {customQuestions.map((q, i) => (
-  <div key={i} className="border rounded-lg p-3 mb-2">
-    <div className="flex items-center gap-3 mb-2">
-      <Toggle checked={q.active} onChange={() => toggleCustomQuestion(i)} />
-      <span className={`flex-1 text-sm ${q.active ? 'text-gray-700' : 'text-gray-400 line-through'}`}>{q.text}</span>
-      <button onClick={() => removeCustomQuestion(i)} className="text-red-400 hover:text-red-600 text-xs">✕</button>
-    </div>
-    <div className="flex gap-2 mt-2">
-      <select
-        value={q.category}
-        onChange={e => {
-          const cat = e.target.value;
-          setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, category: cat, sub: '' } : item));
-        }}
-        className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white"
-      >
-        <option value="">Category...</option>
-        {Object.keys(CATEGORIES).map(cat => (
-          <option key={cat} value={cat}>{cat}</option>
-        ))}
-      </select>
-      <select
-        value={q.sub}
-        onChange={e => setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, sub: e.target.value } : item))}
-        className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white"
-        disabled={!q.category}
-      >
-        <option value="">Subcategory...</option>
-        {q.category && CATEGORIES[q.category]?.map(sub => (
-          <option key={sub} value={sub}>{sub}</option>
-        ))}
-      </select>
-      <button
-        onClick={async () => {
-          try {
-            const res = await api.post('/api/categorize-question', { question: q.text });
-            setCustomQuestions(prev => prev.map((item, idx) =>
-              idx === i ? { ...item, category: res.data.category, sub: res.data.subcategory } : item
-            ));
-          } catch (e) {
-            alert('AI categorization failed');
-          }
-        }}
-        className="bg-indigo-600 text-white px-2 py-1 rounded text-xs hover:bg-indigo-700 whitespace-nowrap"
-      >
-        ✦ AI
-      </button>
-    </div>
-  </div>
-))}
+              <div key={i} className="border rounded-lg p-3 mb-2">
+                <div className="flex items-center gap-3 mb-2">
+                  <Toggle checked={q.active} onChange={() => toggleCustomQuestion(i)} />
+                  <span className={`flex-1 text-sm ${q.active ? 'text-gray-700' : 'text-gray-400 line-through'}`}>{q.text}</span>
+                  <button onClick={() => removeCustomQuestion(i)} className="text-red-400 hover:text-red-600 text-xs">✕</button>
+                </div>
+                <div className="flex gap-2 mt-2">
+                  <select
+                    value={q.category}
+                    onChange={e => {
+                      const cat = e.target.value;
+                      setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, category: cat, sub: '' } : item));
+                    }}
+                    className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white"
+                  >
+                    <option value="">Category...</option>
+                    {Object.keys(CATEGORIES).map(cat => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={q.sub}
+                    onChange={e => setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, sub: e.target.value } : item))}
+                    className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white"
+                    disabled={!q.category}
+                  >
+                    <option value="">Subcategory...</option>
+                    {q.category && CATEGORIES[q.category]?.map(sub => (
+                      <option key={sub} value={sub}>{sub}</option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={async () => {
+                      try {
+                        const res = await api.post('/api/categorize-question', { question: q.text });
+                        setCustomQuestions(prev => prev.map((item, idx) =>
+                          idx === i ? { ...item, category: res.data.category, sub: res.data.subcategory } : item
+                        ));
+                      } catch (e) {
+                        alert('AI categorization failed');
+                      }
+                    }}
+                    className="bg-indigo-600 text-white px-2 py-1 rounded text-xs hover:bg-indigo-700 whitespace-nowrap"
+                  >
+                    ✦ AI
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
 
           <div className="flex justify-between items-center">
             <span className="text-sm text-gray-500">{totalActive} question{totalActive !== 1 ? 's' : ''} selected</span>
-            <button
-              onClick={createSurvey}
-              className="btn-liquid"
-            >
+            <button onClick={createSurvey} className="btn-liquid">
               Save survey
             </button>
           </div>
@@ -338,14 +350,30 @@ export default function SurveysPage() {
                     >
                       {showHistory === s.id ? 'Close' : 'History'}
                     </button>
-                    <button
-                      onClick={() => { setSelectedSurvey(s.id); setShowSendModal(true); }}
-                      className="bg-green-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-green-700"
-                    >
-                      Send
-                    </button>
+                    {hasSent(s) ? (
+                      <span className="bg-gray-100 text-gray-400 px-3 py-1 rounded-lg text-sm cursor-default">
+                        Sent ✓
+                      </span>
+                    ) : (
+                      <>
+                        <button
+                          onClick={() => setSurveyToDelete(s.id)}
+                          className="bg-red-50 text-red-400 px-3 py-1 rounded-lg text-sm hover:bg-red-100"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          onClick={() => { setSelectedSurvey(s.id); setShowSendModal(true); }}
+                          className="bg-green-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-green-700"
+                        >
+                          Send
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
+
+                {/* SEND HISTORY */}
                 {showHistory === s.id && (
                   <div className="bg-gray-50 rounded-lg p-4 mb-2 border">
                     <p className="text-sm font-semibold text-gray-600 mb-2">Send history</p>
@@ -354,7 +382,9 @@ export default function SurveysPage() {
                     ) : (
                       history.map((h, i) => (
                         <div key={i} className="flex justify-between items-center py-1 border-b last:border-0 text-sm">
-                          <span className="text-gray-600">{new Date(h.sent_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                          <span className="text-gray-600">
+                            {new Date(h.sent_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                          </span>
                           <span className="text-gray-400">{h.user_ids?.length} recipient{h.user_ids?.length !== 1 ? 's' : ''}</span>
                         </div>
                       ))
@@ -421,17 +451,87 @@ export default function SurveysPage() {
                 </div>
               </div>
 
-              <p className="text-sm text-gray-500 mb-4">{selectedUserIds.length} recipient{selectedUserIds.length !== 1 ? 's' : ''} selected</p>
+              <p className="text-sm text-gray-500 mb-4">
+                {selectedUserIds.length} recipient{selectedUserIds.length !== 1 ? 's' : ''} selected
+              </p>
 
               <div className="flex gap-2">
-                <button onClick={() => { setShowSendModal(false); setSelectedUserIds([]); }} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg">Cancel</button>
-                <button onClick={sendSurvey} disabled={sending || selectedUserIds.length === 0} className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg disabled:opacity-50">
-                  {sending ? 'Sending...' : 'Send via Slack'}
+                <button
+                  onClick={() => { setShowSendModal(false); setSelectedUserIds([]); }}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg"
+                >
+                  Cancel
+                </button>
+                {/* Block 1 — opens confirm modal instead of sending directly */}
+                <button
+                  onClick={() => setShowConfirmSend(true)}
+                  disabled={selectedUserIds.length === 0}
+                  className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg disabled:opacity-50"
+                >
+                  Send via Slack
                 </button>
               </div>
             </div>
           </div>
         )}
+
+        {/* Block 1 — CONFIRM SEND MODAL */}
+        {showConfirmSend && (
+          <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+            <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">
+              <h2 className="font-bold text-gray-800 mb-2">Confirm send</h2>
+              <p className="text-gray-600 text-sm mb-1">
+                You are about to send this survey to{' '}
+                <span className="font-semibold text-gray-800">
+                  {selectedUserIds.length} recipient{selectedUserIds.length !== 1 ? 's' : ''}
+                </span>.
+              </p>
+              <p className="text-gray-400 text-xs mb-6">Once sent, this survey cannot be sent again or deleted.</p>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setShowConfirmSend(false)}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
+                >
+                  Go back
+                </button>
+                <button
+                  onClick={sendSurvey}
+                  disabled={sending}
+                  className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg text-sm disabled:opacity-50"
+                >
+                  {sending ? 'Sending...' : 'Confirm & send'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Block 1 — CONFIRM DELETE MODAL */}
+        {surveyToDelete && (
+          <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+            <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">
+              <h2 className="font-bold text-gray-800 mb-2">Delete survey</h2>
+              <p className="text-gray-600 text-sm mb-6">
+                This survey has not been sent yet. Are you sure you want to delete it? This action cannot be undone.
+              </p>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setSurveyToDelete(null)}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => deleteSurvey(surveyToDelete)}
+                  className="flex-1 bg-red-500 text-white px-4 py-2 rounded-lg text-sm hover:bg-red-600"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
       </div>
     </div>
   );
