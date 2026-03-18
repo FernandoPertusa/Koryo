@@ -133,6 +133,8 @@ receiver.app.post('/api/surveys/:id/send', async (req, res) => {
       return res.status(404).json({ error: 'Encuesta no encontrada' });
     }
     const survey = surveyResult.rows[0];
+    const messageTimestamps = [];
+    const { deadline } = req.body;
     for (const userId of user_ids) {
       const blocks = [
         {
@@ -170,17 +172,18 @@ receiver.app.post('/api/surveys/:id/send', async (req, res) => {
           ],
         },
       ];
-      await app.client.chat.postMessage({
+const msg = await app.client.chat.postMessage({
         token: process.env.SLACK_BOT_TOKEN,
         channel: userId,
         text: survey.title,
         blocks,
       });
+      messageTimestamps.push({ userId, ts: msg.ts, channel: msg.channel });
     }
     await pool.query(
-      'INSERT INTO survey_sends (survey_id, user_ids) VALUES ($1, $2)',
-      [id, user_ids]
-    );  
+  'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps) VALUES ($1, $2, $3, $4)',
+  [id, user_ids, deadline || null, JSON.stringify(messageTimestamps)]
+);
     res.json({ sent: user_ids.length });
   } catch (error) {
     console.error(error);
@@ -415,6 +418,91 @@ receiver.app.post('/api/surveys/:id/clone', async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
+receiver.app.post('/api/surveys/process-deadlines', async (req, res) => {
+  try {
+    const now = new Date();
+    const expired = await pool.query(
+      `SELECT * FROM survey_sends 
+       WHERE deadline IS NOT NULL 
+       AND deadline < $1 
+       AND message_timestamps IS NOT NULL`,
+      [now]
+    );
+
+    let deleted = 0;
+    for (const send of expired.rows) {
+      const timestamps = send.message_timestamps || [];
+      for (const { userId, ts, channel } of timestamps) {
+        // Only delete if user hasn't responded
+        const responded = await pool.query(
+          'SELECT id FROM responses WHERE survey_id = $1 AND user_id = $2',
+          [send.survey_id, userId]
+        );
+        if (responded.rows.length === 0) {
+          try {
+            await app.client.chat.delete({
+              token: process.env.SLACK_BOT_TOKEN,
+              channel: channel,
+              ts: ts,
+            });
+            deleted++;
+          } catch (e) {
+            console.log(`Could not delete message for ${userId}: ${e.message}`);
+          }
+        }
+      }
+      // Clear timestamps so we don't process again
+      await pool.query(
+        'UPDATE survey_sends SET message_timestamps = NULL WHERE id = $1',
+        [send.id]
+      );
+    }
+    res.json({ processed: expired.rows.length, deleted });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Check deadlines every hour
+setInterval(async () => {
+  try {
+    const now = new Date();
+    const expired = await pool.query(
+      `SELECT * FROM survey_sends 
+       WHERE deadline IS NOT NULL 
+       AND deadline < $1 
+       AND message_timestamps IS NOT NULL`,
+      [now]
+    );
+    for (const send of expired.rows) {
+      const timestamps = send.message_timestamps || [];
+      for (const { userId, ts, channel } of timestamps) {
+        const responded = await pool.query(
+          'SELECT id FROM responses WHERE survey_id = $1 AND user_id = $2',
+          [send.survey_id, userId]
+        );
+        if (responded.rows.length === 0) {
+          try {
+            await app.client.chat.delete({
+              token: process.env.SLACK_BOT_TOKEN,
+              channel,
+              ts,
+            });
+          } catch (e) {
+            console.log(`Could not delete message for ${userId}: ${e.message}`);
+          }
+        }
+      }
+      await pool.query(
+        'UPDATE survey_sends SET message_timestamps = NULL WHERE id = $1',
+        [send.id]
+      );
+    }
+    console.log(`Deadline check: ${expired.rows.length} expired sends processed`);
+  } catch (e) {
+    console.error('Deadline check error:', e.message);
+  }
+}, 60 * 60 * 1000); // every hour
 
 (async () => {
   try {

@@ -119,6 +119,7 @@ export default function SurveysPage() {
   const [surveyToDelete, setSurveyToDelete] = useState<number | null>(null);
   const [cloningSurvey, setCloningSurvey] = useState<any | null>(null);
   const [cloneTitle, setCloneTitle] = useState('');
+  const [deadline, setDeadline] = useState('');
 
   useEffect(() => {
     loadSurveys();
@@ -204,12 +205,15 @@ export default function SurveysPage() {
   const sendSurvey = async () => {
     if (!selectedSurvey || selectedUserIds.length === 0) return;
     setSending(true);
-    await api.post(`/api/surveys/${selectedSurvey}/send`, { user_ids: selectedUserIds });
-    setSending(false);
+await api.post(`/api/surveys/${selectedSurvey}/send`, {
+  user_ids: selectedUserIds,
+  deadline: deadline || null,
+});    setSending(false);
     setShowSendModal(false);
     setShowConfirmSend(false);
     setSelectedUserIds([]);
-    loadSurveys();
+setDeadline('');
+loadSurveys();
   };
 
   return (
@@ -505,9 +509,17 @@ export default function SurveysPage() {
                 </div>
               </div>
 
-              <p className="text-sm text-gray-500 mb-4">
-                {selectedUserIds.length} recipient{selectedUserIds.length !== 1 ? 's' : ''} selected
-              </p>
+              <div className="mb-4">
+  <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">
+    Deadline <span className="text-gray-400 font-normal normal-case">(optional)</span>
+  </p>
+  <input
+    type="datetime-local"
+    className="w-full border rounded-lg p-2 text-gray-800 text-sm"
+    value={deadline}
+    onChange={e => setDeadline(e.target.value)}
+  />
+</div>
 
               <div className="flex gap-2">
                 <button
