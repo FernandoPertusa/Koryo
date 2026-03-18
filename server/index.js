@@ -463,10 +463,103 @@ receiver.app.post('/api/surveys/process-deadlines', async (req, res) => {
   }
 });
 
+receiver.app.delete('/api/surveys/:id/schedule', async (req, res) => {
+  try {
+    await pool.query(
+      'UPDATE surveys SET scheduled_at = NULL, scheduled_user_ids = NULL, scheduled_deadline = NULL WHERE id = $1',
+      [req.params.id]
+    );
+    res.json({ cancelled: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.post('/api/surveys/:id/schedule', async (req, res) => {
+  try {
+    const { scheduled_at, user_ids, deadline } = req.body;
+    await pool.query(
+      'UPDATE surveys SET scheduled_at = $1, scheduled_user_ids = $2, scheduled_deadline = $3 WHERE id = $4',
+      [scheduled_at, user_ids, deadline || null, req.params.id]
+    );
+    res.json({ scheduled: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // Check deadlines every hour
 setInterval(async () => {
   try {
     const now = new Date();
+    // Process scheduled surveys
+const scheduled = await pool.query(
+  `SELECT * FROM surveys 
+   WHERE scheduled_at IS NOT NULL 
+   AND scheduled_at <= $1 
+   AND scheduled_user_ids IS NOT NULL`,
+  [now]
+);
+for (const survey of scheduled.rows) {
+  try {
+    const messageTimestamps = [];
+    for (const userId of survey.scheduled_user_ids) {
+      const blocks = [
+        {
+          type: 'section',
+          text: {
+            type: 'mrkdwn',
+            text: `*${survey.title}*\nTu opinión es importante. Por favor responde estas preguntas del 1 al 10:`,
+          },
+        },
+        { type: 'divider' },
+        ...survey.questions.map((q, i) => ({
+          type: 'section',
+          text: { type: 'mrkdwn', text: `*${i + 1}. ${q.text}*` },
+          accessory: {
+            type: 'static_select',
+            action_id: `answer_${i}`,
+            placeholder: { type: 'plain_text', text: 'Selecciona' },
+            options: [1,2,3,4,5,6,7,8,9,10].map(n => ({
+              text: { type: 'plain_text', text: `${n}` },
+              value: `${n}`,
+            })),
+          },
+        })),
+        { type: 'divider' },
+        {
+          type: 'actions',
+          elements: [{
+            type: 'button',
+            text: { type: 'plain_text', text: '📩 Enviar respuestas' },
+            style: 'primary',
+            action_id: 'submit_survey',
+            value: `${survey.id}`,
+          }],
+        },
+      ];
+      const msg = await app.client.chat.postMessage({
+        token: process.env.SLACK_BOT_TOKEN,
+        channel: userId,
+        text: survey.title,
+        blocks,
+      });
+      messageTimestamps.push({ userId, ts: msg.ts, channel: msg.channel });
+    }
+    await pool.query(
+      'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps) VALUES ($1, $2, $3, $4)',
+      [survey.id, survey.scheduled_user_ids, survey.scheduled_deadline, JSON.stringify(messageTimestamps)]
+    );
+    // Clear schedule so it doesn't fire again
+    await pool.query(
+      'UPDATE surveys SET scheduled_at = NULL, scheduled_user_ids = NULL, scheduled_deadline = NULL WHERE id = $1',
+      [survey.id]
+    );
+    console.log(`Scheduled survey ${survey.id} sent to ${survey.scheduled_user_ids.length} users`);
+  } catch (e) {
+    console.error(`Error sending scheduled survey ${survey.id}:`, e.message);
+  }
+}
     const expired = await pool.query(
       `SELECT * FROM survey_sends 
        WHERE deadline IS NOT NULL 
@@ -502,7 +595,7 @@ setInterval(async () => {
   } catch (e) {
     console.error('Deadline check error:', e.message);
   }
-}, 60 * 60 * 1000); // every hour
+}, 60 * 1000); // every minute
 
 (async () => {
   try {

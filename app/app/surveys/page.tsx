@@ -120,6 +120,8 @@ export default function SurveysPage() {
   const [cloningSurvey, setCloningSurvey] = useState<any | null>(null);
   const [cloneTitle, setCloneTitle] = useState('');
   const [deadline, setDeadline] = useState('');
+  const [schedulingSurvey, setSchedulingSurvey] = useState<any | null>(null);
+  const [scheduleData, setScheduleData] = useState({ scheduled_at: '', user_ids: [] as string[], deadline: '' });
 
   useEffect(() => {
     loadSurveys();
@@ -357,6 +359,19 @@ loadSurveys();
                   <div>
                     <p className="font-medium text-gray-800">{s.title}</p>
                     <p className="text-sm text-gray-400">{s.questions?.length} questions · ID: {s.id}</p>
+{s.scheduled_at && (
+  <span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full mt-1"
+    style={{ backgroundColor: '#FFF7ED', color: '#C2410C' }}>
+    🕐 Scheduled · {new Date(s.scheduled_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+    <button
+      onClick={async () => {
+        await api.delete(`/api/surveys/${s.id}/schedule`);
+        loadSurveys();
+      }}
+      className="ml-1 hover:text-red-600"
+    >✕</button>
+  </span>
+)}
                   </div>
                   <div className="flex gap-2">
                     <button
@@ -387,17 +402,17 @@ loadSurveys();
 ) : (
                       <>
                         <button
-                          onClick={() => setSurveyToDelete(s.id)}
-                          className="bg-red-50 text-red-400 px-3 py-1 rounded-lg text-sm hover:bg-red-100"
-                        >
-                          Delete
-                        </button>
-                        <button
-                          onClick={() => { setSelectedSurvey(s.id); setShowSendModal(true); }}
-                          className="bg-green-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-green-700"
-                        >
-                          Send
-                        </button>
+  onClick={() => setSurveyToDelete(s.id)}
+  className="bg-red-50 text-red-400 px-3 py-1 rounded-lg text-sm hover:bg-red-100"
+>
+  Delete
+</button>
+<button
+  onClick={() => { setSchedulingSurvey(s); setScheduleData({ scheduled_at: '', user_ids: [], deadline: '' }); }}
+  className="bg-orange-50 text-orange-500 px-3 py-1 rounded-lg text-sm hover:bg-orange-100"
+>
+  Schedule
+</button>
                       </>
                     )}
                   </div>
@@ -640,6 +655,117 @@ loadSurveys();
     </div>
   </div>
 )}
+
+{/* SCHEDULE MODAL */}
+{schedulingSurvey && (
+  <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+    <div className="bg-white rounded-xl p-6 w-full max-w-md max-h-[80vh] overflow-y-auto shadow-xl">
+      <h2 className="font-bold text-gray-800 mb-1">Schedule survey</h2>
+      <p className="text-gray-400 text-xs mb-4">{schedulingSurvey.title}</p>
+
+      <div className="mb-4">
+        <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Send date & time</p>
+        <input
+          type="datetime-local"
+          className="w-full border rounded-lg p-2 text-gray-800 text-sm"
+          value={scheduleData.scheduled_at}
+          onChange={e => setScheduleData(d => ({ ...d, scheduled_at: e.target.value }))}
+        />
+      </div>
+
+      <div className="mb-4">
+        <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">
+          Deadline <span className="text-gray-400 font-normal normal-case">(optional)</span>
+        </p>
+        <input
+          type="datetime-local"
+          className="w-full border rounded-lg p-2 text-gray-800 text-sm"
+          value={scheduleData.deadline}
+          onChange={e => setScheduleData(d => ({ ...d, deadline: e.target.value }))}
+        />
+      </div>
+
+      {groups.length > 0 && (
+        <div className="mb-4">
+          <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Groups</p>
+          <div className="divide-y border rounded-lg">
+            {groups.map(g => (
+              <label key={g.id} className="flex items-center gap-3 px-3 py-2 hover:bg-orange-50 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="accent-orange-500"
+                  onChange={e => {
+                    const ids = g.member_ids || [];
+                    if (e.target.checked) {
+                      setScheduleData(d => ({ ...d, user_ids: [...new Set([...d.user_ids, ...ids])] }));
+                    } else {
+                      setScheduleData(d => ({ ...d, user_ids: d.user_ids.filter(id => !ids.includes(id)) }));
+                    }
+                  }}
+                />
+                <span className="text-gray-700 text-sm font-medium">{g.name}</span>
+                <span className="text-gray-400 text-xs">{g.member_ids?.length} members</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="mb-4">
+        <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Individual users</p>
+        <div className="divide-y border rounded-lg max-h-40 overflow-y-auto">
+          {users.map(u => (
+            <label key={u.id} className="flex items-center gap-3 px-3 py-2 hover:bg-orange-50 cursor-pointer">
+              <input
+                type="checkbox"
+                className="accent-orange-500"
+                checked={scheduleData.user_ids.includes(u.id)}
+                onChange={e => {
+                  if (e.target.checked) {
+                    setScheduleData(d => ({ ...d, user_ids: [...d.user_ids, u.id] }));
+                  } else {
+                    setScheduleData(d => ({ ...d, user_ids: d.user_ids.filter(id => id !== u.id) }));
+                  }
+                }}
+              />
+              <span className="text-gray-700 text-sm">{u.name}</span>
+            </label>
+          ))}
+        </div>
+      </div>
+
+      <p className="text-sm text-gray-500 mb-4">
+        {scheduleData.user_ids.length} recipient{scheduleData.user_ids.length !== 1 ? 's' : ''} selected
+      </p>
+
+      <div className="flex gap-2">
+        <button
+          onClick={() => setSchedulingSurvey(null)}
+          className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
+        >
+          Cancel
+        </button>
+        <button
+          onClick={async () => {
+            if (!scheduleData.scheduled_at || scheduleData.user_ids.length === 0) return;
+            await api.post(`/api/surveys/${schedulingSurvey.id}/schedule`, {
+              scheduled_at: scheduleData.scheduled_at,
+              user_ids: scheduleData.user_ids,
+              deadline: scheduleData.deadline || null,
+            });
+            setSchedulingSurvey(null);
+            loadSurveys();
+          }}
+          disabled={!scheduleData.scheduled_at || scheduleData.user_ids.length === 0}
+          className="flex-1 bg-orange-500 text-white px-4 py-2 rounded-lg text-sm hover:bg-orange-600 disabled:opacity-50"
+        >
+          Confirm schedule
+        </button>
+      </div>
+    </div>
+  </div>
+)}
+
       </div>
     </div>
   );
