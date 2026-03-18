@@ -122,6 +122,7 @@ export default function SurveysPage() {
   const [deadline, setDeadline] = useState('');
   const [schedulingSurvey, setSchedulingSurvey] = useState<any | null>(null);
   const [scheduleData, setScheduleData] = useState({ scheduled_at: '', user_ids: [] as string[], deadline: '' });
+  const [showPreview, setShowPreview] = useState(false);
 
   useEffect(() => {
     loadSurveys();
@@ -413,6 +414,12 @@ loadSurveys();
 >
   Schedule
 </button>
+<button
+  onClick={() => { setSelectedSurvey(s.id); setShowSendModal(true); }}
+  className="bg-green-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-green-700"
+>
+  Send
+</button>
                       </>
                     )}
                   </div>
@@ -537,14 +544,20 @@ loadSurveys();
 </div>
 
               <div className="flex gap-2">
-                <button
-                  onClick={() => { setShowSendModal(false); setSelectedUserIds([]); }}
-                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={() => setShowConfirmSend(true)}
+  <button
+    onClick={() => { setShowSendModal(false); setSelectedUserIds([]); }}
+    className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg"
+  >
+    Cancel
+  </button>
+  <button
+    onClick={() => setShowPreview(true)}
+    className="flex-1 bg-gray-100 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-200"
+  >
+    Preview
+  </button>
+  <button
+    onClick={() => setShowConfirmSend(true)}
                   disabled={selectedUserIds.length === 0}
                   className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg disabled:opacity-50"
                 >
@@ -739,14 +752,20 @@ loadSurveys();
       </p>
 
       <div className="flex gap-2">
-        <button
-          onClick={() => setSchedulingSurvey(null)}
-          className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
-        >
-          Cancel
-        </button>
-        <button
-          onClick={async () => {
+  <button
+    onClick={() => setSchedulingSurvey(null)}
+    className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
+  >
+    Cancel
+  </button>
+  <button
+    onClick={() => { setSelectedSurvey(schedulingSurvey.id); setShowPreview(true); }}
+    className="flex-1 bg-gray-100 text-gray-700 px-4 py-2 rounded-lg text-sm hover:bg-gray-200"
+  >
+    Preview
+  </button>
+  <button
+    onClick={async () => {
             if (!scheduleData.scheduled_at || scheduleData.user_ids.length === 0) return;
             await api.post(`/api/surveys/${schedulingSurvey.id}/schedule`, {
               scheduled_at: scheduleData.scheduled_at,
@@ -760,6 +779,81 @@ loadSurveys();
           className="flex-1 bg-orange-500 text-white px-4 py-2 rounded-lg text-sm hover:bg-orange-600 disabled:opacity-50"
         >
           Confirm schedule
+        </button>
+      </div>
+    </div>
+  </div>
+)}
+
+{/* SLACK PREVIEW MODAL */}
+{showPreview && selectedSurvey && (
+  <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+    <div className="bg-white rounded-xl w-full max-w-lg shadow-xl overflow-hidden">
+      {/* Header */}
+      <div className="flex justify-between items-center px-5 py-4 border-b">
+        <div>
+          <p className="font-bold text-gray-800">Slack preview</p>
+          <p className="text-xs text-gray-400">This is how employees will see the message</p>
+        </div>
+        <button onClick={() => setShowPreview(false)} className="text-gray-400 hover:text-gray-600 text-xl">✕</button>
+      </div>
+
+      {/* Slack-style message */}
+      <div className="p-5 bg-[#1a1d21] max-h-[70vh] overflow-y-auto">
+        <div className="flex gap-3">
+          {/* Avatar */}
+          <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white text-sm font-bold shrink-0">
+            K
+          </div>
+          <div className="flex-1">
+            {/* Sender */}
+            <div className="flex items-baseline gap-2 mb-1">
+              <span className="font-bold text-white text-sm">Koryo</span>
+              <span className="text-[#ababad] text-xs">APP</span>
+              <span className="text-[#ababad] text-xs">Today</span>
+            </div>
+
+            {/* Message bubble */}
+            <div className="bg-[#222529] rounded-lg p-4 border border-[#383838]">
+              {(() => {
+                const survey = surveys.find(s => s.id === selectedSurvey);
+                if (!survey) return null;
+                return (
+                  <>
+                    <p className="text-white font-bold text-sm mb-1">{survey.title}</p>
+                    <p className="text-[#ababad] text-sm mb-4">Your opinion matters. Please answer these questions from 1 to 10:</p>
+                    <div className="border-t border-[#383838] my-3" />
+                    {survey.questions?.map((q: any, i: number) => (
+                      <div key={i} className="mb-4">
+                        <p className="text-white text-sm font-medium mb-2">{i + 1}. {q.text}</p>
+                        <div className="flex flex-wrap gap-1">
+                          {[1,2,3,4,5,6,7,8,9,10].map(n => (
+                            <span key={n} className="bg-[#2c2d30] border border-[#484848] text-[#ababad] text-xs px-2 py-1 rounded">
+                              {n}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                    <div className="border-t border-[#383838] my-3" />
+                    <button className="bg-indigo-600 text-white text-sm px-4 py-2 rounded font-medium">
+                      📩 Submit answers
+                    </button>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Footer */}
+      <div className="px-5 py-4 border-t flex justify-end">
+        <button
+          onClick={() => setShowPreview(false)}
+          className="bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
+        >
+          Close
         </button>
       </div>
     </div>

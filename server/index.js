@@ -141,8 +141,7 @@ receiver.app.post('/api/surveys/:id/send', async (req, res) => {
           type: 'section',
           text: {
             type: 'mrkdwn',
-            text: `*${survey.title}*\nTu opinión es importante. Por favor responde estas preguntas del 1 al 10:`,
-          },
+            text: `*${survey.title}*\nYour opinion matters. Please answer these questions from 1 to 10:`,          },
         },
         { type: 'divider' },
         ...survey.questions.map((q, i) => ({
@@ -151,7 +150,7 @@ receiver.app.post('/api/surveys/:id/send', async (req, res) => {
           accessory: {
             type: 'static_select',
             action_id: `answer_${i}`,
-            placeholder: { type: 'plain_text', text: 'Selecciona' },
+            placeholder: { type: 'plain_text', text: 'Select' },
             options: [1,2,3,4,5,6,7,8,9,10].map(n => ({
               text: { type: 'plain_text', text: `${n}` },
               value: `${n}`,
@@ -164,7 +163,7 @@ receiver.app.post('/api/surveys/:id/send', async (req, res) => {
           elements: [
             {
               type: 'button',
-              text: { type: 'plain_text', text: '📩 Enviar respuestas' },
+              text: { type: 'plain_text', text: '📩 Submit answers' },
               style: 'primary',
               action_id: 'submit_survey',
               value: `${id}`,
@@ -267,7 +266,7 @@ app.action('submit_survey', async ({ ack, body, action, client }) => {
 
   await client.chat.postMessage({
     channel: userId,
-    text: '¡Gracias por tu feedback! 🎉 Tus respuestas han sido registradas.',
+    text: 'Thank you for your feedback! 🎉 Your answers have been recorded.',
   });
 
   console.log(`Survey ${surveyId} completado por ${userId}: ${JSON.stringify(answers)}`);
@@ -509,8 +508,7 @@ for (const survey of scheduled.rows) {
           type: 'section',
           text: {
             type: 'mrkdwn',
-            text: `*${survey.title}*\nTu opinión es importante. Por favor responde estas preguntas del 1 al 10:`,
-          },
+            text: `*${survey.title}*\nYour opinion matters. Please answer these questions from 1 to 10:`,          },
         },
         { type: 'divider' },
         ...survey.questions.map((q, i) => ({
@@ -519,7 +517,7 @@ for (const survey of scheduled.rows) {
           accessory: {
             type: 'static_select',
             action_id: `answer_${i}`,
-            placeholder: { type: 'plain_text', text: 'Selecciona' },
+            placeholder: { type: 'plain_text', text: 'Select' },
             options: [1,2,3,4,5,6,7,8,9,10].map(n => ({
               text: { type: 'plain_text', text: `${n}` },
               value: `${n}`,
@@ -531,7 +529,7 @@ for (const survey of scheduled.rows) {
           type: 'actions',
           elements: [{
             type: 'button',
-            text: { type: 'plain_text', text: '📩 Enviar respuestas' },
+            text: { type: 'plain_text', text: '📩 Submit answers' },
             style: 'primary',
             action_id: 'submit_survey',
             value: `${survey.id}`,
