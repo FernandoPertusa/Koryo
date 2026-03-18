@@ -92,6 +92,13 @@ const Toggle = ({ checked, onChange }: { checked: boolean; onChange: () => void 
   </label>
 );
 
+// Badge color: green >=70%, yellow >=40%, red <40%
+const rateColor = (rate: number) => {
+  if (rate >= 70) return { bg: '#DCFCE7', text: '#15803D' };
+  if (rate >= 40) return { bg: '#FEF9C3', text: '#A16207' };
+  return { bg: '#FEE2E2', text: '#B91C1C' };
+};
+
 export default function SurveysPage() {
   const [title, setTitle] = useState('');
   const [activeQuestions, setActiveQuestions] = useState<Record<string, boolean>>({});
@@ -106,8 +113,7 @@ export default function SurveysPage() {
   const [showSendModal, setShowSendModal] = useState(false);
   const [openCategory, setOpenCategory] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState<number | null>(null);
-  const [history, setHistory] = useState<any[]>([]);
-  // Block 1 — new state
+  const [historyStats, setHistoryStats] = useState<{ sent_to: number; responded: number; last_sent_at: string | null } | null>(null);
   const [showConfirmSend, setShowConfirmSend] = useState(false);
   const [surveyToDelete, setSurveyToDelete] = useState<number | null>(null);
 
@@ -133,8 +139,12 @@ export default function SurveysPage() {
   };
 
   const loadHistory = async (surveyId: number) => {
-    const res = await api.get(`/api/surveys/${surveyId}/sends`);
-    setHistory(res.data.sends);
+    const res = await api.get(`/api/surveys/${surveyId}/results`);
+    setHistoryStats({
+      sent_to: res.data.sent_to,
+      responded: res.data.responded,
+      last_sent_at: res.data.last_sent_at,
+    });
     setShowHistory(surveyId);
   };
 
@@ -180,14 +190,12 @@ export default function SurveysPage() {
     loadSurveys();
   };
 
-  // Block 1 — delete survey (only allowed if never sent)
   const deleteSurvey = async (id: number) => {
     await api.delete(`/api/surveys/${id}`);
     setSurveyToDelete(null);
     loadSurveys();
   };
 
-  // Block 1 — helper: has this survey been sent at least once?
   const hasSent = (s: any) => Number(s.send_count) > 0;
 
   const sendSurvey = async () => {
@@ -345,7 +353,14 @@ export default function SurveysPage() {
                   </div>
                   <div className="flex gap-2">
                     <button
-                      onClick={() => showHistory === s.id ? setShowHistory(null) : loadHistory(s.id)}
+                      onClick={() => {
+                        if (showHistory === s.id) {
+                          setShowHistory(null);
+                          setHistoryStats(null);
+                        } else {
+                          loadHistory(s.id);
+                        }
+                      }}
                       className="bg-gray-100 text-gray-600 px-3 py-1 rounded-lg text-sm hover:bg-gray-200"
                     >
                       {showHistory === s.id ? 'Close' : 'History'}
@@ -373,21 +388,49 @@ export default function SurveysPage() {
                   </div>
                 </div>
 
-                {/* SEND HISTORY */}
-                {showHistory === s.id && (
+                {/* HISTORY + RESPONSE RATE */}
+                {showHistory === s.id && historyStats && (
                   <div className="bg-gray-50 rounded-lg p-4 mb-2 border">
-                    <p className="text-sm font-semibold text-gray-600 mb-2">Send history</p>
-                    {history.length === 0 ? (
-                      <p className="text-gray-400 text-sm">This survey hasn't been sent yet.</p>
+                    <p className="text-sm font-semibold text-gray-600 mb-3">Send history</p>
+                    {historyStats.sent_to === 0 ? (
+                      <p className="text-gray-400 text-sm">This survey has not been sent yet.</p>
                     ) : (
-                      history.map((h, i) => (
-                        <div key={i} className="flex justify-between items-center py-1 border-b last:border-0 text-sm">
-                          <span className="text-gray-600">
-                            {new Date(h.sent_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                      <>
+                        {historyStats.last_sent_at && (
+                          <p className="text-xs text-gray-400 mb-3">
+                            Last sent: {new Date(historyStats.last_sent_at).toLocaleDateString('en-GB', {
+                              day: '2-digit', month: 'short', year: 'numeric',
+                              hour: '2-digit', minute: '2-digit'
+                            })}
+                          </p>
+                        )}
+                        <div className="flex items-center gap-3">
+                          <div className="flex-1">
+                            <div className="flex justify-between text-xs text-gray-500 mb-1">
+                              <span>{historyStats.responded} responded</span>
+                              <span>{historyStats.sent_to} sent</span>
+                            </div>
+                            <div className="w-full bg-gray-200 rounded-full h-2">
+                              <div
+                                className="h-2 rounded-full transition-all"
+                                style={{
+                                  width: `${Math.min(100, Math.round((historyStats.responded / historyStats.sent_to) * 100))}%`,
+                                  backgroundColor: rateColor(Math.round((historyStats.responded / historyStats.sent_to) * 100)).text,
+                                }}
+                              />
+                            </div>
+                          </div>
+                          <span
+  className="text-sm font-semibold px-3 py-1 rounded-full whitespace-nowrap"
+  style={{
+    backgroundColor: rateColor(Math.round((historyStats.responded / historyStats.sent_to) * 100)).bg,
+    color: rateColor(Math.round((historyStats.responded / historyStats.sent_to) * 100)).text,
+  }}
+>
+                            {Math.round((historyStats.responded / historyStats.sent_to) * 100)}% response rate
                           </span>
-                          <span className="text-gray-400">{h.user_ids?.length} recipient{h.user_ids?.length !== 1 ? 's' : ''}</span>
                         </div>
-                      ))
+                      </>
                     )}
                   </div>
                 )}
@@ -462,7 +505,6 @@ export default function SurveysPage() {
                 >
                   Cancel
                 </button>
-                {/* Block 1 — opens confirm modal instead of sending directly */}
                 <button
                   onClick={() => setShowConfirmSend(true)}
                   disabled={selectedUserIds.length === 0}
@@ -475,7 +517,7 @@ export default function SurveysPage() {
           </div>
         )}
 
-        {/* Block 1 — CONFIRM SEND MODAL */}
+        {/* CONFIRM SEND MODAL */}
         {showConfirmSend && (
           <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
             <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">
@@ -506,7 +548,7 @@ export default function SurveysPage() {
           </div>
         )}
 
-        {/* Block 1 — CONFIRM DELETE MODAL */}
+        {/* CONFIRM DELETE MODAL */}
         {surveyToDelete && (
           <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
             <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">

@@ -1,411 +1,577 @@
-require('dotenv').config();
+'use client';
+import { useState, useEffect } from 'react';
+import api from '../lib/api';
 
-const Anthropic = require('@anthropic-ai/sdk');
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+type Question = { text: string; sub: string; };
 
+const QUESTION_BANK: Record<string, Question[]> = {
+  Engagement: [
+    { text: "How likely is it that you would recommend this company as a place to work?", sub: "Engagement" },
+    { text: "Would you recommend our products or services to friends and family?", sub: "Belief" },
+    { text: "How likely is it that you would stay with us if offered the same job elsewhere?", sub: "Loyalty" },
+    { text: "I feel like my work has an impact.", sub: "Accomplishment" },
+    { text: "I regularly feel a sense of accomplishment from what I do.", sub: "Accomplishment" },
+    { text: "I have enough freedom to decide how to do my work.", sub: "Autonomy" },
+    { text: "I'm satisfied with the amount of flexibility I have in my work schedule.", sub: "Flexibility" },
+    { text: "I feel respected by my colleagues.", sub: "Freedom of Opinion" },
+    { text: "I feel that my opinions are taken into account at work.", sub: "Freedom of Opinion" },
+    { text: "I feel safe to express my opinions, even if they are different.", sub: "Team" },
+    { text: "I feel that I'm growing professionally.", sub: "Growth" },
+    { text: "My job enables me to learn and develop new skills.", sub: "Learning" },
+    { text: "My manager communicates openly and honestly with me.", sub: "Management Support" },
+    { text: "My manager cares about my well-being.", sub: "Caring" },
+    { text: "I get enough feedback from my manager to understand if I'm doing my job well.", sub: "Openness" },
+    { text: "The work I do is meaningful to me.", sub: "Meaningful Work" },
+    { text: "I understand how my work contributes to the success of the company.", sub: "Mission" },
+    { text: "I have confidence in the leadership of this company.", sub: "Strategy" },
+    { text: "In my team, people help each other to get the job done.", sub: "Peer Relationships" },
+    { text: "I know the company will recognize me for the impact I've made.", sub: "Recognition" },
+    { text: "I am rewarded fairly for my contributions.", sub: "Reward" },
+    { text: "My workload is manageable.", sub: "Workload" },
+  ],
+  "Diversity & Inclusion": [
+    { text: "I'm satisfied with our efforts to support diversity and inclusion.", sub: "Diversity and Inclusion" },
+    { text: "People from all backgrounds are treated fairly.", sub: "Equality" },
+    { text: "At this company, people of all backgrounds are accepted for who they are.", sub: "Inclusiveness" },
+    { text: "I feel a sense of belonging here.", sub: "Belonging" },
+    { text: "I feel like I'm valued as a person.", sub: "Feeling valued" },
+    { text: "I'm confident I won't be discriminated against.", sub: "Non-discrimination" },
+    { text: "People of all backgrounds have the same opportunities here.", sub: "Fair opportunities" },
+  ],
+  "Health & Wellbeing": [
+    { text: "Employee health and wellbeing is a priority at this company.", sub: "Health and Wellbeing" },
+    { text: "I am satisfied with the balance between my private and work life.", sub: "Balance" },
+    { text: "The company supports employees in looking after their mental health.", sub: "Mental Wellbeing" },
+    { text: "Any stress in my role is easily manageable.", sub: "Role-related stress" },
+    { text: "I feel able to take time away from work when I am unwell.", sub: "Taking sick days" },
+    { text: "I have mutually supportive relationships with people at work.", sub: "Social Wellbeing" },
+  ],
+  "Transformation & Change": [
+    { text: "Organizational change is managed well at this company.", sub: "Transformation and Change" },
+    { text: "I believe planned changes contribute to the future success of the organization.", sub: "Belief in Change" },
+    { text: "I am kept informed on the status of organizational changes.", sub: "Communicating Change" },
+    { text: "The reasons for change are well communicated.", sub: "Rationale for Change" },
+    { text: "I am encouraged to share my views on any changes that happen.", sub: "Individual Input" },
+  ],
+};
 
-
-const { App, ExpressReceiver } = require('@slack/bolt');
-const pool = require('./db');
-
-const receiver = new ExpressReceiver({
-  signingSecret: process.env.SLACK_SIGNING_SECRET,
-});
-
-receiver.app.use(require('express').json());
-
-receiver.app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, ngrok-skip-browser-warning');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  if (req.method === 'OPTIONS') return res.sendStatus(200);
-  next();
-});
-
-receiver.app.get('/health', (req, res) => {
-  res.json({ status: 'ok' });
-});
-
-receiver.app.get('/api/users/sync', async (req, res) => {
-  try {
-    const result = await app.client.users.list({ token: process.env.SLACK_BOT_TOKEN });
-    const users = result.members.filter(u => !u.is_bot && !u.deleted);
-    for (const user of users) {
-      await pool.query(
-        `INSERT INTO users (id, slack_workspace_id, name, email)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (id) DO UPDATE SET name = $3, email = $4`,
-        [user.id, user.team_id, user.real_name, user.profile?.email]
-      );
-    }
-    res.json({ synced: users.length });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
+const detectCategory = (q: Question): string => {
+  for (const [cat, questions] of Object.entries(QUESTION_BANK)) {
+    if (questions.some(bq => bq.text === q.text)) return cat;
   }
-});
+  return 'Custom';
+};
 
-receiver.app.get('/api/users', async (req, res) => {
-  try {
-    const result = await pool.query('SELECT * FROM users ORDER BY name');
-    res.json({ users: result.rows });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
-  }
-});
+const CATEGORIES: Record<string, string[]> = {
+  'Engagement': ['Engagement', 'Belief', 'Loyalty', 'Accomplishment', 'Autonomy', 'Flexibility', 'Freedom of Opinion', 'Team', 'Growth', 'Learning', 'Management Support', 'Caring', 'Openness', 'Meaningful Work', 'Mission', 'Strategy', 'Peer Relationships', 'Recognition', 'Reward', 'Workload'],
+  'Diversity & Inclusion': ['Diversity and Inclusion', 'Equality', 'Inclusiveness', 'Belonging', 'Feeling valued', 'Non-discrimination', 'Fair opportunities'],
+  'Health & Wellbeing': ['Health and Wellbeing', 'Balance', 'Mental Wellbeing', 'Role-related stress', 'Taking sick days', 'Social Wellbeing'],
+  'Transformation & Change': ['Transformation and Change', 'Belief in Change', 'Communicating Change', 'Rationale for Change', 'Individual Input'],
+};
 
-receiver.app.get('/api/surveys', async (req, res) => {
-  try {
-    const { search } = req.query;
-    let query = `
-      SELECT s.*, COUNT(ss.id) AS send_count
-      FROM surveys s
-      LEFT JOIN survey_sends ss ON ss.survey_id = s.id
-      GROUP BY s.id
-      ORDER BY s.created_at DESC
-    `;
-    let params = [];
-    if (search) {
-      query = `
-        SELECT s.*, COUNT(ss.id) AS send_count
-        FROM surveys s
-        LEFT JOIN survey_sends ss ON ss.survey_id = s.id
-        WHERE LOWER(s.title) LIKE $1 OR s.id::text = $1
-        GROUP BY s.id
-        ORDER BY s.created_at DESC
-      `;
-      params = [`%${search.toLowerCase()}%`];
-    }
-    const result = await pool.query(query, params);
-    res.json({ surveys: result.rows });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
-  }
-});
+const Toggle = ({ checked, onChange }: { checked: boolean; onChange: () => void }) => (
+  <label style={{ position: 'relative', display: 'inline-block', width: '44px', height: '24px', flexShrink: 0 }}>
+    <input
+      type="checkbox"
+      checked={checked}
+      onChange={onChange}
+      style={{ opacity: 0, width: 0, height: 0, position: 'absolute' }}
+    />
+    <span style={{
+      position: 'absolute', cursor: 'pointer', top: 0, left: 0, right: 0, bottom: 0,
+      backgroundColor: checked ? '#4F46E5' : '#E5E7EB',
+      borderRadius: '24px', transition: '0.3s'
+    }}>
+      <span style={{
+        position: 'absolute', height: '18px', width: '18px',
+        left: checked ? '23px' : '3px', bottom: '3px',
+        backgroundColor: 'white', borderRadius: '50%', transition: '0.3s',
+        boxShadow: '0 1px 3px rgba(0,0,0,0.2)'
+      }} />
+    </span>
+  </label>
+);
 
-receiver.app.get('/api/surveys/with-stats', async (req, res) => {
-  try {
-    const surveys = await pool.query('SELECT * FROM surveys ORDER BY created_at DESC');
-    const result = await Promise.all(surveys.rows.map(async (s) => {
-      const lastSend = await pool.query(
-        'SELECT sent_at, user_ids FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC LIMIT 1',
-        [s.id]
-      );
-      const responseCount = await pool.query(
-        'SELECT COUNT(DISTINCT user_id) FROM responses WHERE survey_id = $1',
-        [s.id]
-      );
-      return {
-        ...s,
-        last_sent_at: lastSend.rows[0]?.sent_at || null,
-        last_sent_to: lastSend.rows[0]?.user_ids?.length || 0,
-        response_count: parseInt(responseCount.rows[0].count),
-      };
-    }));
-    res.json({ surveys: result });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
+// Badge color: green >=70%, yellow >=40%, red <40%
+const rateColor = (rate: number) => {
+  if (rate >= 70) return { bg: '#DCFCE7', text: '#15803D' };
+  if (rate >= 40) return { bg: '#FEF9C3', text: '#A16207' };
+  return { bg: '#FEE2E2', text: '#B91C1C' };
+};
 
-receiver.app.post('/api/surveys', async (req, res) => {
-  try {
-    const { title, questions } = req.body;
-    const result = await pool.query(
-      'INSERT INTO surveys (title, questions) VALUES ($1, $2) RETURNING id',
-      [title, JSON.stringify(questions)]
-    );
-    res.json({ id: result.rows[0].id });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
-  }
-});
+export default function SurveysPage() {
+  const [title, setTitle] = useState('');
+  const [activeQuestions, setActiveQuestions] = useState<Record<string, boolean>>({});
+  const [customQuestion, setCustomQuestion] = useState('');
+  const [customQuestions, setCustomQuestions] = useState<{ text: string; active: boolean; category: string; sub: string }[]>([]);
+  const [surveys, setSurveys] = useState<any[]>([]);
+  const [sending, setSending] = useState(false);
+  const [selectedSurvey, setSelectedSurvey] = useState<number | null>(null);
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [users, setUsers] = useState<any[]>([]);
+  const [groups, setGroups] = useState<any[]>([]);
+  const [showSendModal, setShowSendModal] = useState(false);
+  const [openCategory, setOpenCategory] = useState<string | null>(null);
+  const [showHistory, setShowHistory] = useState<number | null>(null);
+  const [historyStats, setHistoryStats] = useState<{ sent_to: number; responded: number; last_sent_at: string | null } | null>(null);
+  const [showConfirmSend, setShowConfirmSend] = useState(false);
+  const [surveyToDelete, setSurveyToDelete] = useState<number | null>(null);
 
-receiver.app.post('/api/surveys/:id/send', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { user_ids } = req.body;
-    const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [id]);
-    if (surveyResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Encuesta no encontrada' });
-    }
-    const survey = surveyResult.rows[0];
-    for (const userId of user_ids) {
-      const blocks = [
-        {
-          type: 'section',
-          text: {
-            type: 'mrkdwn',
-            text: `*${survey.title}*\nTu opinión es importante. Por favor responde estas preguntas del 1 al 10:`,
-          },
-        },
-        { type: 'divider' },
-        ...survey.questions.map((q, i) => ({
-          type: 'section',
-          text: { type: 'mrkdwn', text: `*${i + 1}. ${q.text}*` },
-          accessory: {
-            type: 'static_select',
-            action_id: `answer_${i}`,
-            placeholder: { type: 'plain_text', text: 'Selecciona' },
-            options: [1,2,3,4,5,6,7,8,9,10].map(n => ({
-              text: { type: 'plain_text', text: `${n}` },
-              value: `${n}`,
-            })),
-          },
-        })),
-        { type: 'divider' },
-        {
-          type: 'actions',
-          elements: [
-            {
-              type: 'button',
-              text: { type: 'plain_text', text: '📩 Enviar respuestas' },
-              style: 'primary',
-              action_id: 'submit_survey',
-              value: `${id}`,
-            },
-          ],
-        },
-      ];
-      await app.client.chat.postMessage({
-        token: process.env.SLACK_BOT_TOKEN,
-        channel: userId,
-        text: survey.title,
-        blocks,
-      });
-    }
-    await pool.query(
-      'INSERT INTO survey_sends (survey_id, user_ids) VALUES ($1, $2)',
-      [id, user_ids]
-    );  
-    res.json({ sent: user_ids.length });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
-  }
-});
+  useEffect(() => {
+    loadSurveys();
+    loadUsers();
+    loadGroups();
+  }, []);
 
-receiver.app.get('/api/surveys/:id/results', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [id]);
-    if (surveyResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Survey not found' });
-    }
-    const survey = surveyResult.rows[0];
-    const responsesResult = await pool.query(
-      'SELECT answers, user_id FROM responses WHERE survey_id = $1',
-      [id]
-    );
-    const sendsResult = await pool.query(
-      'SELECT user_ids, sent_at FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC',
-      [id]
-    );
-    const allSentIds = [...new Set(sendsResult.rows.flatMap(r => r.user_ids))];
-    const lastSentAt = sendsResult.rows[0]?.sent_at || null;
-    // Usuarios únicos que han respondido (no número de respuestas)
-    const uniqueResponders = [...new Set(responsesResult.rows.map(r => r.user_id))];
+  const loadUsers = async () => {
+    const res = await api.get('/api/users');
+    setUsers(res.data.users);
+  };
 
-    res.json({
-      title: survey.title,
-      questions: survey.questions,
-      responses: responsesResult.rows,
-      sent_to: allSentIds.length,
-      responded: uniqueResponders.length,
-      last_sent_at: lastSentAt,
+  const loadGroups = async () => {
+    const res = await api.get('/api/groups');
+    setGroups(res.data.groups);
+  };
+
+  const loadSurveys = async () => {
+    const res = await api.get('/api/surveys');
+    setSurveys(res.data.surveys);
+  };
+
+  const loadHistory = async (surveyId: number) => {
+    const res = await api.get(`/api/surveys/${surveyId}/results`);
+    setHistoryStats({
+      sent_to: res.data.sent_to,
+      responded: res.data.responded,
+      last_sent_at: res.data.last_sent_at,
     });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
-  }
-});
+    setShowHistory(surveyId);
+  };
 
-const app = new App({
-  token: process.env.SLACK_BOT_TOKEN,
-  signingSecret: process.env.SLACK_SIGNING_SECRET,
-  receiver,
-});
+  const toggleBankQuestion = (q: Question) => {
+    setActiveQuestions(prev => ({ ...prev, [q.text]: !prev[q.text] }));
+  };
 
-app.action(/answer_\d+/, async ({ ack }) => {
-  await ack();
-});
+  const addCustomQuestion = () => {
+    if (!customQuestion.trim()) return;
+    setCustomQuestions(prev => [...prev, { text: customQuestion.trim(), active: true, category: '', sub: '' }]);
+    setCustomQuestion('');
+  };
 
-app.action('submit_survey', async ({ ack, body, action, client }) => {
-  await ack();
-  const userId = body.user.id;
-  const surveyId = action.value;
+  const toggleCustomQuestion = (i: number) => {
+    setCustomQuestions(prev => prev.map((q, idx) => idx === i ? { ...q, active: !q.active } : q));
+  };
 
-  const stateValues = body.state?.values || {};
-  const answers = {};
-  for (const blockId of Object.keys(stateValues)) {
-    const block = stateValues[blockId];
-    for (const actionId of Object.keys(block)) {
-      if (actionId.startsWith('answer_')) {
-        const selected = block[actionId]?.selected_option?.value;
-        if (selected) answers[actionId] = selected;
-      }
+  const removeCustomQuestion = (i: number) => {
+    setCustomQuestions(prev => prev.filter((_, idx) => idx !== i));
+  };
+
+  const totalActive = Object.values(activeQuestions).filter(Boolean).length + customQuestions.filter(q => q.active).length;
+
+  const createSurvey = async () => {
+    if (!title.trim() || totalActive === 0) {
+      alert('Add a title and at least one question');
+      return;
     }
-  }
+    const questions = [
+      ...Object.entries(activeQuestions)
+        .filter(([_, active]) => active)
+        .map(([text]) => {
+          const found = Object.values(QUESTION_BANK).flat().find(q => q.text === text);
+          return { text, category: found ? detectCategory(found) : 'Custom', sub: found?.sub || 'Custom' };
+        }),
+      ...customQuestions.filter(q => q.active).map(q => ({ text: q.text, category: q.category || 'Custom', sub: q.sub || 'Custom' })),
+    ];
+    await api.post('/api/surveys', { title, questions });
+    setTitle('');
+    setActiveQuestions({});
+    setCustomQuestions([]);
+    alert('Survey created ✅');
+    loadSurveys();
+  };
 
-  for (const [actionId, value] of Object.entries(answers)) {
-    await pool.query(
-      `INSERT INTO responses (survey_id, user_id, answers) VALUES ($1, $2, $3)`,
-      [surveyId, userId, JSON.stringify({ [actionId]: value })]
-    );
-  }
+  const deleteSurvey = async (id: number) => {
+    await api.delete(`/api/surveys/${id}`);
+    setSurveyToDelete(null);
+    loadSurveys();
+  };
 
-  await client.chat.delete({
-    channel: body.channel.id,
-    ts: body.message.ts,
-  });
+  const hasSent = (s: any) => Number(s.send_count) > 0;
 
-  await client.chat.postMessage({
-    channel: userId,
-    text: '¡Gracias por tu feedback! 🎉 Tus respuestas han sido registradas.',
-  });
+  const sendSurvey = async () => {
+    if (!selectedSurvey || selectedUserIds.length === 0) return;
+    setSending(true);
+    await api.post(`/api/surveys/${selectedSurvey}/send`, { user_ids: selectedUserIds });
+    setSending(false);
+    setShowSendModal(false);
+    setShowConfirmSend(false);
+    setSelectedUserIds([]);
+    loadSurveys();
+  };
 
-  console.log(`Survey ${surveyId} completado por ${userId}: ${JSON.stringify(answers)}`);
-});
+  return (
+    <div className="min-h-screen bg-gray-50 p-6">
+      <div className="max-w-3xl mx-auto">
+        <h1 className="text-2xl font-bold text-gray-900 mb-6">📋 Surveys</h1>
 
-receiver.app.get("/api/groups", async (req, res) => {
-  try {
-    const result = await pool.query("SELECT * FROM groups ORDER BY name");
-    res.json({ groups: result.rows });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
+        {/* CREATE SURVEY */}
+        <div className="bg-white rounded-xl shadow p-6 mb-6">
+          <h2 className="font-semibold text-gray-700 mb-4 text-lg">Create survey</h2>
 
-receiver.app.post("/api/groups", async (req, res) => {
-  try {
-    const { name, member_ids } = req.body;
-    const result = await pool.query(
-      "INSERT INTO groups (name, member_ids) VALUES ($1, $2) RETURNING *",
-      [name, member_ids]
-    );
-    res.json(result.rows[0]);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
+          <input
+            className="w-full border rounded-lg p-3 mb-5 text-gray-800"
+            placeholder="Survey title"
+            value={title}
+            onChange={e => setTitle(e.target.value)}
+          />
 
-receiver.app.delete("/api/groups/:id", async (req, res) => {
-  try {
-    await pool.query("DELETE FROM groups WHERE id = $1", [req.params.id]);
-    res.json({ deleted: true });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
+          {/* QUESTION BANK */}
+          <div className="mb-5">
+            <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-3">Question bank</p>
+            {Object.entries(QUESTION_BANK).map(([category, questions]) => (
+              <div key={category} className="border rounded-lg mb-2 overflow-hidden">
+                <button
+                  onClick={() => setOpenCategory(openCategory === category ? null : category)}
+                  className="w-full flex justify-between items-center px-4 py-3 bg-gray-50 hover:bg-gray-100 text-left"
+                >
+                  <span className="font-medium text-gray-700">{category}</span>
+                  <span className="text-gray-400 text-sm">
+                    {questions.filter(q => activeQuestions[q.text]).length}/{questions.length} active
+                    {openCategory === category ? ' ▲' : ' ▼'}
+                  </span>
+                </button>
+                {openCategory === category && (
+                  <div className="divide-y">
+                    {questions.map(q => (
+                      <div key={q.text} className="flex items-center gap-3 px-4 py-3 hover:bg-gray-50">
+                        <Toggle
+                          checked={!!activeQuestions[q.text]}
+                          onChange={() => toggleBankQuestion(q)}
+                        />
+                        <div className="flex items-center justify-between gap-2 flex-1 min-w-0">
+                          <span className="text-gray-700 text-sm">{q.text}</span>
+                          <span className="text-xs text-gray-400 bg-gray-100 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">{q.sub}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
 
-receiver.app.put('/api/users/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { join_date, role } = req.body;
-    await pool.query(
-      'UPDATE users SET join_date = $1, role = $2 WHERE id = $3',
-      [join_date || null, role || null, id]
-    );
-    res.json({ updated: true });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
+          {/* CUSTOM QUESTIONS */}
+          <div className="mb-5">
+            <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-3">Custom questions</p>
+            <div className="flex gap-2 mb-3">
+              <input
+                className="flex-1 border rounded-lg p-2 text-gray-800 text-sm"
+                placeholder="Write a question..."
+                value={customQuestion}
+                onChange={e => setCustomQuestion(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && addCustomQuestion()}
+              />
+              <button
+                onClick={addCustomQuestion}
+                className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-blue-700"
+              >
+                + Add
+              </button>
+            </div>
+            {customQuestions.map((q, i) => (
+              <div key={i} className="border rounded-lg p-3 mb-2">
+                <div className="flex items-center gap-3 mb-2">
+                  <Toggle checked={q.active} onChange={() => toggleCustomQuestion(i)} />
+                  <span className={`flex-1 text-sm ${q.active ? 'text-gray-700' : 'text-gray-400 line-through'}`}>{q.text}</span>
+                  <button onClick={() => removeCustomQuestion(i)} className="text-red-400 hover:text-red-600 text-xs">✕</button>
+                </div>
+                <div className="flex gap-2 mt-2">
+                  <select
+                    value={q.category}
+                    onChange={e => {
+                      const cat = e.target.value;
+                      setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, category: cat, sub: '' } : item));
+                    }}
+                    className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white"
+                  >
+                    <option value="">Category...</option>
+                    {Object.keys(CATEGORIES).map(cat => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={q.sub}
+                    onChange={e => setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, sub: e.target.value } : item))}
+                    className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white"
+                    disabled={!q.category}
+                  >
+                    <option value="">Subcategory...</option>
+                    {q.category && CATEGORIES[q.category]?.map(sub => (
+                      <option key={sub} value={sub}>{sub}</option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={async () => {
+                      try {
+                        const res = await api.post('/api/categorize-question', { question: q.text });
+                        setCustomQuestions(prev => prev.map((item, idx) =>
+                          idx === i ? { ...item, category: res.data.category, sub: res.data.subcategory } : item
+                        ));
+                      } catch (e) {
+                        alert('AI categorization failed');
+                      }
+                    }}
+                    className="bg-indigo-600 text-white px-2 py-1 rounded text-xs hover:bg-indigo-700 whitespace-nowrap"
+                  >
+                    ✦ AI
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
 
-receiver.app.put('/api/groups/:id', async (req, res) => {
-  try {
-    const { name, member_ids } = req.body;
-    const result = await pool.query(
-      'UPDATE groups SET name = $1, member_ids = $2 WHERE id = $3 RETURNING *',
-      [name, member_ids, req.params.id]
-    );
-    res.json(result.rows[0]);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
+          <div className="flex justify-between items-center">
+            <span className="text-sm text-gray-500">{totalActive} question{totalActive !== 1 ? 's' : ''} selected</span>
+            <button onClick={createSurvey} className="btn-liquid">
+              Save survey
+            </button>
+          </div>
+        </div>
 
-receiver.app.get('/api/surveys/:id/sends', async (req, res) => {
-  try {
-    const result = await pool.query(
-      'SELECT * FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC',
-      [req.params.id]
-    );
-    res.json({ sends: result.rows });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
+        {/* SURVEY LIST */}
+        <div className="bg-white rounded-xl shadow p-6">
+          <h2 className="font-semibold text-gray-700 mb-4 text-lg">Created surveys</h2>
+          {surveys.length === 0 ? (
+            <p className="text-gray-400">No surveys yet.</p>
+          ) : (
+            surveys.map(s => (
+              <div key={s.id}>
+                <div className="flex justify-between items-center border-b py-3">
+                  <div>
+                    <p className="font-medium text-gray-800">{s.title}</p>
+                    <p className="text-sm text-gray-400">{s.questions?.length} questions · ID: {s.id}</p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => {
+                        if (showHistory === s.id) {
+                          setShowHistory(null);
+                          setHistoryStats(null);
+                        } else {
+                          loadHistory(s.id);
+                        }
+                      }}
+                      className="bg-gray-100 text-gray-600 px-3 py-1 rounded-lg text-sm hover:bg-gray-200"
+                    >
+                      {showHistory === s.id ? 'Close' : 'History'}
+                    </button>
+                    {hasSent(s) ? (
+                      <span className="bg-gray-100 text-gray-400 px-3 py-1 rounded-lg text-sm cursor-default">
+                        Sent ✓
+                      </span>
+                    ) : (
+                      <>
+                        <button
+                          onClick={() => setSurveyToDelete(s.id)}
+                          className="bg-red-50 text-red-400 px-3 py-1 rounded-lg text-sm hover:bg-red-100"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          onClick={() => { setSelectedSurvey(s.id); setShowSendModal(true); }}
+                          className="bg-green-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-green-700"
+                        >
+                          Send
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
 
-receiver.app.post('/api/analyze', async (req, res) => {
-  try {
-    const { title, questions, scores, responseRate, responded, sentTo } = req.body;
+                {/* HISTORY + RESPONSE RATE */}
+                {showHistory === s.id && historyStats && (
+                  <div className="bg-gray-50 rounded-lg p-4 mb-2 border">
+                    <p className="text-sm font-semibold text-gray-600 mb-3">Send history</p>
+                    {historyStats.sent_to === 0 ? (
+                      <p className="text-gray-400 text-sm">This survey has not been sent yet.</p>
+                    ) : (
+                      <>
+                        {historyStats.last_sent_at && (
+                          <p className="text-xs text-gray-400 mb-3">
+                            Last sent: {new Date(historyStats.last_sent_at).toLocaleDateString('en-GB', {
+                              day: '2-digit', month: 'short', year: 'numeric',
+                              hour: '2-digit', minute: '2-digit'
+                            })}
+                          </p>
+                        )}
+                        <div className="flex items-center gap-3">
+                          <div className="flex-1">
+                            <div className="flex justify-between text-xs text-gray-500 mb-1">
+                              <span>{historyStats.responded} responded</span>
+                              <span>{historyStats.sent_to} sent</span>
+                            </div>
+                            <div className="w-full bg-gray-200 rounded-full h-2">
+                              <div
+                                className="h-2 rounded-full transition-all"
+                                style={{
+                                  width: `${Math.min(100, Math.round((historyStats.responded / historyStats.sent_to) * 100))}%`,
+                                  backgroundColor: rateColor(Math.round((historyStats.responded / historyStats.sent_to) * 100)).text,
+                                }}
+                              />
+                            </div>
+                          </div>
+                          <span
+                            className="text-sm font-semibold px-3 py-1 rounded-full whitespace-nowrap"
+                            style={rateColor(Math.round((historyStats.responded / historyStats.sent_to) * 100))}
+                          >
+                            {Math.round((historyStats.responded / historyStats.sent_to) * 100)}% response rate
+                          </span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
 
-    const prompt = `You are an HR analyst. Analyze this employee survey and give exactly 3 short bullet points (max 20 words each) in English. Be direct and actionable.
+        {/* SEND MODAL */}
+        {showSendModal && (
+          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+            <div className="bg-white rounded-xl p-6 w-full max-w-md max-h-[80vh] overflow-y-auto">
+              <h2 className="font-bold text-gray-800 mb-4">Send survey</h2>
 
-Survey: "${title}"
-Response rate: ${responseRate}% (${responded} of ${sentTo} people responded)
+              {groups.length > 0 && (
+                <div className="mb-4">
+                  <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Groups</p>
+                  <div className="divide-y border rounded-lg">
+                    {groups.map(g => (
+                      <label key={g.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          className="accent-blue-600"
+                          onChange={e => {
+                            const ids = g.member_ids || [];
+                            if (e.target.checked) {
+                              setSelectedUserIds(prev => [...new Set([...prev, ...ids])]);
+                            } else {
+                              setSelectedUserIds(prev => prev.filter(id => !ids.includes(id)));
+                            }
+                          }}
+                        />
+                        <span className="text-gray-700 text-sm font-medium">{g.name}</span>
+                        <span className="text-gray-400 text-xs">{g.member_ids?.length} members</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
 
-Scores by category (out of 10):
-${Object.entries(scores).map(([cat, score]) => `- ${cat}: ${score}`).join('\n')}
+              <div className="mb-4">
+                <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Individual users</p>
+                <div className="divide-y border rounded-lg max-h-48 overflow-y-auto">
+                  {users.map(u => (
+                    <label key={u.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="accent-blue-600"
+                        checked={selectedUserIds.includes(u.id)}
+                        onChange={e => {
+                          if (e.target.checked) {
+                            setSelectedUserIds(prev => [...prev, u.id]);
+                          } else {
+                            setSelectedUserIds(prev => prev.filter(id => id !== u.id));
+                          }
+                        }}
+                      />
+                      <span className="text-gray-700 text-sm">{u.name}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
 
-Lowest scoring questions:
-${questions.slice(0, 3).map(q => `- ${q.text}: ${q.score}/10`).join('\n')}
+              <p className="text-sm text-gray-500 mb-4">
+                {selectedUserIds.length} recipient{selectedUserIds.length !== 1 ? 's' : ''} selected
+              </p>
 
-Respond with exactly 3 bullet points starting with •`;
+              <div className="flex gap-2">
+                <button
+                  onClick={() => { setShowSendModal(false); setSelectedUserIds([]); }}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => setShowConfirmSend(true)}
+                  disabled={selectedUserIds.length === 0}
+                  className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg disabled:opacity-50"
+                >
+                  Send via Slack
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
-    const message = await anthropic.messages.create({
-      model: 'claude-haiku-4-5-20251001',
-      max_tokens: 300,
-      messages: [{ role: 'user', content: prompt }],
-    });
+        {/* CONFIRM SEND MODAL */}
+        {showConfirmSend && (
+          <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+            <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">
+              <h2 className="font-bold text-gray-800 mb-2">Confirm send</h2>
+              <p className="text-gray-600 text-sm mb-1">
+                You are about to send this survey to{' '}
+                <span className="font-semibold text-gray-800">
+                  {selectedUserIds.length} recipient{selectedUserIds.length !== 1 ? 's' : ''}
+                </span>.
+              </p>
+              <p className="text-gray-400 text-xs mb-6">Once sent, this survey cannot be sent again or deleted.</p>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setShowConfirmSend(false)}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
+                >
+                  Go back
+                </button>
+                <button
+                  onClick={sendSurvey}
+                  disabled={sending}
+                  className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg text-sm disabled:opacity-50"
+                >
+                  {sending ? 'Sending...' : 'Confirm & send'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
-    res.json({ analysis: message.content[0].text });
-  } catch (error) {
-    console.error('AI analysis error:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
+        {/* CONFIRM DELETE MODAL */}
+        {surveyToDelete && (
+          <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+            <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">
+              <h2 className="font-bold text-gray-800 mb-2">Delete survey</h2>
+              <p className="text-gray-600 text-sm mb-6">
+                This survey has not been sent yet. Are you sure you want to delete it? This action cannot be undone.
+              </p>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setSurveyToDelete(null)}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => deleteSurvey(surveyToDelete)}
+                  className="flex-1 bg-red-500 text-white px-4 py-2 rounded-lg text-sm hover:bg-red-600"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
-receiver.app.post('/api/categorize-question', async (req, res) => {
-  try {
-    const { question } = req.body;
-    const prompt = `You are an HR survey expert. Given this employee survey question, classify it into one of these categories and subcategories.
-
-Categories and subcategories:
-- Engagement: Engagement, Belief, Loyalty, Accomplishment, Autonomy, Flexibility, Freedom of Opinion, Team, Growth, Learning, Management Support, Caring, Openness, Meaningful Work, Mission, Strategy, Peer Relationships, Recognition, Reward, Workload
-- Diversity & Inclusion: Diversity and Inclusion, Equality, Inclusiveness, Belonging, Feeling valued, Non-discrimination, Fair opportunities
-- Health & Wellbeing: Health and Wellbeing, Balance, Mental Wellbeing, Role-related stress, Taking sick days, Social Wellbeing
-- Transformation & Change: Transformation and Change, Belief in Change, Communicating Change, Rationale for Change, Individual Input
-
-Question: "${question}"
-
-Respond ONLY with valid JSON, no markdown, no explanation:
-{"category": "category name", "subcategory": "subcategory name"}`;
-
-    const message = await anthropic.messages.create({
-      model: 'claude-haiku-4-5-20251001',
-      max_tokens: 100,
-      messages: [{ role: 'user', content: prompt }],
-    });
-
-    const text = message.content[0].text.replace(/```json\n?|\n?```/g, '').trim();
-    const result = JSON.parse(text);
-    res.json(result);
-  } catch (error) {
-    console.error('Categorize error:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-(async () => {
-  try {
-    await app.start(process.env.PORT || 3001);
-    console.log('⚡️ Koryo bot corriendo en el puerto 3001');
-  } catch (error) {
-    console.error('Error al arrancar:', error.message);
-  }
-})();
+      </div>
+    </div>
+  );
+}
