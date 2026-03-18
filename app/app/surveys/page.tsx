@@ -2,6 +2,7 @@
 import { useState, useEffect } from 'react';
 import api from '../lib/api';
 
+
 type Question = { text: string; sub: string; };
 
 const QUESTION_BANK: Record<string, Question[]> = {
@@ -116,6 +117,8 @@ export default function SurveysPage() {
   const [historyStats, setHistoryStats] = useState<{ sent_to: number; responded: number; last_sent_at: string | null } | null>(null);
   const [showConfirmSend, setShowConfirmSend] = useState(false);
   const [surveyToDelete, setSurveyToDelete] = useState<number | null>(null);
+  const [cloningSurvey, setCloningSurvey] = useState<any | null>(null);
+  const [cloneTitle, setCloneTitle] = useState('');
 
   useEffect(() => {
     loadSurveys();
@@ -366,10 +369,18 @@ export default function SurveysPage() {
                       {showHistory === s.id ? 'Close' : 'History'}
                     </button>
                     {hasSent(s) ? (
-                      <span className="bg-gray-100 text-gray-400 px-3 py-1 rounded-lg text-sm cursor-default">
-                        Sent ✓
-                      </span>
-                    ) : (
+  <div className="flex gap-2">
+    <button
+  onClick={() => { setCloningSurvey(s); setCloneTitle(`Copy of ${s.title}`); }}
+  className="bg-indigo-50 text-indigo-500 px-3 py-1 rounded-lg text-sm hover:bg-indigo-100"
+>
+  Clone
+</button>
+    <span className="bg-gray-100 text-gray-400 px-3 py-1 rounded-lg text-sm cursor-default">
+      Sent ✓
+    </span>
+  </div>
+) : (
                       <>
                         <button
                           onClick={() => setSurveyToDelete(s.id)}
@@ -573,7 +584,50 @@ export default function SurveysPage() {
             </div>
           </div>
         )}
-
+{/* CLONE MODAL */}
+{cloningSurvey && (
+  <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+    <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">
+      <h2 className="font-bold text-gray-800 mb-1">Clone survey</h2>
+      <p className="text-gray-400 text-xs mb-4">Original: {cloningSurvey.title}</p>
+      <input
+        className="w-full border rounded-lg p-3 text-gray-800 mb-4"
+        placeholder="New survey title"
+        value={cloneTitle}
+        onChange={e => setCloneTitle(e.target.value)}
+        onKeyDown={async e => {
+          if (e.key === 'Enter' && cloneTitle.trim()) {
+            await api.post(`/api/surveys/${cloningSurvey.id}/clone`, { title: cloneTitle.trim() });
+            setCloningSurvey(null);
+            setCloneTitle('');
+            loadSurveys();
+          }
+        }}
+        autoFocus
+      />
+      <div className="flex gap-2">
+        <button
+          onClick={() => { setCloningSurvey(null); setCloneTitle(''); }}
+          className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
+        >
+          Cancel
+        </button>
+        <button
+          onClick={async () => {
+            if (!cloneTitle.trim()) return;
+            await api.post(`/api/surveys/${cloningSurvey.id}/clone`, { title: cloneTitle.trim() });
+            setCloningSurvey(null);
+            setCloneTitle('');
+            loadSurveys();
+          }}
+          className="flex-1 bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-indigo-700"
+        >
+          Clone
+        </button>
+      </div>
+    </div>
+  </div>
+)}
       </div>
     </div>
   );
