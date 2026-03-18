@@ -123,6 +123,8 @@ export default function SurveysPage() {
   const [schedulingSurvey, setSchedulingSurvey] = useState<any | null>(null);
   const [scheduleData, setScheduleData] = useState({ scheduled_at: '', user_ids: [] as string[], deadline: '' });
   const [showPreview, setShowPreview] = useState(false);
+  const [showQuestionsModal, setShowQuestionsModal] = useState<any | null>(null);
+
 
   useEffect(() => {
     loadSurveys();
@@ -359,7 +361,15 @@ loadSurveys();
                 <div className="flex justify-between items-center border-b py-3">
                   <div>
                     <p className="font-medium text-gray-800">{s.title}</p>
-                    <p className="text-sm text-gray-400">{s.questions?.length} questions · ID: {s.id}</p>
+  <p className="text-sm text-gray-400">
+  <button
+    onClick={() => setShowQuestionsModal(s)}
+    className="underline decoration-dotted hover:text-gray-600 transition-colors"
+  >
+    {s.questions?.length} question{s.questions?.length !== 1 ? 's' : ''}
+  </button>
+  {' · ID: '}{s.id}
+</p>
 {s.scheduled_at && (
   <span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full mt-1"
     style={{ backgroundColor: '#FFF7ED', color: '#C2410C' }}>
@@ -860,6 +870,51 @@ loadSurveys();
   </div>
 )}
 
+{/* QUESTIONS MODAL */}
+{showQuestionsModal && (
+  <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <div className="bg-white rounded-xl w-full max-w-lg shadow-xl overflow-hidden">
+      {/* Header */}
+      <div className="px-6 py-4 border-b flex justify-between items-start">
+        <div>
+          <p className="font-bold text-gray-900">{showQuestionsModal.title}</p>
+          <p className="text-xs text-gray-400 mt-0.5">{showQuestionsModal.questions?.length} questions</p>
+        </div>
+        <button onClick={() => setShowQuestionsModal(null)} className="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
+      </div>
+
+      {/* Questions list */}
+      <div className="px-6 py-4 max-h-[60vh] overflow-y-auto space-y-3">
+        {showQuestionsModal.questions?.map((q: any, i: number) => (
+          <div key={i} className="flex items-start gap-3 py-3 border-b last:border-0">
+            <span className="text-gray-300 font-medium text-sm shrink-0 w-5 text-right">{i + 1}</span>
+            <div className="flex-1 min-w-0">
+              <p className="text-gray-800 text-sm">{q.text}</p>
+            </div>
+            <div className="flex flex-col items-end gap-1 shrink-0">
+              {q.sub && (
+                <span className="text-xs text-indigo-500 bg-indigo-50 px-2 py-0.5 rounded-full whitespace-nowrap">{q.sub}</span>
+              )}
+              {q.category && (
+                <span className="text-xs text-gray-400 whitespace-nowrap">{q.category}</span>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Footer */}
+      <div className="px-6 py-4 border-t flex justify-end">
+        <button
+          onClick={() => setShowQuestionsModal(null)}
+          className="bg-gray-100 text-gray-700 px-4 py-2 rounded-lg text-sm hover:bg-gray-200"
+        >
+          Close
+        </button>
+      </div>
+    </div>
+  </div>
+)}
       </div>
     </div>
   );
