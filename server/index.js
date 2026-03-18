@@ -58,10 +58,23 @@ receiver.app.get('/api/users', async (req, res) => {
 receiver.app.get('/api/surveys', async (req, res) => {
   try {
     const { search } = req.query;
-    let query = "SELECT * FROM surveys ORDER BY created_at DESC";
+    let query = `
+      SELECT s.*, COUNT(ss.id) AS send_count
+      FROM surveys s
+      LEFT JOIN survey_sends ss ON ss.survey_id = s.id
+      GROUP BY s.id
+      ORDER BY s.created_at DESC
+    `;
     let params = [];
     if (search) {
-      query = "SELECT * FROM surveys WHERE LOWER(title) LIKE $1 OR id::text = $1 ORDER BY created_at DESC";
+      query = `
+        SELECT s.*, COUNT(ss.id) AS send_count
+        FROM surveys s
+        LEFT JOIN survey_sends ss ON ss.survey_id = s.id
+        WHERE LOWER(s.title) LIKE $1 OR s.id::text = $1
+        GROUP BY s.id
+        ORDER BY s.created_at DESC
+      `;
       params = [`%${search.toLowerCase()}%`];
     }
     const result = await pool.query(query, params);
