@@ -14,14 +14,32 @@ export default function ResultsPage() {
   const [openCategories, setOpenCategories] = useState<Record<string, boolean>>({});
   const [allExpanded, setAllExpanded] = useState(false);
   const [surveyScores, setSurveyScores] = useState<Record<number, number>>({});
-  const [timelineData, setTimelineData] = useState<{ title: string; date: string; score: number }[]>([]);
+  const [timelineAll, setTimelineAll] = useState<{ id: number; title: string; date: string; score: number; categoryScores: Record<string, number> }[]>([]);
+  const [timelineSelected, setTimelineSelected] = useState<number[]>([]);
+  const [timelineView, setTimelineView] = useState<'global' | 'category'>('global');
+  const [showTimelineDropdown, setShowTimelineDropdown] = useState(false);
   const [activeTab, setActiveTab] = useState<'categories' | 'radar'>('categories');
   const radarRef = useRef<HTMLCanvasElement>(null);
   const radarChartRef = useRef<any>(null);
   const timelineRef = useRef<HTMLCanvasElement>(null);
   const timelineChartRef = useRef<any>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { loadAllSurveys(); }, []);
+
+  useEffect(() => {
+    const handleClick = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setShowTimelineDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClick);
+    return () => document.removeEventListener('mousedown', handleClick);
+  }, []);
+
+  useEffect(() => {
+    if (timelineAll.length >= 2) setTimeout(() => drawTimeline(), 100);
+  }, [timelineSelected, timelineView, timelineAll]);
 
   useEffect(() => {
     if (activeTab === 'radar' && data && Object.keys(buildStructure()).length > 0) {
@@ -29,16 +47,12 @@ export default function ResultsPage() {
     }
   }, [activeTab, data]);
 
-  useEffect(() => {
-    if (timelineData.length > 1) setTimeout(() => drawTimeline(), 100);
-  }, [timelineData]);
-
   const loadAllSurveys = async () => {
     const res = await api.get('/api/surveys/with-stats');
     setAllSurveys(res.data.surveys);
     setFilteredSurveys(res.data.surveys);
 
-    const tl: { title: string; date: string; score: number }[] = [];
+    const tl: { id: number; title: string; date: string; score: number; categoryScores: Record<string, number> }[] = [];
     for (const s of res.data.surveys) {
       if (s.response_count > 0 && s.last_sent_at) {
         try {
@@ -50,115 +64,138 @@ export default function ResultsPage() {
             });
             const globalAvg = allScores.reduce((a, b) => a + b, 0) / allScores.length;
             setSurveyScores(prev => ({ ...prev, [s.id]: globalAvg }));
-            tl.push({ title: s.title, date: s.last_sent_at, score: globalAvg });
+            const catMap: Record<string, number[]> = {};
+            r.data.responses.forEach((resp: any) => {
+              Object.entries(resp.answers).forEach(([key, val]) => {
+                const index = parseInt(key.replace('answer_', ''));
+                const q = r.data.questions[index];
+                if (!q) return;
+                const cat = q.category || 'Other';
+                if (!catMap[cat]) catMap[cat] = [];
+                catMap[cat].push(Number(val));
+              });
+            });
+            const categoryScores: Record<string, number> = {};
+            Object.entries(catMap).forEach(([cat, scores]) => {
+              categoryScores[cat] = scores.reduce((a, b) => a + b, 0) / scores.length;
+            });
+            tl.push({ id: s.id, title: s.title, date: s.last_sent_at, score: globalAvg, categoryScores });
           }
         } catch {}
       }
     }
     tl.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-    setTimelineData(tl);
+    setTimelineAll(tl);
+    setTimelineSelected(tl.map(t => t.id));
   };
 
-  const drawTimeline = () => {
-  const canvas = timelineRef.current;
-  if (!canvas || timelineData.length < 2) return;
-  if (timelineChartRef.current) timelineChartRef.current.destroy();
+  const CATEGORY_COLORS = ['#4F46E5','#10B981','#F59E0B','#EF4444','#8B5CF6','#06B6D4','#F97316','#84CC16'];
 
-  import('chart.js/auto').then((module) => {
-    const Chart = module.default;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    timelineChartRef.current = new Chart(ctx, {
-      type: 'line',
-      data: {
-        labels: timelineData.map(d => d.title.length > 20 ? d.title.slice(0, 20) + '…' : d.title),
-        datasets: [{
-          label: 'Global score',
-          data: timelineData.map(d => parseFloat(d.score.toFixed(2))),
-          borderColor: '#4F46E5',
-          backgroundColor: 'rgba(79,70,229,0.08)',
-          borderWidth: 2.5,
-          pointBackgroundColor: '#4F46E5',
-          pointRadius: 5,
-          pointHoverRadius: 7,
-          fill: true,
-          tension: 0.4,
-        }],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            callbacks: {
-              label: (ctx: any) => ` Score: ${ctx.parsed.y.toFixed(1)} / 10`,
+  const drawTimeline = () => {
+    const canvas = timelineRef.current;
+    if (!canvas) return;
+    if (timelineChartRef.current) timelineChartRef.current.destroy();
+    const filtered = timelineAll.filter(t => timelineSelected.includes(t.id));
+    if (filtered.length < 2) return;
+    const labels = filtered.map(d => {
+      const date = new Date(d.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+      return `${d.title.length > 14 ? d.title.slice(0, 14) + '…' : d.title} (${date})`;
+    });
+    let datasets: any[] = [];
+    if (timelineView === 'global') {
+      datasets = [{
+        label: 'Global score',
+        data: filtered.map(d => parseFloat(d.score.toFixed(2))),
+        borderColor: '#4F46E5',
+        backgroundColor: 'rgba(79,70,229,0.08)',
+        borderWidth: 2.5,
+        pointBackgroundColor: '#4F46E5',
+        pointRadius: 5,
+        pointHoverRadius: 7,
+        fill: true,
+        tension: 0.4,
+      }];
+    } else {
+      const allCats = [...new Set(filtered.flatMap(d => Object.keys(d.categoryScores)))];
+      datasets = allCats.map((cat, i) => ({
+        label: cat,
+        data: filtered.map(d => d.categoryScores[cat] ? parseFloat(d.categoryScores[cat].toFixed(2)) : null),
+        borderColor: CATEGORY_COLORS[i % CATEGORY_COLORS.length],
+        backgroundColor: 'transparent',
+        borderWidth: 2,
+        pointBackgroundColor: CATEGORY_COLORS[i % CATEGORY_COLORS.length],
+        pointRadius: 4,
+        pointHoverRadius: 6,
+        fill: false,
+        tension: 0.3,
+        spanGaps: true,
+      }));
+    }
+    import('chart.js/auto').then((module) => {
+      const Chart = module.default;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      timelineChartRef.current = new Chart(ctx, {
+        type: 'line',
+        data: { labels, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: timelineView === 'category', position: 'bottom', labels: { font: { size: 11 }, color: '#6B7280', boxWidth: 12, padding: 12 } },
+            tooltip: { callbacks: { label: (ctx: any) => ` ${ctx.dataset.label}: ${ctx.parsed.y?.toFixed(1) ?? 'N/A'} / 10` } },
+          },
+          scales: {
+            y: { min: 0, max: 10, grid: { color: 'rgba(0,0,0,0.05)' }, ticks: { font: { size: 11 }, color: '#9CA3AF' } },
+            x: { grid: { display: false }, ticks: { font: { size: 10 }, color: '#9CA3AF', maxRotation: 30, minRotation: 0 } },
+          },
+        },
+      });
+    });
+  };
+
+  const drawRadar = () => {
+    const canvas = radarRef.current;
+    if (!canvas) return;
+    if (radarChartRef.current) radarChartRef.current.destroy();
+    const structure = buildStructure();
+    const labels = Object.keys(structure);
+    const scores = labels.map(cat => {
+      const allScores = Object.values(structure[cat]).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores));
+      return parseFloat(avg(allScores).toFixed(2));
+    });
+    import('chart.js/auto').then((module) => {
+      const Chart = module.default;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      radarChartRef.current = new Chart(ctx, {
+        type: 'radar',
+        data: {
+          labels,
+          datasets: [{ label: 'Score', data: scores, backgroundColor: 'rgba(79,70,229,0.15)', borderColor: '#4F46E5', borderWidth: 2, pointBackgroundColor: '#4F46E5', pointRadius: 4 }],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            r: {
+              min: 0, max: 10,
+              ticks: { stepSize: 2, font: { size: 10 }, color: '#9CA3AF', backdropColor: 'transparent' },
+              grid: { color: 'rgba(0,0,0,0.07)' },
+              pointLabels: { font: { size: 12 }, color: '#374151' },
             },
           },
         },
-        scales: {
-          y: { min: 0, max: 10, grid: { color: 'rgba(0,0,0,0.05)' }, ticks: { font: { size: 11 }, color: '#9CA3AF' } },
-          x: { grid: { display: false }, ticks: { font: { size: 11 }, color: '#9CA3AF' } },
-        },
-      },
+      });
     });
-  });
-};
-
-  const drawRadar = () => {
-  const canvas = radarRef.current;
-  if (!canvas) return;
-  if (radarChartRef.current) radarChartRef.current.destroy();
-
-  const structure = buildStructure();
-  const labels = Object.keys(structure);
-  const scores = labels.map(cat => {
-    const allScores = Object.values(structure[cat]).flatMap(s => s.questions.flatMap(q => q.scores));
-    return parseFloat(avg(allScores).toFixed(2));
-  });
-
-  import('chart.js/auto').then((module) => {
-    const Chart = module.default;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    radarChartRef.current = new Chart(ctx, {
-      type: 'radar',
-      data: {
-        labels,
-        datasets: [{
-          label: 'Score',
-          data: scores,
-          backgroundColor: 'rgba(79,70,229,0.15)',
-          borderColor: '#4F46E5',
-          borderWidth: 2,
-          pointBackgroundColor: '#4F46E5',
-          pointRadius: 4,
-        }],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: { legend: { display: false } },
-        scales: {
-          r: {
-            min: 0, max: 10,
-            ticks: { stepSize: 2, font: { size: 10 }, color: '#9CA3AF', backdropColor: 'transparent' },
-            grid: { color: 'rgba(0,0,0,0.07)' },
-            pointLabels: { font: { size: 12 }, color: '#374151' },
-          },
-        },
-      },
-    });
-  });
-};
+  };
 
   const handleSearch = (term: string) => {
     setSearch(term);
     if (!term) { setFilteredSurveys(allSurveys); return; }
     const lower = term.toLowerCase();
-    setFilteredSurveys(allSurveys.filter(s =>
-      s.title.toLowerCase().includes(lower) || s.id.toString() === term
-    ));
+    setFilteredSurveys(allSurveys.filter(s => s.title.toLowerCase().includes(lower) || s.id.toString() === term));
   };
 
   const loadResults = async (survey: any) => {
@@ -167,21 +204,14 @@ export default function ResultsPage() {
       if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
       return;
     }
-    setSelectedSurvey(survey);
-    setLoading(true);
-    setAnalysis(null);
-    setOpenCategories({});
-    setAllExpanded(false);
-    setActiveTab('categories');
+    setSelectedSurvey(survey); setLoading(true); setAnalysis(null);
+    setOpenCategories({}); setAllExpanded(false); setActiveTab('categories');
     if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
     const res = await api.get(`/api/surveys/${survey.id}/results`);
-    setData(res.data);
-    setLoading(false);
+    setData(res.data); setLoading(false);
   };
 
-  const toggleCategory = (cat: string) => {
-    setOpenCategories(prev => ({ ...prev, [cat]: !prev[cat] }));
-  };
+  const toggleCategory = (cat: string) => setOpenCategories(prev => ({ ...prev, [cat]: !prev[cat] }));
 
   const toggleAll = () => {
     const next = !allExpanded;
@@ -204,18 +234,14 @@ export default function ResultsPage() {
         if (!structure[cat]) structure[cat] = {};
         if (!structure[cat][sub]) structure[cat][sub] = { questions: [] };
         const existing = structure[cat][sub].questions.find(x => x.text === q.text);
-        if (existing) { existing.scores.push(Number(val)); }
-        else { structure[cat][sub].questions.push({ text: q.text, scores: [Number(val)] }); }
+        if (existing) existing.scores.push(Number(val));
+        else structure[cat][sub].questions.push({ text: q.text, scores: [Number(val)] });
       });
     });
     Object.values(structure).forEach(subs => {
-      let lowestScore = Infinity;
-      let lowestQ: any = null;
+      let lowestScore = Infinity; let lowestQ: any = null;
       Object.values(subs).forEach(({ questions }) => {
-        questions.forEach(q => {
-          const a = avg(q.scores);
-          if (a < lowestScore) { lowestScore = a; lowestQ = q; }
-        });
+        questions.forEach(q => { const a = avg(q.scores); if (a < lowestScore) { lowestScore = a; lowestQ = q; } });
       });
       if (lowestQ) lowestQ.isLowest = true;
     });
@@ -230,12 +256,7 @@ export default function ResultsPage() {
   const scoreTrend = (score: number) => score >= 8 ? '↑' : score >= 5 ? '→' : '↓';
 
   const ScoreBadge = ({ score, size = 'sm' }: { score: number; size?: 'sm' | 'md' }) => (
-    <span style={{
-      backgroundColor: scoreBg(score), color: scoreText(score),
-      fontSize: size === 'md' ? '14px' : '12px',
-      fontWeight: 700, padding: size === 'md' ? '5px 12px' : '3px 8px',
-      borderRadius: '20px', whiteSpace: 'nowrap'
-    }}>
+    <span style={{ backgroundColor: scoreBg(score), color: scoreText(score), fontSize: size === 'md' ? '14px' : '12px', fontWeight: 700, padding: size === 'md' ? '5px 12px' : '3px 8px', borderRadius: '20px', whiteSpace: 'nowrap' }}>
       {score.toFixed(1)} {scoreTrend(score)}
     </span>
   );
@@ -256,60 +277,49 @@ export default function ResultsPage() {
 
   const structure = buildStructure();
   const responseRate = data ? Math.round((data.responded / Math.max(data.sent_to, 1)) * 100) : 0;
-
   const globalScore = Object.keys(structure).length > 0
-    ? avg(Object.values(structure).map(subs => {
-        const allScores = Object.values(subs).flatMap(s => s.questions.flatMap(q => q.scores));
-        return avg(allScores);
-      }))
+    ? avg(Object.values(structure).map(subs => avg(Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores)))))
     : null;
-
   const sortedCategories = Object.entries(structure).sort(([, subsA], [, subsB]) => {
-    const scoreA = avg(Object.values(subsA).flatMap(s => s.questions.flatMap(q => q.scores)));
-    const scoreB = avg(Object.values(subsB).flatMap(s => s.questions.flatMap(q => q.scores)));
+    const scoreA = avg(Object.values(subsA).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores)));
+    const scoreB = avg(Object.values(subsB).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores)));
     return scoreA - scoreB;
   });
 
   const analyzeWithAI = async () => {
     if (!data) return;
-    setAnalyzing(true);
-    setAnalysis(null);
+    setAnalyzing(true); setAnalysis(null);
     const scores: Record<string, string> = {};
     sortedCategories.forEach(([cat, subs]) => {
-      const allScores = Object.values(subs).flatMap(s => s.questions.flatMap(q => q.scores));
-      scores[cat] = avg(allScores).toFixed(1);
+      scores[cat] = avg(Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores))).toFixed(1);
     });
     const questionScores = data.questions.map((q: any, i: number) => {
-      const key = `answer_${i}`;
-      const vals = data.responses.map((r: any) => Number(r.answers[key])).filter(Boolean);
+      const vals = data.responses.map((r: any) => Number(r.answers[`answer_${i}`])).filter(Boolean);
       return { text: q.text, score: vals.length ? avg(vals).toFixed(1) : '0' };
     }).sort((a: any, b: any) => parseFloat(a.score) - parseFloat(b.score));
-    const res = await api.post('/api/analyze', {
-      title: data.title, questions: questionScores, scores,
-      responseRate, responded: data.responded, sentTo: data.sent_to,
-    });
-    setAnalysis(res.data.analysis);
-    setAnalyzing(false);
+    const res = await api.post('/api/analyze', { title: data.title, questions: questionScores, scores, responseRate, responded: data.responded, sentTo: data.sent_to });
+    setAnalysis(res.data.analysis); setAnalyzing(false);
   };
 
   const exportCSV = () => {
     if (!data) return;
     const rows = [['Category', 'Subcategory', 'Question', 'Average', 'Responses']];
     sortedCategories.forEach(([cat, subs]) => {
-      Object.entries(subs).forEach(([sub, { questions }]) => {
-        questions.forEach(q => {
-          rows.push([cat, sub, q.text, avg(q.scores).toFixed(2), q.scores.length.toString()]);
-        });
+      Object.entries(subs).forEach(([sub, { questions }]: any) => {
+        questions.forEach((q: any) => rows.push([cat, sub, q.text, avg(q.scores).toFixed(2), q.scores.length.toString()]));
       });
     });
     const csv = rows.map(r => r.map(c => `"${c}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url;
-    a.download = `results-${data.title}-${new Date().toISOString().split('T')[0]}.csv`;
-    a.click();
+    a.href = url; a.download = `results-${data.title}-${new Date().toISOString().split('T')[0]}.csv`; a.click();
   };
+
+  const filteredTimeline = timelineAll.filter(t => timelineSelected.includes(t.id));
+  const timelineDiff = filteredTimeline.length >= 2
+    ? filteredTimeline[filteredTimeline.length - 1].score - filteredTimeline[0].score
+    : null;
 
   return (
     <div className="min-h-screen bg-gray-50 p-8">
@@ -317,38 +327,80 @@ export default function ResultsPage() {
         <h1 className="text-2xl font-bold text-gray-900 mb-6">📊 Results</h1>
 
         {/* TIMELINE */}
-        {timelineData.length >= 2 && (
+        {timelineAll.length >= 2 && (
           <div className="bg-white rounded-xl shadow p-5 mb-6">
-            <div className="flex justify-between items-center mb-4">
+            <div className="flex justify-between items-start mb-4 gap-3 flex-wrap">
               <div>
                 <p className="font-semibold text-gray-800">Score over time</p>
-                <p className="text-xs text-gray-400 mt-0.5">Global score per survey · {timelineData.length} surveys</p>
+                <p className="text-xs text-gray-400 mt-0.5">{filteredTimeline.length} survey{filteredTimeline.length !== 1 ? 's' : ''} selected</p>
               </div>
-              {timelineData.length >= 2 && (() => {
-                const diff = timelineData[timelineData.length - 1].score - timelineData[0].score;
-                const color = diff >= 0 ? '#10B981' : '#EF4444';
-                return (
-                  <span style={{ color, backgroundColor: diff >= 0 ? '#D1FAE5' : '#FEE2E2' }}
-                    className="text-sm font-bold px-3 py-1 rounded-full">
-                    {diff >= 0 ? '↑' : '↓'} {Math.abs(diff).toFixed(1)} pts
+              <div className="flex items-center gap-2 flex-wrap">
+                {/* View toggle */}
+                <div className="flex bg-gray-100 rounded-lg p-0.5">
+                  <button onClick={() => setTimelineView('global')} className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${timelineView === 'global' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500'}`}>Global</button>
+                  <button onClick={() => setTimelineView('category')} className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${timelineView === 'category' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500'}`}>By category</button>
+                </div>
+
+                {/* Survey selector */}
+                <div className="relative" ref={dropdownRef}>
+                  <button onClick={() => setShowTimelineDropdown(!showTimelineDropdown)} className="flex items-center gap-2 border rounded-lg px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-50 bg-white">
+                    <span>Select surveys</span>
+                    <span className="bg-indigo-100 text-indigo-600 font-semibold rounded-full px-1.5 py-0.5">{timelineSelected.length}</span>
+                    <span className="text-gray-400">{showTimelineDropdown ? '▲' : '▼'}</span>
+                  </button>
+                  {showTimelineDropdown && (
+                    <div className="absolute right-0 top-full mt-1 bg-white border rounded-xl shadow-lg z-20 w-72 overflow-hidden">
+                      <div className="px-3 py-2 border-b flex justify-between items-center">
+                        <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Surveys</span>
+                        <div className="flex gap-2">
+                          <button onClick={() => setTimelineSelected(timelineAll.map(t => t.id))} className="text-xs text-indigo-500 hover:text-indigo-700">All</button>
+                          <span className="text-gray-300">|</span>
+                          <button onClick={() => setTimelineSelected([])} className="text-xs text-gray-400 hover:text-gray-600">None</button>
+                        </div>
+                      </div>
+                      <div className="max-h-56 overflow-y-auto">
+                        {timelineAll.map(t => (
+                          <label key={t.id} className="flex items-center gap-3 px-4 py-2.5 hover:bg-gray-50 cursor-pointer">
+                            <input type="checkbox" className="accent-indigo-600" checked={timelineSelected.includes(t.id)}
+                              onChange={e => {
+                                if (e.target.checked) setTimelineSelected(prev => [...prev, t.id]);
+                                else setTimelineSelected(prev => prev.filter(id => id !== t.id));
+                              }}
+                            />
+                            <div className="flex-1 min-w-0">
+                              <p className="text-sm text-gray-700 truncate">{t.title}</p>
+                              <p className="text-xs text-gray-400">{new Date(t.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</p>
+                            </div>
+                            <span className="text-xs font-semibold shrink-0" style={{ color: scoreText(t.score) }}>{t.score.toFixed(1)}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Diff badge */}
+                {timelineDiff !== null && (
+                  <span className="text-sm font-bold px-3 py-1 rounded-full" style={{ color: timelineDiff >= 0 ? '#065F46' : '#991B1B', backgroundColor: timelineDiff >= 0 ? '#D1FAE5' : '#FEE2E2' }}>
+                    {timelineDiff >= 0 ? '↑' : '↓'} {Math.abs(timelineDiff).toFixed(1)} pts
                   </span>
-                );
-              })()}
+                )}
+              </div>
             </div>
-            <div style={{ height: '180px' }}>
-              <canvas ref={timelineRef} />
-            </div>
+
+            {filteredTimeline.length < 2 ? (
+              <p className="text-gray-400 text-sm text-center py-8">Select at least 2 surveys to see the timeline.</p>
+            ) : (
+              <div style={{ height: timelineView === 'category' ? '220px' : '180px' }}>
+                <canvas ref={timelineRef} />
+              </div>
+            )}
           </div>
         )}
 
         {/* SEARCH */}
         <div className="bg-white rounded-xl shadow p-4 mb-4">
-          <input
-            className="w-full border rounded-lg p-3 text-gray-800"
-            placeholder="Search survey by name or ID..."
-            value={search}
-            onChange={e => handleSearch(e.target.value)}
-          />
+          <input className="w-full border rounded-lg p-3 text-gray-800" placeholder="Search survey by name or ID..." value={search} onChange={e => handleSearch(e.target.value)} />
         </div>
 
         {/* SURVEY LIST */}
@@ -363,24 +415,20 @@ export default function ResultsPage() {
                   className={`w-full text-left px-6 py-4 border-b hover:bg-gray-50 transition-colors ${selectedSurvey?.id === s.id ? 'bg-indigo-50 border-l-4 border-l-indigo-500' : ''}`}
                 >
                   <div className="flex justify-between items-center">
-                    <div>
-                      <p className="font-medium text-gray-800">{s.title}</p>
-                      <div className="flex gap-4 mt-1">
+                    <div className="flex-1 min-w-0 mr-4">
+                      <p className="font-medium text-gray-800 truncate">{s.title}</p>
+                      <div className="flex gap-4 mt-1 flex-wrap">
                         <span className="text-xs text-gray-400">{s.questions?.length} question{s.questions?.length !== 1 ? 's' : ''}</span>
                         {s.last_sent_at ? (
                           <span className="text-xs text-gray-400">Last sent: {new Date(s.last_sent_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
                         ) : (
                           <span className="text-xs text-gray-300">Not sent yet</span>
                         )}
-                        {s.response_count > 0 && (
-                          <span className="text-xs text-green-600 font-medium">{s.response_count} response{s.response_count !== 1 ? 's' : ''}</span>
-                        )}
+                        {s.response_count > 0 && <span className="text-xs text-green-600 font-medium">{s.response_count} response{s.response_count !== 1 ? 's' : ''}</span>}
                       </div>
                     </div>
-                    <div className="flex items-center gap-3">
-                      {surveyScores[s.id] !== undefined && (
-                        <ScoreBadge score={surveyScores[s.id]} size="md" />
-                      )}
+                    <div className="flex items-center gap-3 shrink-0">
+                      {surveyScores[s.id] !== undefined && <ScoreBadge score={surveyScores[s.id]} size="md" />}
                       <span className="text-gray-400 text-sm">{selectedSurvey?.id === s.id ? '▲' : '▼'}</span>
                     </div>
                   </div>
@@ -388,9 +436,7 @@ export default function ResultsPage() {
 
                 {selectedSurvey?.id === s.id && (
                   <div className="px-6 py-5 bg-gray-50 border-b">
-                    {loading ? (
-                      <p className="text-gray-400 text-sm">Loading...</p>
-                    ) : data ? (
+                    {loading ? <p className="text-gray-400 text-sm">Loading...</p> : data ? (
                       <>
                         {/* STATS */}
                         <div className="flex gap-4 mb-5">
@@ -402,10 +448,7 @@ export default function ResultsPage() {
                             <p className="text-2xl font-bold text-gray-800">{data.sent_to}</p>
                             <p className="text-xs text-gray-400 mt-1">Surveyed</p>
                           </div>
-                          <div className="rounded-lg px-4 py-3 flex-1 text-center" style={{
-                            background: responseRate >= 70 ? '#D1FAE5' : responseRate >= 40 ? '#FEF3C7' : '#FEE2E2',
-                            border: `1px solid ${responseRate >= 70 ? '#6EE7B7' : responseRate >= 40 ? '#FCD34D' : '#FCA5A5'}`
-                          }}>
+                          <div className="rounded-lg px-4 py-3 flex-1 text-center" style={{ background: responseRate >= 70 ? '#D1FAE5' : responseRate >= 40 ? '#FEF3C7' : '#FEE2E2', border: `1px solid ${responseRate >= 70 ? '#6EE7B7' : responseRate >= 40 ? '#FCD34D' : '#FCA5A5'}` }}>
                             <p className="text-2xl font-bold" style={{ color: responseRate >= 70 ? '#065F46' : responseRate >= 40 ? '#92400E' : '#991B1B' }}>{responseRate}%</p>
                             <p className="text-xs mt-1" style={{ color: responseRate >= 70 ? '#065F46' : responseRate >= 40 ? '#92400E' : '#991B1B' }}>Response rate</p>
                           </div>
@@ -416,9 +459,7 @@ export default function ResultsPage() {
                           <div className="bg-white rounded-xl border p-5 mb-5">
                             <div className="flex items-center gap-5">
                               <div className="text-center shrink-0">
-                                <p className="font-bold leading-none" style={{ fontSize: '3.5rem', color: scoreColor(globalScore) }}>
-                                  {globalScore.toFixed(1)}
-                                </p>
+                                <p className="font-bold leading-none" style={{ fontSize: '3.5rem', color: scoreColor(globalScore) }}>{globalScore.toFixed(1)}</p>
                                 <p className="text-xs text-gray-400 mt-1">Overall score</p>
                               </div>
                               <div className="flex-1">
@@ -447,7 +488,7 @@ export default function ResultsPage() {
                         {analysis && (
                           <div className="mb-5 bg-indigo-50 border border-indigo-100 rounded-lg p-4">
                             <p className="text-xs font-semibold text-indigo-400 uppercase tracking-wide mb-2">AI Summary</p>
-                            {analysis.split('\n').filter(line => line.trim()).map((line, i) => (
+                            {analysis.split('\n').filter((line: string) => line.trim()).map((line: string, i: number) => (
                               <p key={i} className="text-sm text-gray-700 mb-1">{line}</p>
                             ))}
                           </div>
@@ -456,18 +497,8 @@ export default function ResultsPage() {
                         {/* TABS */}
                         {data.responses.length > 0 && (
                           <div className="flex gap-1 mb-4 bg-gray-100 rounded-lg p-1">
-                            <button
-                              onClick={() => setActiveTab('categories')}
-                              className={`flex-1 py-1.5 rounded-md text-sm font-medium transition-all ${activeTab === 'categories' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                            >
-                              Categories
-                            </button>
-                            <button
-                              onClick={() => setActiveTab('radar')}
-                              className={`flex-1 py-1.5 rounded-md text-sm font-medium transition-all ${activeTab === 'radar' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                            >
-                              Radar chart
-                            </button>
+                            <button onClick={() => setActiveTab('categories')} className={`flex-1 py-1.5 rounded-md text-sm font-medium transition-all ${activeTab === 'categories' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>Categories</button>
+                            <button onClick={() => setActiveTab('radar')} className={`flex-1 py-1.5 rounded-md text-sm font-medium transition-all ${activeTab === 'radar' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>Radar chart</button>
                           </div>
                         )}
 
@@ -475,14 +506,10 @@ export default function ResultsPage() {
                         {activeTab === 'radar' && data.responses.length > 0 && (
                           <div className="bg-white rounded-xl border p-5 mb-4">
                             <p className="text-sm font-semibold text-gray-600 mb-4">Score by category</p>
-                            <div style={{ height: '300px', position: 'relative' }}>
-                              <canvas ref={radarRef} />
-                            </div>
-                            {/* Category scores list below radar */}
+                            <div style={{ height: '300px', position: 'relative' }}><canvas ref={radarRef} /></div>
                             <div className="mt-4 grid grid-cols-2 gap-2">
                               {sortedCategories.map(([cat, subs]) => {
-                                const catScores = Object.values(subs).flatMap(s => s.questions.flatMap(q => q.scores));
-                                const catAvg = avg(catScores);
+                                const catAvg = avg(Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores)));
                                 return (
                                   <div key={cat} className="flex items-center justify-between px-3 py-2 rounded-lg" style={{ background: '#F9FAFB' }}>
                                     <span className="text-xs text-gray-600 truncate mr-2">{cat}</span>
@@ -500,67 +527,47 @@ export default function ResultsPage() {
                             {sortedCategories.length > 0 && (
                               <div className="flex justify-between items-center mb-3">
                                 <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Categories · lowest first</p>
-                                <button onClick={toggleAll} className="text-xs text-indigo-500 hover:text-indigo-700">
-                                  {allExpanded ? 'Collapse all ▲' : 'Expand all ▼'}
-                                </button>
+                                <button onClick={toggleAll} className="text-xs text-indigo-500 hover:text-indigo-700">{allExpanded ? 'Collapse all ▲' : 'Expand all ▼'}</button>
                               </div>
                             )}
-
                             {sortedCategories.map(([cat, subs]) => {
-                              const catScores = Object.values(subs).flatMap(s => s.questions.flatMap(q => q.scores));
+                              const catScores = Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores));
                               const catAvg = avg(catScores);
                               const isOpen = openCategories[cat];
-                              const totalQuestions = Object.values(subs).reduce((acc, s) => acc + s.questions.length, 0);
-
+                              const totalQuestions = Object.values(subs).reduce((acc: number, s: any) => acc + s.questions.length, 0);
                               return (
                                 <div key={cat} className="mb-3 bg-white rounded-xl border overflow-hidden">
-                                  <button
-                                    onClick={() => toggleCategory(cat)}
-                                    className="w-full flex items-center justify-between px-5 py-4 transition-colors"
-                                    style={{ backgroundColor: catHeaderBg(catAvg) }}
-                                  >
+                                  <button onClick={() => toggleCategory(cat)} className="w-full flex items-center justify-between px-5 py-4 transition-colors" style={{ backgroundColor: catHeaderBg(catAvg) }}>
                                     <div className="flex items-center gap-3">
                                       <span className="font-semibold text-gray-800">{cat}</span>
                                       <span className="text-xs text-gray-400">{totalQuestions} question{totalQuestions !== 1 ? 's' : ''}</span>
                                     </div>
                                     <div className="flex items-center gap-3">
-                                      <div className="flex items-center gap-2 w-32">
-                                        <SegmentedBar score={catAvg} height={6} />
-                                      </div>
+                                      <div className="flex items-center gap-2 w-32"><SegmentedBar score={catAvg} height={6} /></div>
                                       <ScoreBadge score={catAvg} />
                                       <span className="text-gray-400 text-xs">{isOpen ? '▲' : '▼'}</span>
                                     </div>
                                   </button>
-
                                   {isOpen && (
                                     <div className="border-t">
-                                      {Object.entries(subs).map(([sub, { questions }]) => {
-                                        const subScores = questions.flatMap(q => q.scores);
-                                        const subAvg = avg(subScores);
+                                      {Object.entries(subs).map(([sub, { questions }]: any) => {
+                                        const subAvg = avg(questions.flatMap((q: any) => q.scores));
                                         return (
                                           <div key={sub} className="border-b last:border-0">
                                             <div className="flex items-center justify-between px-5 py-3 bg-gray-50">
                                               <span className="text-sm font-medium text-gray-600">{sub}</span>
                                               <div className="flex items-center gap-2">
-                                                <div className="w-16">
-                                                  <SegmentedBar score={subAvg} height={4} />
-                                                </div>
+                                                <div className="w-16"><SegmentedBar score={subAvg} height={4} /></div>
                                                 <ScoreBadge score={subAvg} />
                                               </div>
                                             </div>
-                                            {questions.map((q, qi) => {
+                                            {questions.map((q: any, qi: number) => {
                                               const qAvg = avg(q.scores);
                                               return (
-                                                <div
-                                                  key={qi}
-                                                  className="flex items-center justify-between px-6 py-2.5 hover:bg-blue-50 border-t border-gray-100"
-                                                  style={{ borderLeft: q.isLowest ? '3px solid #EF4444' : '3px solid transparent' }}
-                                                >
+                                                <div key={qi} className="flex items-center justify-between px-6 py-2.5 hover:bg-blue-50 border-t border-gray-100" style={{ borderLeft: q.isLowest ? '3px solid #EF4444' : '3px solid transparent' }}>
                                                   <span className="text-sm text-gray-600 flex-1 mr-4">{q.text}</span>
                                                   <div className="flex items-center gap-2 shrink-0">
-                                                    <div className="w-12">
-                                                      <SegmentedBar score={qAvg} height={3} />
-                                                    </div>
+                                                    <div className="w-12"><SegmentedBar score={qAvg} height={3} /></div>
                                                     <span className="text-xs font-medium text-gray-500 w-8 text-right">{qAvg.toFixed(1)}</span>
                                                     <span className="text-xs text-gray-300">{q.scores.length}/{data.sent_to}</span>
                                                   </div>
@@ -575,10 +582,7 @@ export default function ResultsPage() {
                                 </div>
                               );
                             })}
-
-                            {data.responses.length === 0 && (
-                              <p className="text-gray-400 text-sm">This survey has no responses yet.</p>
-                            )}
+                            {data.responses.length === 0 && <p className="text-gray-400 text-sm">This survey has no responses yet.</p>}
                           </>
                         )}
                       </>
