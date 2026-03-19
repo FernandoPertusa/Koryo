@@ -2,6 +2,36 @@
 import { useState, useEffect, useRef } from 'react';
 import api from '../lib/api';
 
+const NPS_QUESTION_MARKER = 'recommend this company as a place to work';
+
+function detectNpsQuestion(questions: any[]): number {
+  return questions.findIndex((q: any) =>
+    q.text?.toLowerCase().includes(NPS_QUESTION_MARKER)
+  );
+}
+
+function calculateNPS(responses: any[], npsIndex: number) {
+  const scores = responses
+    .map((r: any) => Number(r.answers[`answer_${npsIndex}`]))
+    .filter(v => !isNaN(v) && v > 0);
+  if (scores.length === 0) return null;
+  const promoters = scores.filter(s => s >= 9).length;
+  const detractors = scores.filter(s => s <= 6).length;
+  const passives = scores.filter(s => s === 7 || s === 8).length;
+  const total = scores.length;
+  const nps = Math.round((promoters / total) * 100) - Math.round((detractors / total) * 100);
+  return {
+    nps,
+    promoters,
+    detractors,
+    passives,
+    total,
+    promotersPct: Math.round((promoters / total) * 100),
+    detractorsPct: Math.round((detractors / total) * 100),
+    passivesPct: Math.round((passives / total) * 100),
+  };
+}
+
 export default function ResultsPage() {
   const [search, setSearch] = useState('');
   const [allSurveys, setAllSurveys] = useState<any[]>([]);
@@ -14,11 +44,12 @@ export default function ResultsPage() {
   const [openCategories, setOpenCategories] = useState<Record<string, boolean>>({});
   const [allExpanded, setAllExpanded] = useState(false);
   const [surveyScores, setSurveyScores] = useState<Record<number, number>>({});
-  const [timelineAll, setTimelineAll] = useState<{ id: number; title: string; date: string; score: number; categoryScores: Record<string, number> }[]>([]);
+  const [timelineAll, setTimelineAll] = useState<{ id: number; title: string; date: string; score: number; categoryScores: Record<string, number>; nps: number | null }[]>([]);
   const [timelineSelected, setTimelineSelected] = useState<number[]>([]);
-  const [timelineView, setTimelineView] = useState<'global' | 'category'>('global');
+  const [timelineView, setTimelineView] = useState<'global' | 'category' | 'nps'>('global');
   const [showTimelineDropdown, setShowTimelineDropdown] = useState(false);
   const [activeTab, setActiveTab] = useState<'categories' | 'radar'>('categories');
+  const [scoreView, setScoreView] = useState<'score' | 'nps'>('score');
   const radarRef = useRef<HTMLCanvasElement>(null);
   const radarChartRef = useRef<any>(null);
   const timelineRef = useRef<HTMLCanvasElement>(null);
@@ -47,12 +78,17 @@ export default function ResultsPage() {
     }
   }, [activeTab, data]);
 
+  // Reset scoreView when survey changes
+  useEffect(() => {
+    setScoreView('score');
+  }, [selectedSurvey]);
+
   const loadAllSurveys = async () => {
     const res = await api.get('/api/surveys/with-stats');
     setAllSurveys(res.data.surveys);
     setFilteredSurveys(res.data.surveys);
 
-    const tl: { id: number; title: string; date: string; score: number; categoryScores: Record<string, number> }[] = [];
+    const tl: typeof timelineAll = [];
     for (const s of res.data.surveys) {
       if (s.response_count > 0 && s.last_sent_at) {
         try {
@@ -64,6 +100,7 @@ export default function ResultsPage() {
             });
             const globalAvg = allScores.reduce((a, b) => a + b, 0) / allScores.length;
             setSurveyScores(prev => ({ ...prev, [s.id]: globalAvg }));
+
             const catMap: Record<string, number[]> = {};
             r.data.responses.forEach((resp: any) => {
               Object.entries(resp.answers).forEach(([key, val]) => {
@@ -79,7 +116,11 @@ export default function ResultsPage() {
             Object.entries(catMap).forEach(([cat, scores]) => {
               categoryScores[cat] = scores.reduce((a, b) => a + b, 0) / scores.length;
             });
-            tl.push({ id: s.id, title: s.title, date: s.last_sent_at, score: globalAvg, categoryScores });
+
+            const npsIdx = detectNpsQuestion(r.data.questions);
+            const npsResult = npsIdx >= 0 ? calculateNPS(r.data.responses, npsIdx) : null;
+
+            tl.push({ id: s.id, title: s.title, date: s.last_sent_at, score: globalAvg, categoryScores, nps: npsResult?.nps ?? null });
           }
         } catch {}
       }
@@ -89,7 +130,7 @@ export default function ResultsPage() {
     setTimelineSelected(tl.map(t => t.id));
   };
 
-  const CATEGORY_COLORS = ['#4F46E5','#10B981','#F59E0B','#EF4444','#8B5CF6','#06B6D4','#F97316','#84CC16'];
+  const CATEGORY_COLORS = ['#4F46E5', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#06B6D4', '#F97316', '#84CC16'];
 
   const drawTimeline = () => {
     const canvas = timelineRef.current;
@@ -97,23 +138,30 @@ export default function ResultsPage() {
     if (timelineChartRef.current) timelineChartRef.current.destroy();
     const filtered = timelineAll.filter(t => timelineSelected.includes(t.id));
     if (filtered.length < 2) return;
+
     const labels = filtered.map(d => {
       const date = new Date(d.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
       return `${d.title.length > 14 ? d.title.slice(0, 14) + '…' : d.title} (${date})`;
     });
+
     let datasets: any[] = [];
+
     if (timelineView === 'global') {
       datasets = [{
         label: 'Global score',
         data: filtered.map(d => parseFloat(d.score.toFixed(2))),
-        borderColor: '#4F46E5',
-        backgroundColor: 'rgba(79,70,229,0.08)',
-        borderWidth: 2.5,
-        pointBackgroundColor: '#4F46E5',
-        pointRadius: 5,
-        pointHoverRadius: 7,
-        fill: true,
-        tension: 0.4,
+        borderColor: '#4F46E5', backgroundColor: 'rgba(79,70,229,0.08)',
+        borderWidth: 2.5, pointBackgroundColor: '#4F46E5',
+        pointRadius: 5, pointHoverRadius: 7, fill: true, tension: 0.4,
+      }];
+    } else if (timelineView === 'nps') {
+      datasets = [{
+        label: 'eNPS',
+        data: filtered.map(d => d.nps),
+        borderColor: '#8B5CF6', backgroundColor: 'rgba(139,92,246,0.08)',
+        borderWidth: 2.5, pointBackgroundColor: '#8B5CF6',
+        pointRadius: 5, pointHoverRadius: 7, fill: true, tension: 0.4,
+        spanGaps: true,
       }];
     } else {
       const allCats = [...new Set(filtered.flatMap(d => Object.keys(d.categoryScores)))];
@@ -121,16 +169,14 @@ export default function ResultsPage() {
         label: cat,
         data: filtered.map(d => d.categoryScores[cat] ? parseFloat(d.categoryScores[cat].toFixed(2)) : null),
         borderColor: CATEGORY_COLORS[i % CATEGORY_COLORS.length],
-        backgroundColor: 'transparent',
-        borderWidth: 2,
+        backgroundColor: 'transparent', borderWidth: 2,
         pointBackgroundColor: CATEGORY_COLORS[i % CATEGORY_COLORS.length],
-        pointRadius: 4,
-        pointHoverRadius: 6,
-        fill: false,
-        tension: 0.3,
-        spanGaps: true,
+        pointRadius: 4, pointHoverRadius: 6, fill: false, tension: 0.3, spanGaps: true,
       }));
     }
+
+    const isNpsView = timelineView === 'nps';
+
     import('chart.js/auto').then((module) => {
       const Chart = module.default;
       const ctx = canvas.getContext('2d');
@@ -139,14 +185,18 @@ export default function ResultsPage() {
         type: 'line',
         data: { labels, datasets },
         options: {
-          responsive: true,
-          maintainAspectRatio: false,
+          responsive: true, maintainAspectRatio: false,
           plugins: {
             legend: { display: timelineView === 'category', position: 'bottom', labels: { font: { size: 11 }, color: '#6B7280', boxWidth: 12, padding: 12 } },
-            tooltip: { callbacks: { label: (ctx: any) => ` ${ctx.dataset.label}: ${ctx.parsed.y?.toFixed(1) ?? 'N/A'} / 10` } },
+            tooltip: { callbacks: { label: (ctx: any) => ` ${ctx.dataset.label}: ${ctx.parsed.y?.toFixed(1) ?? 'N/A'}${isNpsView ? '' : ' / 10'}` } },
           },
           scales: {
-            y: { min: 0, max: 10, grid: { color: 'rgba(0,0,0,0.05)' }, ticks: { font: { size: 11 }, color: '#9CA3AF' } },
+            y: {
+              min: isNpsView ? -100 : 0,
+              max: isNpsView ? 100 : 10,
+              grid: { color: 'rgba(0,0,0,0.05)' },
+              ticks: { font: { size: 11 }, color: '#9CA3AF' },
+            },
             x: { grid: { display: false }, ticks: { font: { size: 10 }, color: '#9CA3AF', maxRotation: 30, minRotation: 0 } },
           },
         },
@@ -175,8 +225,7 @@ export default function ResultsPage() {
           datasets: [{ label: 'Score', data: scores, backgroundColor: 'rgba(79,70,229,0.15)', borderColor: '#4F46E5', borderWidth: 2, pointBackgroundColor: '#4F46E5', pointRadius: 4 }],
         },
         options: {
-          responsive: true,
-          maintainAspectRatio: false,
+          responsive: true, maintainAspectRatio: false,
           plugins: { legend: { display: false } },
           scales: {
             r: {
@@ -254,6 +303,8 @@ export default function ResultsPage() {
   const scoreText = (score: number) => score >= 8 ? '#065F46' : score >= 5 ? '#92400E' : '#991B1B';
   const catHeaderBg = (score: number) => score >= 8 ? 'rgba(16,185,129,0.04)' : score >= 5 ? 'rgba(245,158,11,0.04)' : 'rgba(239,68,68,0.06)';
   const scoreTrend = (score: number) => score >= 8 ? '↑' : score >= 5 ? '→' : '↓';
+  const npsColor = (nps: number) => nps >= 50 ? '#10B981' : nps >= 10 ? '#F59E0B' : nps >= 0 ? '#F97316' : '#EF4444';
+  const npsLabel = (nps: number) => nps >= 50 ? 'Excellent' : nps >= 10 ? 'Good' : nps >= 0 ? 'Needs attention' : 'Critical';
 
   const ScoreBadge = ({ score, size = 'sm' }: { score: number; size?: 'sm' | 'md' }) => (
     <span style={{ backgroundColor: scoreBg(score), color: scoreText(score), fontSize: size === 'md' ? '14px' : '12px', fontWeight: 700, padding: size === 'md' ? '5px 12px' : '3px 8px', borderRadius: '20px', whiteSpace: 'nowrap' }}>
@@ -286,6 +337,25 @@ export default function ResultsPage() {
     return scoreA - scoreB;
   });
 
+  // NPS for current survey
+  const npsIndex = data ? detectNpsQuestion(data.questions) : -1;
+  const npsResult = data && npsIndex >= 0 ? calculateNPS(data.responses, npsIndex) : null;
+
+  // Reliability indicator
+  const npsReliability = npsResult
+    ? responseRate >= 70 ? { label: 'Reliable', color: '#10B981', bg: '#D1FAE5' }
+      : responseRate >= 40 ? { label: 'Indicative', color: '#F59E0B', bg: '#FEF3C7' }
+      : { label: 'Low confidence', color: '#EF4444', bg: '#FEE2E2' }
+    : null;
+
+  const timelineHasNps = timelineAll.some(t => t.nps !== null);
+  const filteredTimeline = timelineAll.filter(t => timelineSelected.includes(t.id));
+  const timelineDiff = filteredTimeline.length >= 2
+    ? timelineView === 'nps'
+      ? (filteredTimeline[filteredTimeline.length - 1].nps ?? 0) - (filteredTimeline[0].nps ?? 0)
+      : filteredTimeline[filteredTimeline.length - 1].score - filteredTimeline[0].score
+    : null;
+
   const analyzeWithAI = async () => {
     if (!data) return;
     setAnalyzing(true); setAnalysis(null);
@@ -316,11 +386,6 @@ export default function ResultsPage() {
     a.href = url; a.download = `results-${data.title}-${new Date().toISOString().split('T')[0]}.csv`; a.click();
   };
 
-  const filteredTimeline = timelineAll.filter(t => timelineSelected.includes(t.id));
-  const timelineDiff = filteredTimeline.length >= 2
-    ? filteredTimeline[filteredTimeline.length - 1].score - filteredTimeline[0].score
-    : null;
-
   return (
     <div className="min-h-screen bg-gray-50 p-8">
       <div className="max-w-3xl mx-auto">
@@ -339,6 +404,9 @@ export default function ResultsPage() {
                 <div className="flex bg-gray-100 rounded-lg p-0.5">
                   <button onClick={() => setTimelineView('global')} className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${timelineView === 'global' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500'}`}>Global</button>
                   <button onClick={() => setTimelineView('category')} className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${timelineView === 'category' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500'}`}>By category</button>
+                  {timelineHasNps && (
+                    <button onClick={() => setTimelineView('nps')} className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${timelineView === 'nps' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500'}`}>eNPS</button>
+                  )}
                 </div>
 
                 {/* Survey selector */}
@@ -371,7 +439,10 @@ export default function ResultsPage() {
                               <p className="text-sm text-gray-700 truncate">{t.title}</p>
                               <p className="text-xs text-gray-400">{new Date(t.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</p>
                             </div>
-                            <span className="text-xs font-semibold shrink-0" style={{ color: scoreText(t.score) }}>{t.score.toFixed(1)}</span>
+                            <div className="flex flex-col items-end gap-0.5 shrink-0">
+                              <span className="text-xs font-semibold" style={{ color: scoreText(t.score) }}>{t.score.toFixed(1)}</span>
+                              {t.nps !== null && <span className="text-xs" style={{ color: npsColor(t.nps) }}>NPS {t.nps > 0 ? '+' : ''}{t.nps}</span>}
+                            </div>
                           </label>
                         ))}
                       </div>
@@ -393,6 +464,17 @@ export default function ResultsPage() {
             ) : (
               <div style={{ height: timelineView === 'category' ? '220px' : '180px' }}>
                 <canvas ref={timelineRef} />
+              </div>
+            )}
+
+            {timelineView === 'nps' && (
+              <div className="flex justify-center gap-6 mt-3">
+                {[{ label: 'Excellent', range: '≥ +50', color: '#10B981' }, { label: 'Good', range: '+10 to +50', color: '#F59E0B' }, { label: 'Needs attention', range: '0 to +10', color: '#F97316' }, { label: 'Critical', range: '< 0', color: '#EF4444' }].map(b => (
+                  <div key={b.label} className="flex items-center gap-1.5">
+                    <div style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: b.color }} />
+                    <span className="text-xs text-gray-500">{b.label} <span className="text-gray-300">({b.range})</span></span>
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -454,8 +536,16 @@ export default function ResultsPage() {
                           </div>
                         </div>
 
-                        {/* GLOBAL SCORE */}
-                        {globalScore !== null && (
+                        {/* SCORE / NPS TOGGLE */}
+                        {npsResult && (
+                          <div className="flex gap-1 mb-4 bg-gray-100 rounded-lg p-1 w-fit">
+                            <button onClick={() => setScoreView('score')} className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${scoreView === 'score' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500'}`}>Score</button>
+                            <button onClick={() => setScoreView('nps')} className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${scoreView === 'nps' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500'}`}>eNPS</button>
+                          </div>
+                        )}
+
+                        {/* OVERALL SCORE */}
+                        {scoreView === 'score' && globalScore !== null && (
                           <div className="bg-white rounded-xl border p-5 mb-5">
                             <div className="flex items-center gap-5">
                               <div className="text-center shrink-0">
@@ -471,6 +561,51 @@ export default function ResultsPage() {
                                 </div>
                               </div>
                             </div>
+                          </div>
+                        )}
+
+                        {/* NPS WIDGET */}
+                        {scoreView === 'nps' && npsResult && (
+                          <div className="bg-white rounded-xl border p-5 mb-5">
+                            <div className="flex items-start justify-between mb-4">
+                              <div>
+                                <p className="text-xs text-gray-400 uppercase tracking-wide font-semibold mb-1">Employee NPS</p>
+                                <p className="font-bold leading-none" style={{ fontSize: '3.5rem', color: npsColor(npsResult.nps) }}>
+                                  {npsResult.nps > 0 ? '+' : ''}{npsResult.nps}
+                                </p>
+                                <p className="text-sm font-medium mt-1" style={{ color: npsColor(npsResult.nps) }}>{npsLabel(npsResult.nps)}</p>
+                              </div>
+                              {npsReliability && (
+                                <span className="text-xs font-semibold px-3 py-1 rounded-full" style={{ backgroundColor: npsReliability.bg, color: npsReliability.color }}>
+                                  {npsReliability.label}
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Stacked bar */}
+                            <div className="flex rounded-full overflow-hidden h-4 mb-3">
+                              <div style={{ width: `${npsResult.detractorsPct}%`, backgroundColor: '#EF4444', transition: 'width 0.3s' }} />
+                              <div style={{ width: `${npsResult.passivesPct}%`, backgroundColor: '#F59E0B', transition: 'width 0.3s' }} />
+                              <div style={{ width: `${npsResult.promotersPct}%`, backgroundColor: '#10B981', transition: 'width 0.3s' }} />
+                            </div>
+
+                            {/* Legend */}
+                            <div className="flex justify-between text-xs">
+                              <div className="flex items-center gap-1.5">
+                                <div style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: '#EF4444' }} />
+                                <span className="text-gray-600">Detractors <span className="font-semibold">{npsResult.detractorsPct}%</span></span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <div style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: '#F59E0B' }} />
+                                <span className="text-gray-600">Passives <span className="font-semibold">{npsResult.passivesPct}%</span></span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <div style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: '#10B981' }} />
+                                <span className="text-gray-600">Promoters <span className="font-semibold">{npsResult.promotersPct}%</span></span>
+                              </div>
+                            </div>
+
+                            <p className="text-xs text-gray-400 mt-3">Based on {npsResult.total} response{npsResult.total !== 1 ? 's' : ''} · eNPS = % Promoters − % Detractors</p>
                           </div>
                         )}
 
