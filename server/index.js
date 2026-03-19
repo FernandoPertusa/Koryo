@@ -295,6 +295,15 @@ receiver.app.post("/api/groups", async (req, res) => {
   }
 });
 
+receiver.app.delete('/api/surveys/:id', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM surveys WHERE id = $1', [req.params.id]);
+    res.json({ deleted: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 receiver.app.delete("/api/groups/:id", async (req, res) => {
   try {
     await pool.query("DELETE FROM groups WHERE id = $1", [req.params.id]);
