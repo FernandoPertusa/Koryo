@@ -71,23 +71,9 @@ const CATEGORIES: Record<string, string[]> = {
 
 const Toggle = ({ checked, onChange }: { checked: boolean; onChange: () => void }) => (
   <label style={{ position: 'relative', display: 'inline-block', width: '44px', height: '24px', flexShrink: 0 }}>
-    <input
-      type="checkbox"
-      checked={checked}
-      onChange={onChange}
-      style={{ opacity: 0, width: 0, height: 0, position: 'absolute' }}
-    />
-    <span style={{
-      position: 'absolute', cursor: 'pointer', top: 0, left: 0, right: 0, bottom: 0,
-      backgroundColor: checked ? '#4F46E5' : '#E5E7EB',
-      borderRadius: '24px', transition: '0.3s'
-    }}>
-      <span style={{
-        position: 'absolute', height: '18px', width: '18px',
-        left: checked ? '23px' : '3px', bottom: '3px',
-        backgroundColor: 'white', borderRadius: '50%', transition: '0.3s',
-        boxShadow: '0 1px 3px rgba(0,0,0,0.2)'
-      }} />
+    <input type="checkbox" checked={checked} onChange={onChange} style={{ opacity: 0, width: 0, height: 0, position: 'absolute' }} />
+    <span style={{ position: 'absolute', cursor: 'pointer', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: checked ? '#4F46E5' : '#E5E7EB', borderRadius: '24px', transition: '0.3s' }}>
+      <span style={{ position: 'absolute', height: '18px', width: '18px', left: checked ? '23px' : '3px', bottom: '3px', backgroundColor: 'white', borderRadius: '50%', transition: '0.3s', boxShadow: '0 1px 3px rgba(0,0,0,0.2)' }} />
     </span>
   </label>
 );
@@ -126,12 +112,24 @@ export default function SurveysPage() {
   const [reminderSurvey, setReminderSurvey] = useState<any | null>(null);
   const [reminderMessage, setReminderMessage] = useState('');
   const [sendingReminder, setSendingReminder] = useState(false);
+  const [surveyDates, setSurveyDates] = useState<Record<number, string>>({});
 
   useEffect(() => {
     loadSurveys();
     loadUsers();
     loadGroups();
   }, []);
+
+  useEffect(() => {
+    surveys.filter(s => hasSent(s)).forEach(async (s) => {
+      try {
+        const r = await api.get(`/api/surveys/${s.id}/results`);
+        if (r.data.last_sent_at) {
+          setSurveyDates(prev => ({ ...prev, [s.id]: r.data.last_sent_at }));
+        }
+      } catch {}
+    });
+  }, [surveys]);
 
   const loadUsers = async () => {
     const res = await api.get('/api/users');
@@ -255,7 +253,6 @@ export default function SurveysPage() {
         {/* CREATE SURVEY */}
         <div className="bg-white rounded-xl shadow p-6 mb-6">
           <h2 className="font-semibold text-gray-700 mb-4 text-lg">Create survey</h2>
-
           <input
             className="w-full border rounded-lg p-3 mb-5 text-gray-800"
             placeholder="Survey title"
@@ -306,9 +303,7 @@ export default function SurveysPage() {
                 onChange={e => setCustomQuestion(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && addCustomQuestion()}
               />
-              <button onClick={addCustomQuestion} className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-blue-700">
-                + Add
-              </button>
+              <button onClick={addCustomQuestion} className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-blue-700">+ Add</button>
             </div>
             {customQuestions.map((q, i) => (
               <div key={i} className="border rounded-lg p-3 mb-2">
@@ -318,23 +313,11 @@ export default function SurveysPage() {
                   <button onClick={() => removeCustomQuestion(i)} className="text-red-400 hover:text-red-600 text-xs">✕</button>
                 </div>
                 <div className="flex gap-2 mt-2">
-                  <select
-                    value={q.category}
-                    onChange={e => {
-                      const cat = e.target.value;
-                      setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, category: cat, sub: '' } : item));
-                    }}
-                    className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white"
-                  >
+                  <select value={q.category} onChange={e => { const cat = e.target.value; setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, category: cat, sub: '' } : item)); }} className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white">
                     <option value="">Category...</option>
                     {Object.keys(CATEGORIES).map(cat => <option key={cat} value={cat}>{cat}</option>)}
                   </select>
-                  <select
-                    value={q.sub}
-                    onChange={e => setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, sub: e.target.value } : item))}
-                    className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white"
-                    disabled={!q.category}
-                  >
+                  <select value={q.sub} onChange={e => setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, sub: e.target.value } : item))} className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white" disabled={!q.category}>
                     <option value="">Subcategory...</option>
                     {q.category && CATEGORIES[q.category]?.map(sub => <option key={sub} value={sub}>{sub}</option>)}
                   </select>
@@ -342,17 +325,11 @@ export default function SurveysPage() {
                     onClick={async () => {
                       try {
                         const res = await api.post('/api/categorize-question', { question: q.text });
-                        setCustomQuestions(prev => prev.map((item, idx) =>
-                          idx === i ? { ...item, category: res.data.category, sub: res.data.subcategory } : item
-                        ));
-                      } catch (e) {
-                        alert('AI categorization failed');
-                      }
+                        setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, category: res.data.category, sub: res.data.subcategory } : item));
+                      } catch (e) { alert('AI categorization failed'); }
                     }}
                     className="bg-indigo-600 text-white px-2 py-1 rounded text-xs hover:bg-indigo-700 whitespace-nowrap"
-                  >
-                    ✦ AI
-                  </button>
+                  >✦ AI</button>
                 </div>
               </div>
             ))}
@@ -370,131 +347,110 @@ export default function SurveysPage() {
           {surveys.length === 0 ? (
             <p className="text-gray-400">No surveys yet.</p>
           ) : (
-            surveys.map(s => (
-              <div key={s.id}>
-                <div className="flex justify-between items-center border-b py-3">
-                  <div>
-                    <p className="font-medium text-gray-800">{s.title}</p>
-                    <p className="text-sm text-gray-400">
-                      <button
-                        onClick={() => setShowQuestionsModal(s)}
-                        className="underline decoration-dotted hover:text-gray-600 transition-colors"
-                      >
-                        {s.questions?.length} question{s.questions?.length !== 1 ? 's' : ''}
-                      </button>
-                      {' · ID: '}{s.id}
-                    </p>
-                    {s.scheduled_at && (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full mt-1"
-                        style={{ backgroundColor: '#FFF7ED', color: '#C2410C' }}>
-                        🕐 Scheduled · {new Date(s.scheduled_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
-                        <button
-                          onClick={async () => { await api.delete(`/api/surveys/${s.id}/schedule`); loadSurveys(); }}
-                          className="ml-1 hover:text-red-600"
-                        >✕</button>
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex gap-2 flex-wrap justify-end">
-                    <button
-                      onClick={() => {
-                        if (showHistory === s.id) { setShowHistory(null); setHistoryStats(null); }
-                        else { loadHistory(s.id); }
-                      }}
-                      className="bg-gray-100 text-gray-600 px-3 py-1 rounded-lg text-sm hover:bg-gray-200"
-                    >
-                      {showHistory === s.id ? 'Close' : 'History'}
-                    </button>
-                    {hasSent(s) ? (
-                      <div className="flex gap-2 flex-wrap justify-end">
-                        <button
-                          onClick={() => openReminderModal(s)}
-                          className="bg-yellow-50 text-yellow-600 px-3 py-1 rounded-lg text-sm hover:bg-yellow-100"
-                        >
-                          🔔 Remind
-                        </button>
-                        <button
-                          onClick={() => { setCloningSurvey(s); setCloneTitle(`Copy of ${s.title}`); }}
-                          className="bg-indigo-50 text-indigo-500 px-3 py-1 rounded-lg text-sm hover:bg-indigo-100"
-                        >
-                          Clone
-                        </button>
-                        <span className="bg-gray-100 text-gray-400 px-3 py-1 rounded-lg text-sm cursor-default">
-                          Sent ✓
-                        </span>
-                      </div>
-                    ) : (
-                      <>
-                        <button
-                          onClick={() => setSurveyToDelete(s.id)}
-                          className="bg-red-50 text-red-400 px-3 py-1 rounded-lg text-sm hover:bg-red-100"
-                        >
-                          Delete
-                        </button>
-                        <button
-                          onClick={() => { setSchedulingSurvey(s); setScheduleData({ scheduled_at: '', user_ids: [], deadline: '', reminder_enabled: false }); }}
-                          className="bg-orange-50 text-orange-500 px-3 py-1 rounded-lg text-sm hover:bg-orange-100"
-                        >
-                          Schedule
-                        </button>
-                        <button
-                          onClick={() => { setSelectedSurvey(s.id); setShowSendModal(true); }}
-                          className="bg-green-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-green-700"
-                        >
-                          Send
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
+            <div className="flex flex-col gap-3">
+              {surveys.map(s => {
+                const sent = hasSent(s);
+                const rate = historyStats && showHistory === s.id
+                  ? Math.round((historyStats.responded / Math.max(historyStats.sent_to, 1)) * 100)
+                  : 0;
 
-                {/* HISTORY + RESPONSE RATE */}
-                {showHistory === s.id && historyStats && (
-                  <div className="bg-gray-50 rounded-lg p-4 mb-2 border">
-                    <p className="text-sm font-semibold text-gray-600 mb-3">Send history</p>
-                    {historyStats.sent_to === 0 ? (
-                      <p className="text-gray-400 text-sm">This survey has not been sent yet.</p>
-                    ) : (
-                      <>
-                        {historyStats.last_sent_at && (
-                          <p className="text-xs text-gray-400 mb-3">
-                            Last sent: {new Date(historyStats.last_sent_at).toLocaleDateString('en-GB', {
-                              day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
-                            })}
-                          </p>
-                        )}
-                        <div className="flex items-center gap-3">
-                          <div className="flex-1">
-                            <div className="flex justify-between text-xs text-gray-500 mb-1">
-                              <span>{historyStats.responded} responded</span>
-                              <span>{historyStats.sent_to} sent</span>
-                            </div>
-                            <div className="w-full bg-gray-200 rounded-full h-2">
-                              <div
-                                className="h-2 rounded-full transition-all"
-                                style={{
-                                  width: `${Math.min(100, Math.round((historyStats.responded / historyStats.sent_to) * 100))}%`,
-                                  backgroundColor: rateColor(Math.round((historyStats.responded / historyStats.sent_to) * 100)).text,
-                                }}
-                              />
-                            </div>
-                          </div>
-                          <span
-                            className="text-sm font-semibold px-3 py-1 rounded-full whitespace-nowrap"
-                            style={{
-                              backgroundColor: rateColor(Math.round((historyStats.responded / historyStats.sent_to) * 100)).bg,
-                              color: rateColor(Math.round((historyStats.responded / historyStats.sent_to) * 100)).text,
-                            }}
+                return (
+                  <div key={s.id} className="border rounded-xl p-4 bg-gray-50 hover:bg-white transition-colors">
+
+                    {/* TOP ROW */}
+                    <div className="flex justify-between items-start gap-3">
+                      <div className="flex-1 min-w-0">
+                        <p className="font-semibold text-gray-900 text-base truncate">{s.title}</p>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5">
+                          <span className="text-xs text-gray-400">ID: {s.id}</span>
+                          <button
+                            onClick={() => setShowQuestionsModal(s)}
+                            className="text-xs text-indigo-500 underline decoration-dotted hover:text-indigo-700 transition-colors"
                           >
-                            {Math.round((historyStats.responded / historyStats.sent_to) * 100)}% response rate
-                          </span>
+                            {s.questions?.length} question{s.questions?.length !== 1 ? 's' : ''}
+                          </button>
+
+                          {/* Status badge */}
+                          {s.scheduled_at ? (
+                            <span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full" style={{ backgroundColor: '#FFF7ED', color: '#C2410C' }}>
+                              🕐 Scheduled · {new Date(s.scheduled_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                              <button onClick={async () => { await api.delete(`/api/surveys/${s.id}/schedule`); loadSurveys(); }} className="ml-1 hover:text-red-600">✕</button>
+                            </span>
+                          ) : sent ? (
+                            <span className="text-xs font-medium px-2 py-0.5 rounded-full" style={{ backgroundColor: '#D1FAE5', color: '#065F46' }}>
+                              ✓ Sent{surveyDates[s.id] ? ' · ' + new Date(surveyDates[s.id]).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}
+                            </span>
+                          ) : (
+                            <span className="text-xs font-medium px-2 py-0.5 rounded-full" style={{ backgroundColor: '#F3F4F6', color: '#6B7280' }}>
+                              Draft
+                            </span>
+                          )}
                         </div>
-                      </>
+                      </div>
+
+                      {/* ACTIONS */}
+                      <div className="flex gap-2 flex-wrap justify-end shrink-0">
+                        {sent ? (
+                          <>
+                            <button
+                              onClick={() => {
+                                if (showHistory === s.id) { setShowHistory(null); setHistoryStats(null); }
+                                else { loadHistory(s.id); }
+                              }}
+                              className="text-xs text-gray-500 px-3 py-1.5 rounded-lg border bg-white hover:bg-gray-50"
+                            >
+                              {showHistory === s.id ? 'Hide stats ▲' : 'Stats ▼'}
+                            </button>
+                            <button
+                              onClick={() => openReminderModal(s)}
+                              className="text-xs text-yellow-600 px-3 py-1.5 rounded-lg border bg-yellow-50 hover:bg-yellow-100"
+                            >
+                              Remind
+                            </button>
+                            <button
+                              onClick={() => { setCloningSurvey(s); setCloneTitle(`Copy of ${s.title}`); }}
+                              className="text-xs text-indigo-500 px-3 py-1.5 rounded-lg border bg-indigo-50 hover:bg-indigo-100"
+                            >
+                              Clone
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button onClick={() => setSurveyToDelete(s.id)} className="text-xs text-red-400 px-3 py-1.5 rounded-lg border bg-red-50 hover:bg-red-100">Delete</button>
+                            <button onClick={() => { setSchedulingSurvey(s); setScheduleData({ scheduled_at: '', user_ids: [], deadline: '', reminder_enabled: false }); }} className="text-xs text-orange-500 px-3 py-1.5 rounded-lg border bg-orange-50 hover:bg-orange-100">Schedule</button>
+                            <button onClick={() => { setSelectedSurvey(s.id); setShowSendModal(true); }} className="text-xs text-white px-3 py-1.5 rounded-lg bg-green-600 hover:bg-green-700">Send</button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* STATS (collapsible) */}
+                    {showHistory === s.id && historyStats && (
+                      <div className="mt-4 pt-4 border-t border-gray-200">
+                        {historyStats.sent_to === 0 ? (
+                          <p className="text-gray-400 text-sm">No data yet.</p>
+                        ) : (
+                          <div className="flex items-center gap-3">
+                            <div className="flex-1">
+                              <div className="flex justify-between text-xs text-gray-500 mb-1.5">
+                                <span>{historyStats.responded} responded</span>
+                                <span>{historyStats.sent_to} surveyed</span>
+                              </div>
+                              <div className="w-full bg-gray-200 rounded-full h-2">
+                                <div className="h-2 rounded-full transition-all" style={{ width: `${Math.min(100, rate)}%`, backgroundColor: rateColor(rate).text }} />
+                              </div>
+                            </div>
+                            <span className="text-sm font-semibold px-3 py-1 rounded-full whitespace-nowrap" style={{ backgroundColor: rateColor(rate).bg, color: rateColor(rate).text }}>
+                              {rate}% response rate
+                            </span>
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
-                )}
-              </div>
-            ))
+                );
+              })}
+            </div>
           )}
         </div>
 
@@ -503,22 +459,13 @@ export default function SurveysPage() {
           <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
             <div className="bg-white rounded-xl p-6 w-full max-w-md max-h-[80vh] overflow-y-auto">
               <h2 className="font-bold text-gray-800 mb-4">Send survey</h2>
-
               {groups.length > 0 && (
                 <div className="mb-4">
                   <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Groups</p>
                   <div className="divide-y border rounded-lg">
                     {groups.map(g => (
                       <label key={g.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          className="accent-blue-600"
-                          onChange={e => {
-                            const ids = g.member_ids || [];
-                            if (e.target.checked) setSelectedUserIds(prev => [...new Set([...prev, ...ids])]);
-                            else setSelectedUserIds(prev => prev.filter(id => !ids.includes(id)));
-                          }}
-                        />
+                        <input type="checkbox" className="accent-blue-600" onChange={e => { const ids = g.member_ids || []; if (e.target.checked) setSelectedUserIds(prev => [...new Set([...prev, ...ids])]); else setSelectedUserIds(prev => prev.filter(id => !ids.includes(id))); }} />
                         <span className="text-gray-700 text-sm font-medium">{g.name}</span>
                         <span className="text-gray-400 text-xs">{g.member_ids?.length} members</span>
                       </label>
@@ -526,40 +473,21 @@ export default function SurveysPage() {
                   </div>
                 </div>
               )}
-
               <div className="mb-4">
                 <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Individual users</p>
                 <div className="divide-y border rounded-lg max-h-48 overflow-y-auto">
                   {users.map(u => (
                     <label key={u.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        className="accent-blue-600"
-                        checked={selectedUserIds.includes(u.id)}
-                        onChange={e => {
-                          if (e.target.checked) setSelectedUserIds(prev => [...prev, u.id]);
-                          else setSelectedUserIds(prev => prev.filter(id => id !== u.id));
-                        }}
-                      />
+                      <input type="checkbox" className="accent-blue-600" checked={selectedUserIds.includes(u.id)} onChange={e => { if (e.target.checked) setSelectedUserIds(prev => [...prev, u.id]); else setSelectedUserIds(prev => prev.filter(id => id !== u.id)); }} />
                       <span className="text-gray-700 text-sm">{u.name}</span>
                     </label>
                   ))}
                 </div>
               </div>
-
               <div className="mb-4">
-                <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">
-                  Deadline <span className="text-gray-400 font-normal normal-case">(optional)</span>
-                </p>
-                <input
-                  type="datetime-local"
-                  className="w-full border rounded-lg p-2 text-gray-800 text-sm"
-                  value={deadline}
-                  onChange={e => setDeadline(e.target.value)}
-                />
+                <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Deadline <span className="text-gray-400 font-normal normal-case">(optional)</span></p>
+                <input type="datetime-local" className="w-full border rounded-lg p-2 text-gray-800 text-sm" value={deadline} onChange={e => setDeadline(e.target.value)} />
               </div>
-
-              {/* 24H REMINDER TOGGLE */}
               <div className="mb-5 flex items-center justify-between bg-gray-50 rounded-lg px-4 py-3 border">
                 <div>
                   <p className="text-sm font-semibold text-gray-700">🔔 24h automatic reminder</p>
@@ -567,27 +495,10 @@ export default function SurveysPage() {
                 </div>
                 <Toggle checked={reminderEnabled} onChange={() => setReminderEnabled(!reminderEnabled)} />
               </div>
-
               <div className="flex gap-2">
-                <button
-                  onClick={() => { setShowSendModal(false); setSelectedUserIds([]); setReminderEnabled(false); }}
-                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={() => setShowPreview(true)}
-                  className="flex-1 bg-gray-100 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-200"
-                >
-                  Preview
-                </button>
-                <button
-                  onClick={() => setShowConfirmSend(true)}
-                  disabled={selectedUserIds.length === 0}
-                  className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg disabled:opacity-50"
-                >
-                  Send via Slack
-                </button>
+                <button onClick={() => { setShowSendModal(false); setSelectedUserIds([]); setReminderEnabled(false); }} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg">Cancel</button>
+                <button onClick={() => setShowPreview(true)} className="flex-1 bg-gray-100 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-200">Preview</button>
+                <button onClick={() => setShowConfirmSend(true)} disabled={selectedUserIds.length === 0} className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg disabled:opacity-50">Send via Slack</button>
               </div>
             </div>
           </div>
@@ -598,25 +509,12 @@ export default function SurveysPage() {
           <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
             <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">
               <h2 className="font-bold text-gray-800 mb-2">Confirm send</h2>
-              <p className="text-gray-600 text-sm mb-1">
-                You are about to send this survey to{' '}
-                <span className="font-semibold text-gray-800">
-                  {selectedUserIds.length} recipient{selectedUserIds.length !== 1 ? 's' : ''}
-                </span>.
-              </p>
-              {reminderEnabled && (
-                <p className="text-xs text-indigo-600 bg-indigo-50 rounded-lg px-3 py-2 mb-3">
-                  🔔 Automatic 24h reminders are enabled for this survey.
-                </p>
-              )}
+              <p className="text-gray-600 text-sm mb-1">You are about to send this survey to <span className="font-semibold text-gray-800">{selectedUserIds.length} recipient{selectedUserIds.length !== 1 ? 's' : ''}</span>.</p>
+              {reminderEnabled && <p className="text-xs text-indigo-600 bg-indigo-50 rounded-lg px-3 py-2 mb-3">🔔 Automatic 24h reminders are enabled for this survey.</p>}
               <p className="text-gray-400 text-xs mb-6">Once sent, this survey cannot be sent again or deleted.</p>
               <div className="flex gap-2">
-                <button onClick={() => setShowConfirmSend(false)} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm">
-                  Go back
-                </button>
-                <button onClick={sendSurvey} disabled={sending} className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg text-sm disabled:opacity-50">
-                  {sending ? 'Sending...' : 'Confirm & send'}
-                </button>
+                <button onClick={() => setShowConfirmSend(false)} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm">Go back</button>
+                <button onClick={sendSurvey} disabled={sending} className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg text-sm disabled:opacity-50">{sending ? 'Sending...' : 'Confirm & send'}</button>
               </div>
             </div>
           </div>
@@ -627,9 +525,7 @@ export default function SurveysPage() {
           <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
             <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">
               <h2 className="font-bold text-gray-800 mb-2">Delete survey</h2>
-              <p className="text-gray-600 text-sm mb-6">
-                This survey has not been sent yet. Are you sure you want to delete it? This action cannot be undone.
-              </p>
+              <p className="text-gray-600 text-sm mb-6">This survey has not been sent yet. Are you sure you want to delete it? This action cannot be undone.</p>
               <div className="flex gap-2">
                 <button onClick={() => setSurveyToDelete(null)} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm">Cancel</button>
                 <button onClick={() => deleteSurvey(surveyToDelete)} className="flex-1 bg-red-500 text-white px-4 py-2 rounded-lg text-sm hover:bg-red-600">Delete</button>
@@ -644,31 +540,13 @@ export default function SurveysPage() {
             <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">
               <h2 className="font-bold text-gray-800 mb-1">Clone survey</h2>
               <p className="text-gray-400 text-xs mb-4">Original: {cloningSurvey.title}</p>
-              <input
-                className="w-full border rounded-lg p-3 text-gray-800 mb-4"
-                placeholder="New survey title"
-                value={cloneTitle}
-                onChange={e => setCloneTitle(e.target.value)}
-                onKeyDown={async e => {
-                  if (e.key === 'Enter' && cloneTitle.trim()) {
-                    await api.post(`/api/surveys/${cloningSurvey.id}/clone`, { title: cloneTitle.trim() });
-                    setCloningSurvey(null); setCloneTitle(''); loadSurveys();
-                  }
-                }}
+              <input className="w-full border rounded-lg p-3 text-gray-800 mb-4" placeholder="New survey title" value={cloneTitle} onChange={e => setCloneTitle(e.target.value)}
+                onKeyDown={async e => { if (e.key === 'Enter' && cloneTitle.trim()) { await api.post(`/api/surveys/${cloningSurvey.id}/clone`, { title: cloneTitle.trim() }); setCloningSurvey(null); setCloneTitle(''); loadSurveys(); } }}
                 autoFocus
               />
               <div className="flex gap-2">
                 <button onClick={() => { setCloningSurvey(null); setCloneTitle(''); }} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm">Cancel</button>
-                <button
-                  onClick={async () => {
-                    if (!cloneTitle.trim()) return;
-                    await api.post(`/api/surveys/${cloningSurvey.id}/clone`, { title: cloneTitle.trim() });
-                    setCloningSurvey(null); setCloneTitle(''); loadSurveys();
-                  }}
-                  className="flex-1 bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-indigo-700"
-                >
-                  Clone
-                </button>
+                <button onClick={async () => { if (!cloneTitle.trim()) return; await api.post(`/api/surveys/${cloningSurvey.id}/clone`, { title: cloneTitle.trim() }); setCloningSurvey(null); setCloneTitle(''); loadSurveys(); }} className="flex-1 bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-indigo-700">Clone</button>
               </div>
             </div>
           </div>
@@ -680,44 +558,21 @@ export default function SurveysPage() {
             <div className="bg-white rounded-xl p-6 w-full max-w-md max-h-[80vh] overflow-y-auto shadow-xl">
               <h2 className="font-bold text-gray-800 mb-1">Schedule survey</h2>
               <p className="text-gray-400 text-xs mb-4">{schedulingSurvey.title}</p>
-
               <div className="mb-4">
                 <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Send date & time</p>
-                <input
-                  type="datetime-local"
-                  className="w-full border rounded-lg p-2 text-gray-800 text-sm"
-                  value={scheduleData.scheduled_at}
-                  onChange={e => setScheduleData(d => ({ ...d, scheduled_at: e.target.value }))}
-                />
+                <input type="datetime-local" className="w-full border rounded-lg p-2 text-gray-800 text-sm" value={scheduleData.scheduled_at} onChange={e => setScheduleData(d => ({ ...d, scheduled_at: e.target.value }))} />
               </div>
-
               <div className="mb-4">
-                <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">
-                  Deadline <span className="text-gray-400 font-normal normal-case">(optional)</span>
-                </p>
-                <input
-                  type="datetime-local"
-                  className="w-full border rounded-lg p-2 text-gray-800 text-sm"
-                  value={scheduleData.deadline}
-                  onChange={e => setScheduleData(d => ({ ...d, deadline: e.target.value }))}
-                />
+                <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Deadline <span className="text-gray-400 font-normal normal-case">(optional)</span></p>
+                <input type="datetime-local" className="w-full border rounded-lg p-2 text-gray-800 text-sm" value={scheduleData.deadline} onChange={e => setScheduleData(d => ({ ...d, deadline: e.target.value }))} />
               </div>
-
               {groups.length > 0 && (
                 <div className="mb-4">
                   <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Groups</p>
                   <div className="divide-y border rounded-lg">
                     {groups.map(g => (
                       <label key={g.id} className="flex items-center gap-3 px-3 py-2 hover:bg-orange-50 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          className="accent-orange-500"
-                          onChange={e => {
-                            const ids = g.member_ids || [];
-                            if (e.target.checked) setScheduleData(d => ({ ...d, user_ids: [...new Set([...d.user_ids, ...ids])] }));
-                            else setScheduleData(d => ({ ...d, user_ids: d.user_ids.filter(id => !ids.includes(id)) }));
-                          }}
-                        />
+                        <input type="checkbox" className="accent-orange-500" onChange={e => { const ids = g.member_ids || []; if (e.target.checked) setScheduleData(d => ({ ...d, user_ids: [...new Set([...d.user_ids, ...ids])] })); else setScheduleData(d => ({ ...d, user_ids: d.user_ids.filter(id => !ids.includes(id)) })); }} />
                         <span className="text-gray-700 text-sm font-medium">{g.name}</span>
                         <span className="text-gray-400 text-xs">{g.member_ids?.length} members</span>
                       </label>
@@ -725,68 +580,37 @@ export default function SurveysPage() {
                   </div>
                 </div>
               )}
-
               <div className="mb-4">
                 <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Individual users</p>
                 <div className="divide-y border rounded-lg max-h-40 overflow-y-auto">
                   {users.map(u => (
                     <label key={u.id} className="flex items-center gap-3 px-3 py-2 hover:bg-orange-50 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        className="accent-orange-500"
-                        checked={scheduleData.user_ids.includes(u.id)}
-                        onChange={e => {
-                          if (e.target.checked) setScheduleData(d => ({ ...d, user_ids: [...d.user_ids, u.id] }));
-                          else setScheduleData(d => ({ ...d, user_ids: d.user_ids.filter(id => id !== u.id) }));
-                        }}
-                      />
+                      <input type="checkbox" className="accent-orange-500" checked={scheduleData.user_ids.includes(u.id)} onChange={e => { if (e.target.checked) setScheduleData(d => ({ ...d, user_ids: [...d.user_ids, u.id] })); else setScheduleData(d => ({ ...d, user_ids: d.user_ids.filter(id => id !== u.id) })); }} />
                       <span className="text-gray-700 text-sm">{u.name}</span>
                     </label>
                   ))}
                 </div>
               </div>
-
-              <p className="text-sm text-gray-500 mb-4">
-                {scheduleData.user_ids.length} recipient{scheduleData.user_ids.length !== 1 ? 's' : ''} selected
-              </p>
-
-              {/* 24H REMINDER TOGGLE */}
+              <p className="text-sm text-gray-500 mb-4">{scheduleData.user_ids.length} recipient{scheduleData.user_ids.length !== 1 ? 's' : ''} selected</p>
               <div className="mb-5 flex items-center justify-between bg-gray-50 rounded-lg px-4 py-3 border">
                 <div>
                   <p className="text-sm font-semibold text-gray-700">🔔 24h automatic reminder</p>
                   <p className="text-xs text-gray-400 mt-0.5">Reminds non-responders every 24h until deadline or completion</p>
                 </div>
-                <Toggle
-                  checked={scheduleData.reminder_enabled}
-                  onChange={() => setScheduleData(d => ({ ...d, reminder_enabled: !d.reminder_enabled }))}
-                />
+                <Toggle checked={scheduleData.reminder_enabled} onChange={() => setScheduleData(d => ({ ...d, reminder_enabled: !d.reminder_enabled }))} />
               </div>
-
               <div className="flex gap-2">
                 <button onClick={() => setSchedulingSurvey(null)} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm">Cancel</button>
-                <button
-                  onClick={() => { setSelectedSurvey(schedulingSurvey.id); setShowPreview(true); }}
-                  className="flex-1 bg-gray-100 text-gray-700 px-4 py-2 rounded-lg text-sm hover:bg-gray-200"
-                >
-                  Preview
-                </button>
+                <button onClick={() => { setSelectedSurvey(schedulingSurvey.id); setShowPreview(true); }} className="flex-1 bg-gray-100 text-gray-700 px-4 py-2 rounded-lg text-sm hover:bg-gray-200">Preview</button>
                 <button
                   onClick={async () => {
                     if (!scheduleData.scheduled_at || scheduleData.user_ids.length === 0) return;
-                    await api.post(`/api/surveys/${schedulingSurvey.id}/schedule`, {
-                      scheduled_at: scheduleData.scheduled_at,
-                      user_ids: scheduleData.user_ids,
-                      deadline: scheduleData.deadline || null,
-                      reminder_enabled: scheduleData.reminder_enabled,
-                    });
-                    setSchedulingSurvey(null);
-                    loadSurveys();
+                    await api.post(`/api/surveys/${schedulingSurvey.id}/schedule`, { scheduled_at: scheduleData.scheduled_at, user_ids: scheduleData.user_ids, deadline: scheduleData.deadline || null, reminder_enabled: scheduleData.reminder_enabled });
+                    setSchedulingSurvey(null); loadSurveys();
                   }}
                   disabled={!scheduleData.scheduled_at || scheduleData.user_ids.length === 0}
                   className="flex-1 bg-orange-500 text-white px-4 py-2 rounded-lg text-sm hover:bg-orange-600 disabled:opacity-50"
-                >
-                  Confirm schedule
-                </button>
+                >Confirm schedule</button>
               </div>
             </div>
           </div>
@@ -800,28 +624,12 @@ export default function SurveysPage() {
               <p className="text-gray-400 text-xs mb-4">{reminderSurvey.title} · Only sent to people who haven't responded yet</p>
               <div className="mb-4">
                 <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Message</p>
-                <textarea
-                  className="w-full border rounded-lg p-3 text-gray-800 text-sm resize-none"
-                  rows={5}
-                  value={reminderMessage}
-                  onChange={e => setReminderMessage(e.target.value)}
-                />
+                <textarea className="w-full border rounded-lg p-3 text-gray-800 text-sm resize-none" rows={5} value={reminderMessage} onChange={e => setReminderMessage(e.target.value)} />
                 <p className="text-xs text-gray-400 mt-1">You can edit this message before sending.</p>
               </div>
               <div className="flex gap-2">
-                <button
-                  onClick={() => { setReminderSurvey(null); setReminderMessage(''); }}
-                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={sendManualReminder}
-                  disabled={sendingReminder || !reminderMessage.trim()}
-                  className="flex-1 bg-yellow-500 text-white px-4 py-2 rounded-lg text-sm hover:bg-yellow-600 disabled:opacity-50"
-                >
-                  {sendingReminder ? 'Sending...' : '🔔 Send reminder'}
-                </button>
+                <button onClick={() => { setReminderSurvey(null); setReminderMessage(''); }} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm">Cancel</button>
+                <button onClick={sendManualReminder} disabled={sendingReminder || !reminderMessage.trim()} className="flex-1 bg-yellow-500 text-white px-4 py-2 rounded-lg text-sm hover:bg-yellow-600 disabled:opacity-50">{sendingReminder ? 'Sending...' : 'Send reminder'}</button>
               </div>
             </div>
           </div>
@@ -897,9 +705,7 @@ export default function SurveysPage() {
                 {showQuestionsModal.questions?.map((q: any, i: number) => (
                   <div key={i} className="flex items-start gap-3 py-3 border-b last:border-0">
                     <span className="text-gray-300 font-medium text-sm shrink-0 w-5 text-right">{i + 1}</span>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-gray-800 text-sm">{q.text}</p>
-                    </div>
+                    <div className="flex-1 min-w-0"><p className="text-gray-800 text-sm">{q.text}</p></div>
                     <div className="flex flex-col items-end gap-1 shrink-0">
                       {q.sub && <span className="text-xs text-indigo-500 bg-indigo-50 px-2 py-0.5 rounded-full whitespace-nowrap">{q.sub}</span>}
                       {q.category && <span className="text-xs text-gray-400 whitespace-nowrap">{q.category}</span>}
