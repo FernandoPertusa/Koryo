@@ -179,9 +179,10 @@ const msg = await app.client.chat.postMessage({
       });
       messageTimestamps.push({ userId, ts: msg.ts, channel: msg.channel });
     }
-    await pool.query(
-  'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps) VALUES ($1, $2, $3, $4)',
-  [id, user_ids, deadline || null, JSON.stringify(messageTimestamps)]
+    const { reminder_enabled } = req.body;
+await pool.query(
+  'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps, reminder_enabled) VALUES ($1, $2, $3, $4, $5)',
+  [id, user_ids, deadline || null, JSON.stringify(messageTimestamps), reminder_enabled || false]
 );
     res.json({ sent: user_ids.length });
   } catch (error) {
@@ -545,9 +546,9 @@ for (const survey of scheduled.rows) {
       messageTimestamps.push({ userId, ts: msg.ts, channel: msg.channel });
     }
     await pool.query(
-      'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps) VALUES ($1, $2, $3, $4)',
-      [survey.id, survey.scheduled_user_ids, survey.scheduled_deadline, JSON.stringify(messageTimestamps)]
-    );
+  'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps, reminder_enabled) VALUES ($1, $2, $3, $4, $5)',
+  [survey.id, survey.scheduled_user_ids, survey.scheduled_deadline, JSON.stringify(messageTimestamps), survey.scheduled_reminder_enabled || false]
+);
     // Clear schedule so it doesn't fire again
     await pool.query(
       'UPDATE surveys SET scheduled_at = NULL, scheduled_user_ids = NULL, scheduled_deadline = NULL WHERE id = $1',
@@ -593,8 +594,80 @@ for (const survey of scheduled.rows) {
   } catch (e) {
     console.error('Deadline check error:', e.message);
   }
+  // Send 24h reminders
+    const reminders = await pool.query(
+      `SELECT ss.*, s.title, s.questions 
+       FROM survey_sends ss
+       JOIN surveys s ON s.id = ss.survey_id
+       WHERE ss.reminder_enabled = true
+       AND ss.deadline IS NULL OR ss.deadline > $1`,
+      [now]
+    );
+    for (const send of reminders.rows) {
+      const responded = await pool.query(
+        'SELECT DISTINCT user_id FROM responses WHERE survey_id = $1',
+        [send.survey_id]
+      );
+      const respondedIds = responded.rows.map(r => r.user_id);
+      const pending = send.user_ids.filter(uid => !respondedIds.includes(uid));
+      
+      const lastReminder = send.last_reminder_at ? new Date(send.last_reminder_at) : new Date(send.sent_at);
+      const hoursSince = (now - lastReminder) / (1000 * 60 * 60);
+      
+      if (hoursSince < 24) continue;
+
+      for (const uid of pending) {
+        let text = `Reminder: you haven't completed *"${send.title}"* yet.\nShare your feedback — it only takes a moment.`;
+        if (send.deadline) {
+          const d = new Date(send.deadline).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+          text += `\nDeadline: ${d}.`;
+        }
+        try {
+          await app.client.chat.postMessage({
+            token: process.env.SLACK_BOT_TOKEN,
+            channel: uid,
+            text,
+          });
+        } catch (e) {
+          console.log(`Could not send reminder to ${uid}: ${e.message}`);
+        }
+      }
+      await pool.query(
+        'UPDATE survey_sends SET last_reminder_at = $1 WHERE id = $2',
+        [now, send.id]
+      );
+    }
 }, 60 * 1000); // every minute
 
+receiver.app.post('/api/surveys/:id/remind', async (req, res) => {
+  try {
+    const { message } = req.body;
+    const { id } = req.params;
+
+    const sends = await pool.query(
+      'SELECT user_ids FROM survey_sends WHERE survey_id = $1',
+      [id]
+    );
+    const responded = await pool.query(
+      'SELECT DISTINCT user_id FROM responses WHERE survey_id = $1',
+      [id]
+    );
+    const respondedIds = responded.rows.map(r => r.user_id);
+    const allSent = [...new Set(sends.rows.flatMap(r => r.user_ids))];
+    const pending = allSent.filter(uid => !respondedIds.includes(uid));
+
+    for (const uid of pending) {
+      await app.client.chat.postMessage({
+        token: process.env.SLACK_BOT_TOKEN,
+        channel: uid,
+        text: message,
+      });
+    }
+    res.json({ reminded: pending.length });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
 (async () => {
   try {
     await app.start(process.env.PORT || 3001);

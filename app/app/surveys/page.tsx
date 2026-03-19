@@ -2,7 +2,6 @@
 import { useState, useEffect } from 'react';
 import api from '../lib/api';
 
-
 type Question = { text: string; sub: string; };
 
 const QUESTION_BANK: Record<string, Question[]> = {
@@ -93,7 +92,6 @@ const Toggle = ({ checked, onChange }: { checked: boolean; onChange: () => void 
   </label>
 );
 
-// Badge color: green >=70%, yellow >=40%, red <40%
 const rateColor = (rate: number) => {
   if (rate >= 70) return { bg: '#DCFCE7', text: '#15803D' };
   if (rate >= 40) return { bg: '#FEF9C3', text: '#A16207' };
@@ -120,11 +118,14 @@ export default function SurveysPage() {
   const [cloningSurvey, setCloningSurvey] = useState<any | null>(null);
   const [cloneTitle, setCloneTitle] = useState('');
   const [deadline, setDeadline] = useState('');
+  const [reminderEnabled, setReminderEnabled] = useState(false);
   const [schedulingSurvey, setSchedulingSurvey] = useState<any | null>(null);
-  const [scheduleData, setScheduleData] = useState({ scheduled_at: '', user_ids: [] as string[], deadline: '' });
+  const [scheduleData, setScheduleData] = useState({ scheduled_at: '', user_ids: [] as string[], deadline: '', reminder_enabled: false });
   const [showPreview, setShowPreview] = useState(false);
   const [showQuestionsModal, setShowQuestionsModal] = useState<any | null>(null);
-
+  const [reminderSurvey, setReminderSurvey] = useState<any | null>(null);
+  const [reminderMessage, setReminderMessage] = useState('');
+  const [sendingReminder, setSendingReminder] = useState(false);
 
   useEffect(() => {
     loadSurveys();
@@ -155,6 +156,28 @@ export default function SurveysPage() {
       last_sent_at: res.data.last_sent_at,
     });
     setShowHistory(surveyId);
+  };
+
+  const openReminderModal = (s: any) => {
+    const deadlineText = s.scheduled_deadline
+      ? `\n⏰ Closes on ${new Date(s.scheduled_deadline).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}.`
+      : '';
+    setReminderMessage(`Still time to share your thoughts! 💬\n"${s.title}" is still open — your feedback helps us improve.${deadlineText}`);
+    setReminderSurvey(s);
+  };
+
+  const sendManualReminder = async () => {
+    if (!reminderSurvey || !reminderMessage.trim()) return;
+    setSendingReminder(true);
+    try {
+      const res = await api.post(`/api/surveys/${reminderSurvey.id}/remind`, { message: reminderMessage });
+      alert(`Reminder sent to ${res.data.reminded} people ✅`);
+      setReminderSurvey(null);
+      setReminderMessage('');
+    } catch (e) {
+      alert('Error sending reminder');
+    }
+    setSendingReminder(false);
   };
 
   const toggleBankQuestion = (q: Question) => {
@@ -210,15 +233,18 @@ export default function SurveysPage() {
   const sendSurvey = async () => {
     if (!selectedSurvey || selectedUserIds.length === 0) return;
     setSending(true);
-await api.post(`/api/surveys/${selectedSurvey}/send`, {
-  user_ids: selectedUserIds,
-  deadline: deadline || null,
-});    setSending(false);
+    await api.post(`/api/surveys/${selectedSurvey}/send`, {
+      user_ids: selectedUserIds,
+      deadline: deadline || null,
+      reminder_enabled: reminderEnabled,
+    });
+    setSending(false);
     setShowSendModal(false);
     setShowConfirmSend(false);
     setSelectedUserIds([]);
-setDeadline('');
-loadSurveys();
+    setDeadline('');
+    setReminderEnabled(false);
+    loadSurveys();
   };
 
   return (
@@ -256,10 +282,7 @@ loadSurveys();
                   <div className="divide-y">
                     {questions.map(q => (
                       <div key={q.text} className="flex items-center gap-3 px-4 py-3 hover:bg-gray-50">
-                        <Toggle
-                          checked={!!activeQuestions[q.text]}
-                          onChange={() => toggleBankQuestion(q)}
-                        />
+                        <Toggle checked={!!activeQuestions[q.text]} onChange={() => toggleBankQuestion(q)} />
                         <div className="flex items-center justify-between gap-2 flex-1 min-w-0">
                           <span className="text-gray-700 text-sm">{q.text}</span>
                           <span className="text-xs text-gray-400 bg-gray-100 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">{q.sub}</span>
@@ -283,10 +306,7 @@ loadSurveys();
                 onChange={e => setCustomQuestion(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && addCustomQuestion()}
               />
-              <button
-                onClick={addCustomQuestion}
-                className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-blue-700"
-              >
+              <button onClick={addCustomQuestion} className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-blue-700">
                 + Add
               </button>
             </div>
@@ -307,9 +327,7 @@ loadSurveys();
                     className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white"
                   >
                     <option value="">Category...</option>
-                    {Object.keys(CATEGORIES).map(cat => (
-                      <option key={cat} value={cat}>{cat}</option>
-                    ))}
+                    {Object.keys(CATEGORIES).map(cat => <option key={cat} value={cat}>{cat}</option>)}
                   </select>
                   <select
                     value={q.sub}
@@ -318,9 +336,7 @@ loadSurveys();
                     disabled={!q.category}
                   >
                     <option value="">Subcategory...</option>
-                    {q.category && CATEGORIES[q.category]?.map(sub => (
-                      <option key={sub} value={sub}>{sub}</option>
-                    ))}
+                    {q.category && CATEGORIES[q.category]?.map(sub => <option key={sub} value={sub}>{sub}</option>)}
                   </select>
                   <button
                     onClick={async () => {
@@ -344,9 +360,7 @@ loadSurveys();
 
           <div className="flex justify-between items-center">
             <span className="text-sm text-gray-500">{totalActive} question{totalActive !== 1 ? 's' : ''} selected</span>
-            <button onClick={createSurvey} className="btn-liquid">
-              Save survey
-            </button>
+            <button onClick={createSurvey} className="btn-liquid">Save survey</button>
           </div>
         </div>
 
@@ -361,75 +375,74 @@ loadSurveys();
                 <div className="flex justify-between items-center border-b py-3">
                   <div>
                     <p className="font-medium text-gray-800">{s.title}</p>
-  <p className="text-sm text-gray-400">
-  <button
-    onClick={() => setShowQuestionsModal(s)}
-    className="underline decoration-dotted hover:text-gray-600 transition-colors"
-  >
-    {s.questions?.length} question{s.questions?.length !== 1 ? 's' : ''}
-  </button>
-  {' · ID: '}{s.id}
-</p>
-{s.scheduled_at && (
-  <span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full mt-1"
-    style={{ backgroundColor: '#FFF7ED', color: '#C2410C' }}>
-    🕐 Scheduled · {new Date(s.scheduled_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
-    <button
-      onClick={async () => {
-        await api.delete(`/api/surveys/${s.id}/schedule`);
-        loadSurveys();
-      }}
-      className="ml-1 hover:text-red-600"
-    >✕</button>
-  </span>
-)}
+                    <p className="text-sm text-gray-400">
+                      <button
+                        onClick={() => setShowQuestionsModal(s)}
+                        className="underline decoration-dotted hover:text-gray-600 transition-colors"
+                      >
+                        {s.questions?.length} question{s.questions?.length !== 1 ? 's' : ''}
+                      </button>
+                      {' · ID: '}{s.id}
+                    </p>
+                    {s.scheduled_at && (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full mt-1"
+                        style={{ backgroundColor: '#FFF7ED', color: '#C2410C' }}>
+                        🕐 Scheduled · {new Date(s.scheduled_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                        <button
+                          onClick={async () => { await api.delete(`/api/surveys/${s.id}/schedule`); loadSurveys(); }}
+                          className="ml-1 hover:text-red-600"
+                        >✕</button>
+                      </span>
+                    )}
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex gap-2 flex-wrap justify-end">
                     <button
                       onClick={() => {
-                        if (showHistory === s.id) {
-                          setShowHistory(null);
-                          setHistoryStats(null);
-                        } else {
-                          loadHistory(s.id);
-                        }
+                        if (showHistory === s.id) { setShowHistory(null); setHistoryStats(null); }
+                        else { loadHistory(s.id); }
                       }}
                       className="bg-gray-100 text-gray-600 px-3 py-1 rounded-lg text-sm hover:bg-gray-200"
                     >
                       {showHistory === s.id ? 'Close' : 'History'}
                     </button>
                     {hasSent(s) ? (
-  <div className="flex gap-2">
-    <button
-  onClick={() => { setCloningSurvey(s); setCloneTitle(`Copy of ${s.title}`); }}
-  className="bg-indigo-50 text-indigo-500 px-3 py-1 rounded-lg text-sm hover:bg-indigo-100"
->
-  Clone
-</button>
-    <span className="bg-gray-100 text-gray-400 px-3 py-1 rounded-lg text-sm cursor-default">
-      Sent ✓
-    </span>
-  </div>
-) : (
+                      <div className="flex gap-2 flex-wrap justify-end">
+                        <button
+                          onClick={() => openReminderModal(s)}
+                          className="bg-yellow-50 text-yellow-600 px-3 py-1 rounded-lg text-sm hover:bg-yellow-100"
+                        >
+                          🔔 Remind
+                        </button>
+                        <button
+                          onClick={() => { setCloningSurvey(s); setCloneTitle(`Copy of ${s.title}`); }}
+                          className="bg-indigo-50 text-indigo-500 px-3 py-1 rounded-lg text-sm hover:bg-indigo-100"
+                        >
+                          Clone
+                        </button>
+                        <span className="bg-gray-100 text-gray-400 px-3 py-1 rounded-lg text-sm cursor-default">
+                          Sent ✓
+                        </span>
+                      </div>
+                    ) : (
                       <>
                         <button
-  onClick={() => setSurveyToDelete(s.id)}
-  className="bg-red-50 text-red-400 px-3 py-1 rounded-lg text-sm hover:bg-red-100"
->
-  Delete
-</button>
-<button
-  onClick={() => { setSchedulingSurvey(s); setScheduleData({ scheduled_at: '', user_ids: [], deadline: '' }); }}
-  className="bg-orange-50 text-orange-500 px-3 py-1 rounded-lg text-sm hover:bg-orange-100"
->
-  Schedule
-</button>
-<button
-  onClick={() => { setSelectedSurvey(s.id); setShowSendModal(true); }}
-  className="bg-green-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-green-700"
->
-  Send
-</button>
+                          onClick={() => setSurveyToDelete(s.id)}
+                          className="bg-red-50 text-red-400 px-3 py-1 rounded-lg text-sm hover:bg-red-100"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          onClick={() => { setSchedulingSurvey(s); setScheduleData({ scheduled_at: '', user_ids: [], deadline: '', reminder_enabled: false }); }}
+                          className="bg-orange-50 text-orange-500 px-3 py-1 rounded-lg text-sm hover:bg-orange-100"
+                        >
+                          Schedule
+                        </button>
+                        <button
+                          onClick={() => { setSelectedSurvey(s.id); setShowSendModal(true); }}
+                          className="bg-green-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-green-700"
+                        >
+                          Send
+                        </button>
                       </>
                     )}
                   </div>
@@ -446,8 +459,7 @@ loadSurveys();
                         {historyStats.last_sent_at && (
                           <p className="text-xs text-gray-400 mb-3">
                             Last sent: {new Date(historyStats.last_sent_at).toLocaleDateString('en-GB', {
-                              day: '2-digit', month: 'short', year: 'numeric',
-                              hour: '2-digit', minute: '2-digit'
+                              day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
                             })}
                           </p>
                         )}
@@ -468,12 +480,12 @@ loadSurveys();
                             </div>
                           </div>
                           <span
-  className="text-sm font-semibold px-3 py-1 rounded-full whitespace-nowrap"
-  style={{
-    backgroundColor: rateColor(Math.round((historyStats.responded / historyStats.sent_to) * 100)).bg,
-    color: rateColor(Math.round((historyStats.responded / historyStats.sent_to) * 100)).text,
-  }}
->
+                            className="text-sm font-semibold px-3 py-1 rounded-full whitespace-nowrap"
+                            style={{
+                              backgroundColor: rateColor(Math.round((historyStats.responded / historyStats.sent_to) * 100)).bg,
+                              color: rateColor(Math.round((historyStats.responded / historyStats.sent_to) * 100)).text,
+                            }}
+                          >
                             {Math.round((historyStats.responded / historyStats.sent_to) * 100)}% response rate
                           </span>
                         </div>
@@ -503,11 +515,8 @@ loadSurveys();
                           className="accent-blue-600"
                           onChange={e => {
                             const ids = g.member_ids || [];
-                            if (e.target.checked) {
-                              setSelectedUserIds(prev => [...new Set([...prev, ...ids])]);
-                            } else {
-                              setSelectedUserIds(prev => prev.filter(id => !ids.includes(id)));
-                            }
+                            if (e.target.checked) setSelectedUserIds(prev => [...new Set([...prev, ...ids])]);
+                            else setSelectedUserIds(prev => prev.filter(id => !ids.includes(id)));
                           }}
                         />
                         <span className="text-gray-700 text-sm font-medium">{g.name}</span>
@@ -528,11 +537,8 @@ loadSurveys();
                         className="accent-blue-600"
                         checked={selectedUserIds.includes(u.id)}
                         onChange={e => {
-                          if (e.target.checked) {
-                            setSelectedUserIds(prev => [...prev, u.id]);
-                          } else {
-                            setSelectedUserIds(prev => prev.filter(id => id !== u.id));
-                          }
+                          if (e.target.checked) setSelectedUserIds(prev => [...prev, u.id]);
+                          else setSelectedUserIds(prev => prev.filter(id => id !== u.id));
                         }}
                       />
                       <span className="text-gray-700 text-sm">{u.name}</span>
@@ -542,32 +548,41 @@ loadSurveys();
               </div>
 
               <div className="mb-4">
-  <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">
-    Deadline <span className="text-gray-400 font-normal normal-case">(optional)</span>
-  </p>
-  <input
-    type="datetime-local"
-    className="w-full border rounded-lg p-2 text-gray-800 text-sm"
-    value={deadline}
-    onChange={e => setDeadline(e.target.value)}
-  />
-</div>
+                <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">
+                  Deadline <span className="text-gray-400 font-normal normal-case">(optional)</span>
+                </p>
+                <input
+                  type="datetime-local"
+                  className="w-full border rounded-lg p-2 text-gray-800 text-sm"
+                  value={deadline}
+                  onChange={e => setDeadline(e.target.value)}
+                />
+              </div>
+
+              {/* 24H REMINDER TOGGLE */}
+              <div className="mb-5 flex items-center justify-between bg-gray-50 rounded-lg px-4 py-3 border">
+                <div>
+                  <p className="text-sm font-semibold text-gray-700">🔔 24h automatic reminder</p>
+                  <p className="text-xs text-gray-400 mt-0.5">Reminds non-responders every 24h until deadline or completion</p>
+                </div>
+                <Toggle checked={reminderEnabled} onChange={() => setReminderEnabled(!reminderEnabled)} />
+              </div>
 
               <div className="flex gap-2">
-  <button
-    onClick={() => { setShowSendModal(false); setSelectedUserIds([]); }}
-    className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg"
-  >
-    Cancel
-  </button>
-  <button
-    onClick={() => setShowPreview(true)}
-    className="flex-1 bg-gray-100 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-200"
-  >
-    Preview
-  </button>
-  <button
-    onClick={() => setShowConfirmSend(true)}
+                <button
+                  onClick={() => { setShowSendModal(false); setSelectedUserIds([]); setReminderEnabled(false); }}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => setShowPreview(true)}
+                  className="flex-1 bg-gray-100 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-200"
+                >
+                  Preview
+                </button>
+                <button
+                  onClick={() => setShowConfirmSend(true)}
                   disabled={selectedUserIds.length === 0}
                   className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg disabled:opacity-50"
                 >
@@ -589,19 +604,17 @@ loadSurveys();
                   {selectedUserIds.length} recipient{selectedUserIds.length !== 1 ? 's' : ''}
                 </span>.
               </p>
+              {reminderEnabled && (
+                <p className="text-xs text-indigo-600 bg-indigo-50 rounded-lg px-3 py-2 mb-3">
+                  🔔 Automatic 24h reminders are enabled for this survey.
+                </p>
+              )}
               <p className="text-gray-400 text-xs mb-6">Once sent, this survey cannot be sent again or deleted.</p>
               <div className="flex gap-2">
-                <button
-                  onClick={() => setShowConfirmSend(false)}
-                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
-                >
+                <button onClick={() => setShowConfirmSend(false)} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm">
                   Go back
                 </button>
-                <button
-                  onClick={sendSurvey}
-                  disabled={sending}
-                  className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg text-sm disabled:opacity-50"
-                >
+                <button onClick={sendSurvey} disabled={sending} className="flex-1 bg-green-600 text-white px-4 py-2 rounded-lg text-sm disabled:opacity-50">
                   {sending ? 'Sending...' : 'Confirm & send'}
                 </button>
               </div>
@@ -618,303 +631,288 @@ loadSurveys();
                 This survey has not been sent yet. Are you sure you want to delete it? This action cannot be undone.
               </p>
               <div className="flex gap-2">
+                <button onClick={() => setSurveyToDelete(null)} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm">Cancel</button>
+                <button onClick={() => deleteSurvey(surveyToDelete)} className="flex-1 bg-red-500 text-white px-4 py-2 rounded-lg text-sm hover:bg-red-600">Delete</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* CLONE MODAL */}
+        {cloningSurvey && (
+          <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+            <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">
+              <h2 className="font-bold text-gray-800 mb-1">Clone survey</h2>
+              <p className="text-gray-400 text-xs mb-4">Original: {cloningSurvey.title}</p>
+              <input
+                className="w-full border rounded-lg p-3 text-gray-800 mb-4"
+                placeholder="New survey title"
+                value={cloneTitle}
+                onChange={e => setCloneTitle(e.target.value)}
+                onKeyDown={async e => {
+                  if (e.key === 'Enter' && cloneTitle.trim()) {
+                    await api.post(`/api/surveys/${cloningSurvey.id}/clone`, { title: cloneTitle.trim() });
+                    setCloningSurvey(null); setCloneTitle(''); loadSurveys();
+                  }
+                }}
+                autoFocus
+              />
+              <div className="flex gap-2">
+                <button onClick={() => { setCloningSurvey(null); setCloneTitle(''); }} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm">Cancel</button>
                 <button
-                  onClick={() => setSurveyToDelete(null)}
-                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
+                  onClick={async () => {
+                    if (!cloneTitle.trim()) return;
+                    await api.post(`/api/surveys/${cloningSurvey.id}/clone`, { title: cloneTitle.trim() });
+                    setCloningSurvey(null); setCloneTitle(''); loadSurveys();
+                  }}
+                  className="flex-1 bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-indigo-700"
                 >
-                  Cancel
-                </button>
-                <button
-                  onClick={() => deleteSurvey(surveyToDelete)}
-                  className="flex-1 bg-red-500 text-white px-4 py-2 rounded-lg text-sm hover:bg-red-600"
-                >
-                  Delete
+                  Clone
                 </button>
               </div>
             </div>
           </div>
         )}
-{/* CLONE MODAL */}
-{cloningSurvey && (
-  <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
-    <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">
-      <h2 className="font-bold text-gray-800 mb-1">Clone survey</h2>
-      <p className="text-gray-400 text-xs mb-4">Original: {cloningSurvey.title}</p>
-      <input
-        className="w-full border rounded-lg p-3 text-gray-800 mb-4"
-        placeholder="New survey title"
-        value={cloneTitle}
-        onChange={e => setCloneTitle(e.target.value)}
-        onKeyDown={async e => {
-          if (e.key === 'Enter' && cloneTitle.trim()) {
-            await api.post(`/api/surveys/${cloningSurvey.id}/clone`, { title: cloneTitle.trim() });
-            setCloningSurvey(null);
-            setCloneTitle('');
-            loadSurveys();
-          }
-        }}
-        autoFocus
-      />
-      <div className="flex gap-2">
-        <button
-          onClick={() => { setCloningSurvey(null); setCloneTitle(''); }}
-          className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
-        >
-          Cancel
-        </button>
-        <button
-          onClick={async () => {
-            if (!cloneTitle.trim()) return;
-            await api.post(`/api/surveys/${cloningSurvey.id}/clone`, { title: cloneTitle.trim() });
-            setCloningSurvey(null);
-            setCloneTitle('');
-            loadSurveys();
-          }}
-          className="flex-1 bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-indigo-700"
-        >
-          Clone
-        </button>
-      </div>
-    </div>
-  </div>
-)}
 
-{/* SCHEDULE MODAL */}
-{schedulingSurvey && (
-  <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
-    <div className="bg-white rounded-xl p-6 w-full max-w-md max-h-[80vh] overflow-y-auto shadow-xl">
-      <h2 className="font-bold text-gray-800 mb-1">Schedule survey</h2>
-      <p className="text-gray-400 text-xs mb-4">{schedulingSurvey.title}</p>
+        {/* SCHEDULE MODAL */}
+        {schedulingSurvey && (
+          <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+            <div className="bg-white rounded-xl p-6 w-full max-w-md max-h-[80vh] overflow-y-auto shadow-xl">
+              <h2 className="font-bold text-gray-800 mb-1">Schedule survey</h2>
+              <p className="text-gray-400 text-xs mb-4">{schedulingSurvey.title}</p>
 
-      <div className="mb-4">
-        <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Send date & time</p>
-        <input
-          type="datetime-local"
-          className="w-full border rounded-lg p-2 text-gray-800 text-sm"
-          value={scheduleData.scheduled_at}
-          onChange={e => setScheduleData(d => ({ ...d, scheduled_at: e.target.value }))}
-        />
-      </div>
-
-      <div className="mb-4">
-        <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">
-          Deadline <span className="text-gray-400 font-normal normal-case">(optional)</span>
-        </p>
-        <input
-          type="datetime-local"
-          className="w-full border rounded-lg p-2 text-gray-800 text-sm"
-          value={scheduleData.deadline}
-          onChange={e => setScheduleData(d => ({ ...d, deadline: e.target.value }))}
-        />
-      </div>
-
-      {groups.length > 0 && (
-        <div className="mb-4">
-          <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Groups</p>
-          <div className="divide-y border rounded-lg">
-            {groups.map(g => (
-              <label key={g.id} className="flex items-center gap-3 px-3 py-2 hover:bg-orange-50 cursor-pointer">
+              <div className="mb-4">
+                <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Send date & time</p>
                 <input
-                  type="checkbox"
-                  className="accent-orange-500"
-                  onChange={e => {
-                    const ids = g.member_ids || [];
-                    if (e.target.checked) {
-                      setScheduleData(d => ({ ...d, user_ids: [...new Set([...d.user_ids, ...ids])] }));
-                    } else {
-                      setScheduleData(d => ({ ...d, user_ids: d.user_ids.filter(id => !ids.includes(id)) }));
-                    }
-                  }}
+                  type="datetime-local"
+                  className="w-full border rounded-lg p-2 text-gray-800 text-sm"
+                  value={scheduleData.scheduled_at}
+                  onChange={e => setScheduleData(d => ({ ...d, scheduled_at: e.target.value }))}
                 />
-                <span className="text-gray-700 text-sm font-medium">{g.name}</span>
-                <span className="text-gray-400 text-xs">{g.member_ids?.length} members</span>
-              </label>
-            ))}
-          </div>
-        </div>
-      )}
+              </div>
 
-      <div className="mb-4">
-        <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Individual users</p>
-        <div className="divide-y border rounded-lg max-h-40 overflow-y-auto">
-          {users.map(u => (
-            <label key={u.id} className="flex items-center gap-3 px-3 py-2 hover:bg-orange-50 cursor-pointer">
-              <input
-                type="checkbox"
-                className="accent-orange-500"
-                checked={scheduleData.user_ids.includes(u.id)}
-                onChange={e => {
-                  if (e.target.checked) {
-                    setScheduleData(d => ({ ...d, user_ids: [...d.user_ids, u.id] }));
-                  } else {
-                    setScheduleData(d => ({ ...d, user_ids: d.user_ids.filter(id => id !== u.id) }));
-                  }
-                }}
-              />
-              <span className="text-gray-700 text-sm">{u.name}</span>
-            </label>
-          ))}
-        </div>
-      </div>
+              <div className="mb-4">
+                <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">
+                  Deadline <span className="text-gray-400 font-normal normal-case">(optional)</span>
+                </p>
+                <input
+                  type="datetime-local"
+                  className="w-full border rounded-lg p-2 text-gray-800 text-sm"
+                  value={scheduleData.deadline}
+                  onChange={e => setScheduleData(d => ({ ...d, deadline: e.target.value }))}
+                />
+              </div>
 
-      <p className="text-sm text-gray-500 mb-4">
-        {scheduleData.user_ids.length} recipient{scheduleData.user_ids.length !== 1 ? 's' : ''} selected
-      </p>
-
-      <div className="flex gap-2">
-  <button
-    onClick={() => setSchedulingSurvey(null)}
-    className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
-  >
-    Cancel
-  </button>
-  <button
-    onClick={() => { setSelectedSurvey(schedulingSurvey.id); setShowPreview(true); }}
-    className="flex-1 bg-gray-100 text-gray-700 px-4 py-2 rounded-lg text-sm hover:bg-gray-200"
-  >
-    Preview
-  </button>
-  <button
-    onClick={async () => {
-            if (!scheduleData.scheduled_at || scheduleData.user_ids.length === 0) return;
-            await api.post(`/api/surveys/${schedulingSurvey.id}/schedule`, {
-              scheduled_at: scheduleData.scheduled_at,
-              user_ids: scheduleData.user_ids,
-              deadline: scheduleData.deadline || null,
-            });
-            setSchedulingSurvey(null);
-            loadSurveys();
-          }}
-          disabled={!scheduleData.scheduled_at || scheduleData.user_ids.length === 0}
-          className="flex-1 bg-orange-500 text-white px-4 py-2 rounded-lg text-sm hover:bg-orange-600 disabled:opacity-50"
-        >
-          Confirm schedule
-        </button>
-      </div>
-    </div>
-  </div>
-)}
-
-{/* SLACK PREVIEW MODAL */}
-{showPreview && selectedSurvey && (
-  <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
-    <div className="bg-white rounded-xl w-full max-w-lg shadow-xl overflow-hidden">
-      {/* Header */}
-      <div className="flex justify-between items-center px-5 py-4 border-b">
-        <div>
-          <p className="font-bold text-gray-800">Slack preview</p>
-          <p className="text-xs text-gray-400">This is how employees will see the message</p>
-        </div>
-        <button onClick={() => setShowPreview(false)} className="text-gray-400 hover:text-gray-600 text-xl">✕</button>
-      </div>
-
-      {/* Slack-style message */}
-      <div className="p-5 bg-[#1a1d21] max-h-[70vh] overflow-y-auto">
-        <div className="flex gap-3">
-          {/* Avatar */}
-          <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white text-sm font-bold shrink-0">
-            K
-          </div>
-          <div className="flex-1">
-            {/* Sender */}
-            <div className="flex items-baseline gap-2 mb-1">
-              <span className="font-bold text-white text-sm">Koryo</span>
-              <span className="text-[#ababad] text-xs">APP</span>
-              <span className="text-[#ababad] text-xs">Today</span>
-            </div>
-
-            {/* Message bubble */}
-            <div className="bg-[#222529] rounded-lg p-4 border border-[#383838]">
-              {(() => {
-                const survey = surveys.find(s => s.id === selectedSurvey);
-                if (!survey) return null;
-                return (
-                  <>
-                    <p className="text-white font-bold text-sm mb-1">{survey.title}</p>
-                    <p className="text-[#ababad] text-sm mb-4">Your opinion matters. Please answer these questions from 1 to 10:</p>
-                    <div className="border-t border-[#383838] my-3" />
-                    {survey.questions?.map((q: any, i: number) => (
-                      <div key={i} className="mb-4">
-                        <p className="text-white text-sm font-medium mb-2">{i + 1}. {q.text}</p>
-                        <div className="flex flex-wrap gap-1">
-                          {[1,2,3,4,5,6,7,8,9,10].map(n => (
-                            <span key={n} className="bg-[#2c2d30] border border-[#484848] text-[#ababad] text-xs px-2 py-1 rounded">
-                              {n}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
+              {groups.length > 0 && (
+                <div className="mb-4">
+                  <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Groups</p>
+                  <div className="divide-y border rounded-lg">
+                    {groups.map(g => (
+                      <label key={g.id} className="flex items-center gap-3 px-3 py-2 hover:bg-orange-50 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          className="accent-orange-500"
+                          onChange={e => {
+                            const ids = g.member_ids || [];
+                            if (e.target.checked) setScheduleData(d => ({ ...d, user_ids: [...new Set([...d.user_ids, ...ids])] }));
+                            else setScheduleData(d => ({ ...d, user_ids: d.user_ids.filter(id => !ids.includes(id)) }));
+                          }}
+                        />
+                        <span className="text-gray-700 text-sm font-medium">{g.name}</span>
+                        <span className="text-gray-400 text-xs">{g.member_ids?.length} members</span>
+                      </label>
                     ))}
-                    <div className="border-t border-[#383838] my-3" />
-                    <button className="bg-indigo-600 text-white text-sm px-4 py-2 rounded font-medium">
-                      📩 Submit answers
-                    </button>
-                  </>
-                );
-              })()}
+                  </div>
+                </div>
+              )}
+
+              <div className="mb-4">
+                <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Individual users</p>
+                <div className="divide-y border rounded-lg max-h-40 overflow-y-auto">
+                  {users.map(u => (
+                    <label key={u.id} className="flex items-center gap-3 px-3 py-2 hover:bg-orange-50 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="accent-orange-500"
+                        checked={scheduleData.user_ids.includes(u.id)}
+                        onChange={e => {
+                          if (e.target.checked) setScheduleData(d => ({ ...d, user_ids: [...d.user_ids, u.id] }));
+                          else setScheduleData(d => ({ ...d, user_ids: d.user_ids.filter(id => id !== u.id) }));
+                        }}
+                      />
+                      <span className="text-gray-700 text-sm">{u.name}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <p className="text-sm text-gray-500 mb-4">
+                {scheduleData.user_ids.length} recipient{scheduleData.user_ids.length !== 1 ? 's' : ''} selected
+              </p>
+
+              {/* 24H REMINDER TOGGLE */}
+              <div className="mb-5 flex items-center justify-between bg-gray-50 rounded-lg px-4 py-3 border">
+                <div>
+                  <p className="text-sm font-semibold text-gray-700">🔔 24h automatic reminder</p>
+                  <p className="text-xs text-gray-400 mt-0.5">Reminds non-responders every 24h until deadline or completion</p>
+                </div>
+                <Toggle
+                  checked={scheduleData.reminder_enabled}
+                  onChange={() => setScheduleData(d => ({ ...d, reminder_enabled: !d.reminder_enabled }))}
+                />
+              </div>
+
+              <div className="flex gap-2">
+                <button onClick={() => setSchedulingSurvey(null)} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm">Cancel</button>
+                <button
+                  onClick={() => { setSelectedSurvey(schedulingSurvey.id); setShowPreview(true); }}
+                  className="flex-1 bg-gray-100 text-gray-700 px-4 py-2 rounded-lg text-sm hover:bg-gray-200"
+                >
+                  Preview
+                </button>
+                <button
+                  onClick={async () => {
+                    if (!scheduleData.scheduled_at || scheduleData.user_ids.length === 0) return;
+                    await api.post(`/api/surveys/${schedulingSurvey.id}/schedule`, {
+                      scheduled_at: scheduleData.scheduled_at,
+                      user_ids: scheduleData.user_ids,
+                      deadline: scheduleData.deadline || null,
+                      reminder_enabled: scheduleData.reminder_enabled,
+                    });
+                    setSchedulingSurvey(null);
+                    loadSurveys();
+                  }}
+                  disabled={!scheduleData.scheduled_at || scheduleData.user_ids.length === 0}
+                  className="flex-1 bg-orange-500 text-white px-4 py-2 rounded-lg text-sm hover:bg-orange-600 disabled:opacity-50"
+                >
+                  Confirm schedule
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      </div>
+        )}
 
-      {/* Footer */}
-      <div className="px-5 py-4 border-t flex justify-end">
-        <button
-          onClick={() => setShowPreview(false)}
-          className="bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
-        >
-          Close
-        </button>
-      </div>
-    </div>
-  </div>
-)}
-
-{/* QUESTIONS MODAL */}
-{showQuestionsModal && (
-  <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-    <div className="bg-white rounded-xl w-full max-w-lg shadow-xl overflow-hidden">
-      {/* Header */}
-      <div className="px-6 py-4 border-b flex justify-between items-start">
-        <div>
-          <p className="font-bold text-gray-900">{showQuestionsModal.title}</p>
-          <p className="text-xs text-gray-400 mt-0.5">{showQuestionsModal.questions?.length} questions</p>
-        </div>
-        <button onClick={() => setShowQuestionsModal(null)} className="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
-      </div>
-
-      {/* Questions list */}
-      <div className="px-6 py-4 max-h-[60vh] overflow-y-auto space-y-3">
-        {showQuestionsModal.questions?.map((q: any, i: number) => (
-          <div key={i} className="flex items-start gap-3 py-3 border-b last:border-0">
-            <span className="text-gray-300 font-medium text-sm shrink-0 w-5 text-right">{i + 1}</span>
-            <div className="flex-1 min-w-0">
-              <p className="text-gray-800 text-sm">{q.text}</p>
-            </div>
-            <div className="flex flex-col items-end gap-1 shrink-0">
-              {q.sub && (
-                <span className="text-xs text-indigo-500 bg-indigo-50 px-2 py-0.5 rounded-full whitespace-nowrap">{q.sub}</span>
-              )}
-              {q.category && (
-                <span className="text-xs text-gray-400 whitespace-nowrap">{q.category}</span>
-              )}
+        {/* MANUAL REMINDER MODAL */}
+        {reminderSurvey && (
+          <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+            <div className="bg-white rounded-xl p-6 w-full max-w-md shadow-xl">
+              <h2 className="font-bold text-gray-800 mb-1">Send reminder</h2>
+              <p className="text-gray-400 text-xs mb-4">{reminderSurvey.title} · Only sent to people who haven't responded yet</p>
+              <div className="mb-4">
+                <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-2">Message</p>
+                <textarea
+                  className="w-full border rounded-lg p-3 text-gray-800 text-sm resize-none"
+                  rows={5}
+                  value={reminderMessage}
+                  onChange={e => setReminderMessage(e.target.value)}
+                />
+                <p className="text-xs text-gray-400 mt-1">You can edit this message before sending.</p>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => { setReminderSurvey(null); setReminderMessage(''); }}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={sendManualReminder}
+                  disabled={sendingReminder || !reminderMessage.trim()}
+                  className="flex-1 bg-yellow-500 text-white px-4 py-2 rounded-lg text-sm hover:bg-yellow-600 disabled:opacity-50"
+                >
+                  {sendingReminder ? 'Sending...' : '🔔 Send reminder'}
+                </button>
+              </div>
             </div>
           </div>
-        ))}
-      </div>
+        )}
 
-      {/* Footer */}
-      <div className="px-6 py-4 border-t flex justify-end">
-        <button
-          onClick={() => setShowQuestionsModal(null)}
-          className="bg-gray-100 text-gray-700 px-4 py-2 rounded-lg text-sm hover:bg-gray-200"
-        >
-          Close
-        </button>
-      </div>
-    </div>
-  </div>
-)}
+        {/* SLACK PREVIEW MODAL */}
+        {showPreview && selectedSurvey && (
+          <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+            <div className="bg-white rounded-xl w-full max-w-lg shadow-xl overflow-hidden">
+              <div className="flex justify-between items-center px-5 py-4 border-b">
+                <div>
+                  <p className="font-bold text-gray-800">Slack preview</p>
+                  <p className="text-xs text-gray-400">This is how employees will see the message</p>
+                </div>
+                <button onClick={() => setShowPreview(false)} className="text-gray-400 hover:text-gray-600 text-xl">✕</button>
+              </div>
+              <div className="p-5 bg-[#1a1d21] max-h-[70vh] overflow-y-auto">
+                <div className="flex gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white text-sm font-bold shrink-0">K</div>
+                  <div className="flex-1">
+                    <div className="flex items-baseline gap-2 mb-1">
+                      <span className="font-bold text-white text-sm">Koryo</span>
+                      <span className="text-[#ababad] text-xs">APP</span>
+                      <span className="text-[#ababad] text-xs">Today</span>
+                    </div>
+                    <div className="bg-[#222529] rounded-lg p-4 border border-[#383838]">
+                      {(() => {
+                        const survey = surveys.find(s => s.id === selectedSurvey);
+                        if (!survey) return null;
+                        return (
+                          <>
+                            <p className="text-white font-bold text-sm mb-1">{survey.title}</p>
+                            <p className="text-[#ababad] text-sm mb-4">Your opinion matters. Please answer these questions from 1 to 10:</p>
+                            <div className="border-t border-[#383838] my-3" />
+                            {survey.questions?.map((q: any, i: number) => (
+                              <div key={i} className="mb-4">
+                                <p className="text-white text-sm font-medium mb-2">{i + 1}. {q.text}</p>
+                                <div className="flex flex-wrap gap-1">
+                                  {[1,2,3,4,5,6,7,8,9,10].map(n => (
+                                    <span key={n} className="bg-[#2c2d30] border border-[#484848] text-[#ababad] text-xs px-2 py-1 rounded">{n}</span>
+                                  ))}
+                                </div>
+                              </div>
+                            ))}
+                            <div className="border-t border-[#383838] my-3" />
+                            <button className="bg-indigo-600 text-white text-sm px-4 py-2 rounded font-medium">📩 Submit answers</button>
+                          </>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="px-5 py-4 border-t flex justify-end">
+                <button onClick={() => setShowPreview(false)} className="bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm">Close</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* QUESTIONS MODAL */}
+        {showQuestionsModal && (
+          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+            <div className="bg-white rounded-xl w-full max-w-lg shadow-xl overflow-hidden">
+              <div className="px-6 py-4 border-b flex justify-between items-start">
+                <div>
+                  <p className="font-bold text-gray-900">{showQuestionsModal.title}</p>
+                  <p className="text-xs text-gray-400 mt-0.5">{showQuestionsModal.questions?.length} questions</p>
+                </div>
+                <button onClick={() => setShowQuestionsModal(null)} className="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
+              </div>
+              <div className="px-6 py-4 max-h-[60vh] overflow-y-auto space-y-3">
+                {showQuestionsModal.questions?.map((q: any, i: number) => (
+                  <div key={i} className="flex items-start gap-3 py-3 border-b last:border-0">
+                    <span className="text-gray-300 font-medium text-sm shrink-0 w-5 text-right">{i + 1}</span>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-gray-800 text-sm">{q.text}</p>
+                    </div>
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      {q.sub && <span className="text-xs text-indigo-500 bg-indigo-50 px-2 py-0.5 rounded-full whitespace-nowrap">{q.sub}</span>}
+                      {q.category && <span className="text-xs text-gray-400 whitespace-nowrap">{q.category}</span>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="px-6 py-4 border-t flex justify-end">
+                <button onClick={() => setShowQuestionsModal(null)} className="bg-gray-100 text-gray-700 px-4 py-2 rounded-lg text-sm hover:bg-gray-200">Close</button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
