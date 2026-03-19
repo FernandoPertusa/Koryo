@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import api from '../lib/api';
 
 export default function ResultsPage() {
@@ -14,16 +14,33 @@ export default function ResultsPage() {
   const [openCategories, setOpenCategories] = useState<Record<string, boolean>>({});
   const [allExpanded, setAllExpanded] = useState(false);
   const [surveyScores, setSurveyScores] = useState<Record<number, number>>({});
+  const [timelineData, setTimelineData] = useState<{ title: string; date: string; score: number }[]>([]);
+  const [activeTab, setActiveTab] = useState<'categories' | 'radar'>('categories');
+  const radarRef = useRef<HTMLCanvasElement>(null);
+  const radarChartRef = useRef<any>(null);
+  const timelineRef = useRef<HTMLCanvasElement>(null);
+  const timelineChartRef = useRef<any>(null);
 
   useEffect(() => { loadAllSurveys(); }, []);
+
+  useEffect(() => {
+    if (activeTab === 'radar' && data && Object.keys(buildStructure()).length > 0) {
+      setTimeout(() => drawRadar(), 100);
+    }
+  }, [activeTab, data]);
+
+  useEffect(() => {
+    if (timelineData.length > 1) setTimeout(() => drawTimeline(), 100);
+  }, [timelineData]);
 
   const loadAllSurveys = async () => {
     const res = await api.get('/api/surveys/with-stats');
     setAllSurveys(res.data.surveys);
     setFilteredSurveys(res.data.surveys);
-    // Load scores for surveys that have responses
-    res.data.surveys.forEach(async (s: any) => {
-      if (s.response_count > 0) {
+
+    const tl: { title: string; date: string; score: number }[] = [];
+    for (const s of res.data.surveys) {
+      if (s.response_count > 0 && s.last_sent_at) {
         try {
           const r = await api.get(`/api/surveys/${s.id}/results`);
           if (r.data.responses.length > 0) {
@@ -33,11 +50,107 @@ export default function ResultsPage() {
             });
             const globalAvg = allScores.reduce((a, b) => a + b, 0) / allScores.length;
             setSurveyScores(prev => ({ ...prev, [s.id]: globalAvg }));
+            tl.push({ title: s.title, date: s.last_sent_at, score: globalAvg });
           }
         } catch {}
       }
-    });
+    }
+    tl.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    setTimelineData(tl);
   };
+
+  const drawTimeline = () => {
+  const canvas = timelineRef.current;
+  if (!canvas || timelineData.length < 2) return;
+  if (timelineChartRef.current) timelineChartRef.current.destroy();
+
+  import('chart.js/auto').then((module) => {
+    const Chart = module.default;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    timelineChartRef.current = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: timelineData.map(d => d.title.length > 20 ? d.title.slice(0, 20) + '…' : d.title),
+        datasets: [{
+          label: 'Global score',
+          data: timelineData.map(d => parseFloat(d.score.toFixed(2))),
+          borderColor: '#4F46E5',
+          backgroundColor: 'rgba(79,70,229,0.08)',
+          borderWidth: 2.5,
+          pointBackgroundColor: '#4F46E5',
+          pointRadius: 5,
+          pointHoverRadius: 7,
+          fill: true,
+          tension: 0.4,
+        }],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (ctx: any) => ` Score: ${ctx.parsed.y.toFixed(1)} / 10`,
+            },
+          },
+        },
+        scales: {
+          y: { min: 0, max: 10, grid: { color: 'rgba(0,0,0,0.05)' }, ticks: { font: { size: 11 }, color: '#9CA3AF' } },
+          x: { grid: { display: false }, ticks: { font: { size: 11 }, color: '#9CA3AF' } },
+        },
+      },
+    });
+  });
+};
+
+  const drawRadar = () => {
+  const canvas = radarRef.current;
+  if (!canvas) return;
+  if (radarChartRef.current) radarChartRef.current.destroy();
+
+  const structure = buildStructure();
+  const labels = Object.keys(structure);
+  const scores = labels.map(cat => {
+    const allScores = Object.values(structure[cat]).flatMap(s => s.questions.flatMap(q => q.scores));
+    return parseFloat(avg(allScores).toFixed(2));
+  });
+
+  import('chart.js/auto').then((module) => {
+    const Chart = module.default;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    radarChartRef.current = new Chart(ctx, {
+      type: 'radar',
+      data: {
+        labels,
+        datasets: [{
+          label: 'Score',
+          data: scores,
+          backgroundColor: 'rgba(79,70,229,0.15)',
+          borderColor: '#4F46E5',
+          borderWidth: 2,
+          pointBackgroundColor: '#4F46E5',
+          pointRadius: 4,
+        }],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          r: {
+            min: 0, max: 10,
+            ticks: { stepSize: 2, font: { size: 10 }, color: '#9CA3AF', backdropColor: 'transparent' },
+            grid: { color: 'rgba(0,0,0,0.07)' },
+            pointLabels: { font: { size: 12 }, color: '#374151' },
+          },
+        },
+      },
+    });
+  });
+};
 
   const handleSearch = (term: string) => {
     setSearch(term);
@@ -50,13 +163,17 @@ export default function ResultsPage() {
 
   const loadResults = async (survey: any) => {
     if (selectedSurvey?.id === survey.id) {
-      setSelectedSurvey(null); setData(null); setAnalysis(null); return;
+      setSelectedSurvey(null); setData(null); setAnalysis(null);
+      if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
+      return;
     }
     setSelectedSurvey(survey);
     setLoading(true);
     setAnalysis(null);
     setOpenCategories({});
     setAllExpanded(false);
+    setActiveTab('categories');
+    if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
     const res = await api.get(`/api/surveys/${survey.id}/results`);
     setData(res.data);
     setLoading(false);
@@ -107,10 +224,10 @@ export default function ResultsPage() {
 
   const avg = (scores: number[]) => scores.reduce((a, b) => a + b, 0) / scores.length;
   const scoreColor = (score: number) => score >= 8 ? '#10B981' : score >= 5 ? '#F59E0B' : '#EF4444';
-    const scoreBg = (score: number) => score >= 8 ? '#D1FAE5' : score >= 5 ? '#FEF3C7' : '#FEE2E2';
-    const scoreText = (score: number) => score >= 8 ? '#065F46' : score >= 5 ? '#92400E' : '#991B1B';
-    const catHeaderBg = (score: number) => score >= 8 ? 'rgba(16,185,129,0.04)' : score >= 5 ? 'rgba(245,158,11,0.04)' : 'rgba(239,68,68,0.06)';
-    const scoreTrend = (score: number) => score >= 8 ? '↑' : score >= 5 ? '→' : '↓';
+  const scoreBg = (score: number) => score >= 8 ? '#D1FAE5' : score >= 5 ? '#FEF3C7' : '#FEE2E2';
+  const scoreText = (score: number) => score >= 8 ? '#065F46' : score >= 5 ? '#92400E' : '#991B1B';
+  const catHeaderBg = (score: number) => score >= 8 ? 'rgba(16,185,129,0.04)' : score >= 5 ? 'rgba(245,158,11,0.04)' : 'rgba(239,68,68,0.06)';
+  const scoreTrend = (score: number) => score >= 8 ? '↑' : score >= 5 ? '→' : '↓';
 
   const ScoreBadge = ({ score, size = 'sm' }: { score: number; size?: 'sm' | 'md' }) => (
     <span style={{
@@ -124,18 +241,18 @@ export default function ResultsPage() {
   );
 
   const SegmentedBar = ({ score, height = 8 }: { score: number; height?: number }) => {
-  const pct = (score / 10) * 100;
-  const color = score >= 8 ? '#10B981' : score >= 5 ? '#F59E0B' : '#EF4444';
-  return (
-    <div style={{ width: '100%' }}>
-      <div style={{ position: 'relative', height, background: '#F3F4F6', borderRadius: height, overflow: 'hidden' }}>
-        <div style={{ height: '100%', width: `${pct}%`, backgroundColor: color, borderRadius: height, transition: 'width 0.3s ease' }} />
-        <div style={{ position: 'absolute', top: 0, left: '40%', width: '1px', height: '100%', background: 'white', opacity: 0.6 }} />
-        <div style={{ position: 'absolute', top: 0, left: '70%', width: '1px', height: '100%', background: 'white', opacity: 0.6 }} />
+    const pct = (score / 10) * 100;
+    const color = score >= 8 ? '#10B981' : score >= 5 ? '#F59E0B' : '#EF4444';
+    return (
+      <div style={{ width: '100%' }}>
+        <div style={{ position: 'relative', height, background: '#F3F4F6', borderRadius: height, overflow: 'hidden' }}>
+          <div style={{ height: '100%', width: `${pct}%`, backgroundColor: color, borderRadius: height, transition: 'width 0.3s ease' }} />
+          <div style={{ position: 'absolute', top: 0, left: '40%', width: '1px', height: '100%', background: 'white', opacity: 0.6 }} />
+          <div style={{ position: 'absolute', top: 0, left: '70%', width: '1px', height: '100%', background: 'white', opacity: 0.6 }} />
+        </div>
       </div>
-    </div>
-  );
-};
+    );
+  };
 
   const structure = buildStructure();
   const responseRate = data ? Math.round((data.responded / Math.max(data.sent_to, 1)) * 100) : 0;
@@ -199,6 +316,32 @@ export default function ResultsPage() {
       <div className="max-w-3xl mx-auto">
         <h1 className="text-2xl font-bold text-gray-900 mb-6">📊 Results</h1>
 
+        {/* TIMELINE */}
+        {timelineData.length >= 2 && (
+          <div className="bg-white rounded-xl shadow p-5 mb-6">
+            <div className="flex justify-between items-center mb-4">
+              <div>
+                <p className="font-semibold text-gray-800">Score over time</p>
+                <p className="text-xs text-gray-400 mt-0.5">Global score per survey · {timelineData.length} surveys</p>
+              </div>
+              {timelineData.length >= 2 && (() => {
+                const diff = timelineData[timelineData.length - 1].score - timelineData[0].score;
+                const color = diff >= 0 ? '#10B981' : '#EF4444';
+                return (
+                  <span style={{ color, backgroundColor: diff >= 0 ? '#D1FAE5' : '#FEE2E2' }}
+                    className="text-sm font-bold px-3 py-1 rounded-full">
+                    {diff >= 0 ? '↑' : '↓'} {Math.abs(diff).toFixed(1)} pts
+                  </span>
+                );
+              })()}
+            </div>
+            <div style={{ height: '180px' }}>
+              <canvas ref={timelineRef} />
+            </div>
+          </div>
+        )}
+
+        {/* SEARCH */}
         <div className="bg-white rounded-xl shadow p-4 mb-4">
           <input
             className="w-full border rounded-lg p-3 text-gray-800"
@@ -208,6 +351,7 @@ export default function ResultsPage() {
           />
         </div>
 
+        {/* SURVEY LIST */}
         <div className="bg-white rounded-xl shadow mb-6 overflow-hidden">
           {filteredSurveys.length === 0 ? (
             <p className="text-gray-400 text-sm p-6">No surveys found.</p>
@@ -224,7 +368,7 @@ export default function ResultsPage() {
                       <div className="flex gap-4 mt-1">
                         <span className="text-xs text-gray-400">{s.questions?.length} question{s.questions?.length !== 1 ? 's' : ''}</span>
                         {s.last_sent_at ? (
-                          <span className="text-xs text-gray-400">Last sent: {new Date(s.last_sent_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                          <span className="text-xs text-gray-400">Last sent: {new Date(s.last_sent_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
                         ) : (
                           <span className="text-xs text-gray-300">Not sent yet</span>
                         )}
@@ -309,91 +453,133 @@ export default function ResultsPage() {
                           </div>
                         )}
 
-                        {/* EXPAND/COLLAPSE ALL */}
-                        {sortedCategories.length > 0 && (
-                          <div className="flex justify-between items-center mb-3">
-                            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Categories · lowest first</p>
-                            <button onClick={toggleAll} className="text-xs text-indigo-500 hover:text-indigo-700">
-                              {allExpanded ? 'Collapse all ▲' : 'Expand all ▼'}
+                        {/* TABS */}
+                        {data.responses.length > 0 && (
+                          <div className="flex gap-1 mb-4 bg-gray-100 rounded-lg p-1">
+                            <button
+                              onClick={() => setActiveTab('categories')}
+                              className={`flex-1 py-1.5 rounded-md text-sm font-medium transition-all ${activeTab === 'categories' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+                            >
+                              Categories
+                            </button>
+                            <button
+                              onClick={() => setActiveTab('radar')}
+                              className={`flex-1 py-1.5 rounded-md text-sm font-medium transition-all ${activeTab === 'radar' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+                            >
+                              Radar chart
                             </button>
                           </div>
                         )}
 
-                        {/* CATEGORIES */}
-                        {sortedCategories.map(([cat, subs]) => {
-                          const catScores = Object.values(subs).flatMap(s => s.questions.flatMap(q => q.scores));
-                          const catAvg = avg(catScores);
-                          const isOpen = openCategories[cat];
-                          const totalQuestions = Object.values(subs).reduce((acc, s) => acc + s.questions.length, 0);
-
-                          return (
-                            <div key={cat} className="mb-3 bg-white rounded-xl border overflow-hidden">
-                              <button
-                                onClick={() => toggleCategory(cat)}
-                                className="w-full flex items-center justify-between px-5 py-4 transition-colors"
-                                style={{ backgroundColor: catHeaderBg(catAvg) }}
-                              >
-                                <div className="flex items-center gap-3">
-                                  <span className="font-semibold text-gray-800">{cat}</span>
-                                  <span className="text-xs text-gray-400">{totalQuestions} question{totalQuestions !== 1 ? 's' : ''}</span>
-                                </div>
-                                <div className="flex items-center gap-3">
-                                  <div className="flex items-center gap-2 w-32">
-                                    <SegmentedBar score={catAvg} height={6} />
+                        {/* RADAR TAB */}
+                        {activeTab === 'radar' && data.responses.length > 0 && (
+                          <div className="bg-white rounded-xl border p-5 mb-4">
+                            <p className="text-sm font-semibold text-gray-600 mb-4">Score by category</p>
+                            <div style={{ height: '300px', position: 'relative' }}>
+                              <canvas ref={radarRef} />
+                            </div>
+                            {/* Category scores list below radar */}
+                            <div className="mt-4 grid grid-cols-2 gap-2">
+                              {sortedCategories.map(([cat, subs]) => {
+                                const catScores = Object.values(subs).flatMap(s => s.questions.flatMap(q => q.scores));
+                                const catAvg = avg(catScores);
+                                return (
+                                  <div key={cat} className="flex items-center justify-between px-3 py-2 rounded-lg" style={{ background: '#F9FAFB' }}>
+                                    <span className="text-xs text-gray-600 truncate mr-2">{cat}</span>
+                                    <ScoreBadge score={catAvg} />
                                   </div>
-                                  <ScoreBadge score={catAvg} />
-                                  <span className="text-gray-400 text-xs">{isOpen ? '▲' : '▼'}</span>
-                                </div>
-                              </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
 
-                              {isOpen && (
-                                <div className="border-t">
-                                  {Object.entries(subs).map(([sub, { questions }]) => {
-                                    const subScores = questions.flatMap(q => q.scores);
-                                    const subAvg = avg(subScores);
+                        {/* CATEGORIES TAB */}
+                        {activeTab === 'categories' && (
+                          <>
+                            {sortedCategories.length > 0 && (
+                              <div className="flex justify-between items-center mb-3">
+                                <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Categories · lowest first</p>
+                                <button onClick={toggleAll} className="text-xs text-indigo-500 hover:text-indigo-700">
+                                  {allExpanded ? 'Collapse all ▲' : 'Expand all ▼'}
+                                </button>
+                              </div>
+                            )}
 
-                                    return (
-                                      <div key={sub} className="border-b last:border-0">
-                                        <div className="flex items-center justify-between px-5 py-3 bg-gray-50">
-                                          <span className="text-sm font-medium text-gray-600">{sub}</span>
-                                          <div className="flex items-center gap-2">
-                                            <div className="w-16">
-                                              <SegmentedBar score={subAvg} height={4} />
-                                            </div>
-                                            <ScoreBadge score={subAvg} />
-                                          </div>
-                                        </div>
+                            {sortedCategories.map(([cat, subs]) => {
+                              const catScores = Object.values(subs).flatMap(s => s.questions.flatMap(q => q.scores));
+                              const catAvg = avg(catScores);
+                              const isOpen = openCategories[cat];
+                              const totalQuestions = Object.values(subs).reduce((acc, s) => acc + s.questions.length, 0);
 
-                                        {questions.map((q, qi) => {
-                                          const qAvg = avg(q.scores);
-                                          return (
-                                            <div
-                                              key={qi}
-                                              className="flex items-center justify-between px-6 py-2.5 hover:bg-blue-50 border-t border-gray-100"
-                                              style={{ borderLeft: q.isLowest ? '3px solid #EF4444' : '3px solid transparent' }}
-                                            >
-                                              <span className="text-sm text-gray-600 flex-1 mr-4">{q.text}</span>
-                                              <div className="flex items-center gap-2 shrink-0">
-                                                <div className="w-12">
-                                                  <SegmentedBar score={qAvg} height={3} />
+                              return (
+                                <div key={cat} className="mb-3 bg-white rounded-xl border overflow-hidden">
+                                  <button
+                                    onClick={() => toggleCategory(cat)}
+                                    className="w-full flex items-center justify-between px-5 py-4 transition-colors"
+                                    style={{ backgroundColor: catHeaderBg(catAvg) }}
+                                  >
+                                    <div className="flex items-center gap-3">
+                                      <span className="font-semibold text-gray-800">{cat}</span>
+                                      <span className="text-xs text-gray-400">{totalQuestions} question{totalQuestions !== 1 ? 's' : ''}</span>
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                      <div className="flex items-center gap-2 w-32">
+                                        <SegmentedBar score={catAvg} height={6} />
+                                      </div>
+                                      <ScoreBadge score={catAvg} />
+                                      <span className="text-gray-400 text-xs">{isOpen ? '▲' : '▼'}</span>
+                                    </div>
+                                  </button>
+
+                                  {isOpen && (
+                                    <div className="border-t">
+                                      {Object.entries(subs).map(([sub, { questions }]) => {
+                                        const subScores = questions.flatMap(q => q.scores);
+                                        const subAvg = avg(subScores);
+                                        return (
+                                          <div key={sub} className="border-b last:border-0">
+                                            <div className="flex items-center justify-between px-5 py-3 bg-gray-50">
+                                              <span className="text-sm font-medium text-gray-600">{sub}</span>
+                                              <div className="flex items-center gap-2">
+                                                <div className="w-16">
+                                                  <SegmentedBar score={subAvg} height={4} />
                                                 </div>
-                                                <span className="text-xs font-medium text-gray-500 w-8 text-right">{qAvg.toFixed(1)}</span>
-                                                <span className="text-xs text-gray-300">{q.scores.length}/{data.sent_to}</span>
+                                                <ScoreBadge score={subAvg} />
                                               </div>
                                             </div>
-                                          );
-                                        })}
-                                      </div>
-                                    );
-                                  })}
+                                            {questions.map((q, qi) => {
+                                              const qAvg = avg(q.scores);
+                                              return (
+                                                <div
+                                                  key={qi}
+                                                  className="flex items-center justify-between px-6 py-2.5 hover:bg-blue-50 border-t border-gray-100"
+                                                  style={{ borderLeft: q.isLowest ? '3px solid #EF4444' : '3px solid transparent' }}
+                                                >
+                                                  <span className="text-sm text-gray-600 flex-1 mr-4">{q.text}</span>
+                                                  <div className="flex items-center gap-2 shrink-0">
+                                                    <div className="w-12">
+                                                      <SegmentedBar score={qAvg} height={3} />
+                                                    </div>
+                                                    <span className="text-xs font-medium text-gray-500 w-8 text-right">{qAvg.toFixed(1)}</span>
+                                                    <span className="text-xs text-gray-300">{q.scores.length}/{data.sent_to}</span>
+                                                  </div>
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
                                 </div>
-                              )}
-                            </div>
-                          );
-                        })}
+                              );
+                            })}
 
-                        {data.responses.length === 0 && (
-                          <p className="text-gray-400 text-sm">This survey has no responses yet.</p>
+                            {data.responses.length === 0 && (
+                              <p className="text-gray-400 text-sm">This survey has no responses yet.</p>
+                            )}
+                          </>
                         )}
                       </>
                     ) : null}
