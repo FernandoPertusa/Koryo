@@ -272,7 +272,7 @@ export default function ResultsPage() {
 
   const buildStructure = () => {
     if (!data) return {};
-    const structure: Record<string, Record<string, { questions: { text: string; scores: number[]; isLowest?: boolean }[] }>> = {};
+    const structure: Record<string, Record<string, { questions: { text: string; scores: number[]; isLowest?: boolean; comments: string[] }[] }>> = {};
     data.responses.forEach((r: any) => {
       Object.entries(r.answers).forEach(([key, val]) => {
         const index = parseInt(key.replace('answer_', ''));
@@ -283,10 +283,32 @@ export default function ResultsPage() {
         if (!structure[cat]) structure[cat] = {};
         if (!structure[cat][sub]) structure[cat][sub] = { questions: [] };
         const existing = structure[cat][sub].questions.find(x => x.text === q.text);
-        if (existing) existing.scores.push(Number(val));
-        else structure[cat][sub].questions.push({ text: q.text, scores: [Number(val)] });
+        if (existing) {
+          existing.scores.push(Number(val));
+        } else {
+          structure[cat][sub].questions.push({ text: q.text, scores: [Number(val)], comments: [] });
+        }
+        
       });
     });
+    // Añadir comentarios por pregunta desde data.comments
+    if (data.comments) {
+      Object.entries(data.comments).forEach(([questionIndexStr, comments]) => {
+        const questionIndex = parseInt(questionIndexStr);
+        const q = data.questions[questionIndex];
+        if (!q) return;
+        const cat = q.category || 'Other';
+        const sub = q.sub || 'Other';
+        if (!structure[cat]?.[sub]) return;
+        const target = structure[cat][sub].questions.find((x: any) => x.text === q.text);
+        console.log('COMMENT DEBUG:', { questionIndex, cat, sub, target: !!target, comments });
+        if (target && Array.isArray(comments)) {
+          (comments as string[]).forEach((c: string) => {
+            if (c && !target.comments.includes(c)) target.comments.push(c);
+          });
+        }
+      });
+    }
     Object.values(structure).forEach(subs => {
       let lowestScore = Infinity; let lowestQ: any = null;
       Object.values(subs).forEach(({ questions }) => {
@@ -699,14 +721,27 @@ export default function ResultsPage() {
                                             {questions.map((q: any, qi: number) => {
                                               const qAvg = avg(q.scores);
                                               return (
-                                                <div key={qi} className="flex items-center justify-between px-6 py-2.5 hover:bg-blue-50 border-t border-gray-100" style={{ borderLeft: q.isLowest ? '3px solid #EF4444' : '3px solid transparent' }}>
-                                                  <span className="text-sm text-gray-600 flex-1 mr-4">{q.text}</span>
-                                                  <div className="flex items-center gap-2 shrink-0">
-                                                    <div className="w-12"><SegmentedBar score={qAvg} height={3} /></div>
-                                                    <span className="text-xs font-medium text-gray-500 w-8 text-right">{qAvg.toFixed(1)}</span>
-                                                    <span className="text-xs text-gray-300">{q.scores.length}/{data.sent_to}</span>
-                                                  </div>
-                                                </div>
+                                                <div key={qi} className="px-6 py-2.5 hover:bg-blue-50 border-t border-gray-100" style={{ borderLeft: q.isLowest ? '3px solid #EF4444' : '3px solid transparent' }}>
+  <div className="flex items-center justify-between">
+    <span className="text-sm text-gray-600 flex-1 mr-4">{q.text}</span>
+    <div className="flex items-center gap-2 shrink-0">
+      <div className="w-12"><SegmentedBar score={qAvg} height={3} /></div>
+      <span className="text-xs font-medium text-gray-500 w-8 text-right">{qAvg.toFixed(1)}</span>
+      <span className="text-xs text-gray-300">{q.scores.length}/{data.sent_to}</span>
+    </div>
+  </div>
+  {/* Comentarios anónimos de esta pregunta */}
+  {q.comments && q.comments.length > 0 && (
+    <div className="mt-2 space-y-1">
+      {q.comments.map((comment: string, ci: number) => (
+        <div key={ci} className="flex items-start gap-2 bg-indigo-50 rounded-lg px-3 py-2">
+          <span className="text-indigo-300 text-xs mt-0.5">💬</span>
+          <p className="text-xs text-gray-600 italic">"{comment}"</p>
+        </div>
+      ))}
+    </div>
+  )}
+</div>
                                               );
                                             })}
                                           </div>
