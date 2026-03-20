@@ -394,6 +394,8 @@ app.action('submit_survey', async ({ ack, body, action, client }) => {
   const surveyId = action.value;
 
   const stateValues = body.state?.values || {};
+
+  // Con actions blocks, los selects se guardan en state.values por action_id
   const answers = {};
   for (const blockId of Object.keys(stateValues)) {
     const block = stateValues[blockId];
@@ -405,10 +407,13 @@ app.action('submit_survey', async ({ ack, body, action, client }) => {
     }
   }
 
-  for (const [actionId, value] of Object.entries(answers)) {
+  // Guardar todas las respuestas en una sola fila
+  if (Object.keys(answers).length > 0) {
     await pool.query(
-      `INSERT INTO responses (survey_id, user_id, answers) VALUES ($1, $2, $3)`,
-      [surveyId, userId, JSON.stringify({ [actionId]: value })]
+      `INSERT INTO responses (survey_id, user_id, answers)
+       VALUES ($1, $2, $3)
+       ON CONFLICT DO NOTHING`,
+      [surveyId, userId, JSON.stringify(answers)]
     );
   }
 
@@ -726,6 +731,8 @@ const messageTimestamps = [];
     console.error('Deadline check error:', e.message);
   }
   // Send 24h reminders
+  try {
+    const now = new Date();
     const reminders = await pool.query(
       `SELECT ss.*, s.title, s.questions 
        FROM survey_sends ss
@@ -768,6 +775,7 @@ const messageTimestamps = [];
         [now, send.id]
       );
     }
+ } catch (e) { console.error('Reminder error:', e.message); }   
 }, 60 * 1000); // every minute
 
 receiver.app.post('/api/surveys/:id/remind', async (req, res) => {
