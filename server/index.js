@@ -144,19 +144,30 @@ receiver.app.post('/api/surveys/:id/send', async (req, res) => {
             text: `*${survey.title}*\nYour opinion matters. Please answer these questions from 1 to 10:`,          },
         },
         { type: 'divider' },
-        ...survey.questions.map((q, i) => ({
-          type: 'section',
-          text: { type: 'mrkdwn', text: `*${i + 1}. ${q.text}*` },
-          accessory: {
-            type: 'static_select',
-            action_id: `answer_${i}`,
-            placeholder: { type: 'plain_text', text: 'Select' },
-            options: [1,2,3,4,5,6,7,8,9,10].map(n => ({
-              text: { type: 'plain_text', text: `${n}` },
-              value: `${n}`,
-            })),
-          },
-        })),
+        ...survey.questions.flatMap((q, i) => ([
+  {
+    type: 'section',
+    text: { type: 'mrkdwn', text: `*${i + 1}. ${q.text}*` },
+    accessory: {
+      type: 'static_select',
+      action_id: `answer_${i}`,
+      placeholder: { type: 'plain_text', text: 'Select' },
+      options: [1,2,3,4,5,6,7,8,9,10].map(n => ({
+        text: { type: 'plain_text', text: `${n}` },
+        value: `${n}`,
+      })),
+    },
+  },
+  {
+    type: 'actions',
+    elements: [{
+      type: 'button',
+      action_id: `add_comment_${i}`,
+      text: { type: 'plain_text', text: '💬 Add comment' },
+      value: `${survey.id}`,
+    }]
+  }
+])),
         { type: 'divider' },
         {
           type: 'actions',
@@ -200,7 +211,7 @@ receiver.app.get('/api/surveys/:id/results', async (req, res) => {
     }
     const survey = surveyResult.rows[0];
     const responsesResult = await pool.query(
-      'SELECT answers, user_id FROM responses WHERE survey_id = $1',
+      'SELECT answers, user_id, comments FROM responses WHERE survey_id = $1',
       [id]
     );
     const sendsResult = await pool.query(
@@ -234,6 +245,57 @@ const app = new App({
 
 app.action(/answer_\d+/, async ({ ack }) => {
   await ack();
+});
+
+app.action(/^add_comment_/, async ({ action, ack, body, client }) => {
+  await ack();
+  const questionIndex = action.action_id.replace('add_comment_', '');
+  const surveyId = action.value;
+  await client.views.open({
+    trigger_id: body.trigger_id,
+    view: {
+      type: 'modal',
+      callback_id: `comment_modal_${surveyId}_${questionIndex}`,
+      title: { type: 'plain_text', text: 'Add a comment' },
+      submit: { type: 'plain_text', text: 'Save comment' },
+      close: { type: 'plain_text', text: 'Cancel' },
+      blocks: [
+        {
+          type: 'input',
+          block_id: 'comment_block',
+          label: { type: 'plain_text', text: 'Your comment (anonymous)' },
+          element: {
+            type: 'plain_text_input',
+            action_id: 'comment_input',
+            multiline: true,
+            placeholder: { type: 'plain_text', text: 'Share more context about your answer...' }
+          }
+        }
+      ]
+    }
+  });
+});
+
+app.view(/^comment_modal_/, async ({ ack, view, body }) => {
+  await ack();
+  const parts = view.callback_id.replace('comment_modal_', '').split('_');
+  const surveyId = parts[0];
+  const questionIndex = parts[1];
+  const userId = body.user.id;
+  const commentText = view.state.values.comment_block.comment_input.value;
+
+  const existing = await pool.query(
+    'SELECT id, comments FROM responses WHERE survey_id = $1 AND user_id = $2',
+    [surveyId, userId]
+  );
+  if (existing.rows.length > 0) {
+    const currentComments = existing.rows[0].comments || {};
+    currentComments[questionIndex] = commentText;
+    await pool.query(
+      'UPDATE responses SET comments = $1 WHERE survey_id = $2 AND user_id = $3',
+      [JSON.stringify(currentComments), surveyId, userId]
+    );
+  }
 });
 
 app.action('submit_survey', async ({ ack, body, action, client }) => {
@@ -521,19 +583,30 @@ for (const survey of scheduled.rows) {
             text: `*${survey.title}*\nYour opinion matters. Please answer these questions from 1 to 10:`,          },
         },
         { type: 'divider' },
-        ...survey.questions.map((q, i) => ({
-          type: 'section',
-          text: { type: 'mrkdwn', text: `*${i + 1}. ${q.text}*` },
-          accessory: {
-            type: 'static_select',
-            action_id: `answer_${i}`,
-            placeholder: { type: 'plain_text', text: 'Select' },
-            options: [1,2,3,4,5,6,7,8,9,10].map(n => ({
-              text: { type: 'plain_text', text: `${n}` },
-              value: `${n}`,
-            })),
-          },
-        })),
+        ...survey.questions.flatMap((q, i) => ([
+  {
+    type: 'section',
+    text: { type: 'mrkdwn', text: `*${i + 1}. ${q.text}*` },
+    accessory: {
+      type: 'static_select',
+      action_id: `answer_${i}`,
+      placeholder: { type: 'plain_text', text: 'Select' },
+      options: [1,2,3,4,5,6,7,8,9,10].map(n => ({
+        text: { type: 'plain_text', text: `${n}` },
+        value: `${n}`,
+      })),
+    },
+  },
+  {
+    type: 'actions',
+    elements: [{
+      type: 'button',
+      action_id: `add_comment_${i}`,
+      text: { type: 'plain_text', text: '💬 Add comment' },
+      value: `${id}`,  // en el scheduler usa `${survey.id}`
+    }]
+  }
+])),
         { type: 'divider' },
         {
           type: 'actions',
