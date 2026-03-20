@@ -133,55 +133,12 @@ receiver.app.post('/api/surveys/:id/send', async (req, res) => {
       return res.status(404).json({ error: 'Encuesta no encontrada' });
     }
     const survey = surveyResult.rows[0];
-    const messageTimestamps = [];
+    
+const messageTimestamps = [];
     const { deadline } = req.body;
     for (const userId of user_ids) {
-      const blocks = [
-        {
-          type: 'section',
-          text: {
-            type: 'mrkdwn',
-            text: `*${survey.title}*\nYour opinion matters. Please answer these questions from 1 to 10:`,          },
-        },
-        { type: 'divider' },
-        ...survey.questions.flatMap((q, i) => ([
-  {
-    type: 'section',
-    text: { type: 'mrkdwn', text: `*${i + 1}. ${q.text}*` },
-    accessory: {
-      type: 'static_select',
-      action_id: `answer_${i}`,
-      placeholder: { type: 'plain_text', text: 'Select' },
-      options: [1,2,3,4,5,6,7,8,9,10].map(n => ({
-        text: { type: 'plain_text', text: `${n}` },
-        value: `${n}`,
-      })),
-    },
-  },
-  {
-    type: 'actions',
-    elements: [{
-      type: 'button',
-      action_id: `add_comment_${i}`,
-      text: { type: 'plain_text', text: '💬 Add comment' },
-      value: `${survey.id}`,
-    }]
-  }
-])),
-        { type: 'divider' },
-        {
-          type: 'actions',
-          elements: [
-            {
-              type: 'button',
-              text: { type: 'plain_text', text: '📩 Submit answers' },
-              style: 'primary',
-              action_id: 'submit_survey',
-              value: `${id}`,
-            },
-          ],
-        },
-      ];
+      const blocks = buildSurveyBlocks(survey, id, {});
+
 const msg = await app.client.chat.postMessage({
         token: process.env.SLACK_BOT_TOKEN,
         channel: userId,
@@ -223,6 +180,18 @@ receiver.app.get('/api/surveys/:id/results', async (req, res) => {
     // Usuarios únicos que han respondido (no número de respuestas)
     const uniqueResponders = [...new Set(responsesResult.rows.map(r => r.user_id))];
 
+    const commentsResult = await pool.query(
+      `SELECT question_index, array_agg(comment) as comments
+       FROM response_comments
+       WHERE survey_id = $1
+       GROUP BY question_index`,
+      [id]
+    );
+    const commentsByQuestion = {};
+    commentsResult.rows.forEach(r => {
+      commentsByQuestion[r.question_index] = r.comments;
+    });
+
     res.json({
       title: survey.title,
       questions: survey.questions,
@@ -230,12 +199,70 @@ receiver.app.get('/api/surveys/:id/results', async (req, res) => {
       sent_to: allSentIds.length,
       responded: uniqueResponders.length,
       last_sent_at: lastSentAt,
+      comments: commentsByQuestion,
     });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: error.message });
   }
 });
+
+function buildSurveyBlocks(survey, surveyId, userComments = {}) {
+  return [
+    {
+      type: 'section',
+      text: { type: 'mrkdwn', text: `*${survey.title}*\nYour opinion matters. Please answer these questions from 1 to 10:` },
+    },
+    { type: 'divider' },
+    ...survey.questions.flatMap((q, i) => {
+      const hasComment = !!userComments[i];
+      return [
+        {
+          type: 'section',
+          text: { type: 'mrkdwn', text: `*${i + 1}. ${q.text}*` },
+        },
+        {
+          type: 'actions',
+          elements: [
+            {
+              type: 'static_select',
+              action_id: `answer_${i}`,
+              placeholder: { type: 'plain_text', text: 'Select' },
+              options: [1,2,3,4,5,6,7,8,9,10].map(n => ({
+                text: { type: 'plain_text', text: `${n}` },
+                value: `${n}`,
+              })),
+            },
+            {
+              type: 'button',
+              action_id: `add_comment_${i}`,
+              text: { type: 'plain_text', text: hasComment ? '✏️ Edit' : '💬' },
+              value: `${surveyId}`,
+            },
+            ...(hasComment ? [{
+              type: 'button',
+              action_id: `delete_comment_${i}`,
+              text: { type: 'plain_text', text: '🗑️' },
+              style: 'danger',
+              value: `${surveyId}`,
+            }] : []),
+          ],
+        },
+      ];
+    }),
+    { type: 'divider' },
+    {
+      type: 'actions',
+      elements: [{
+        type: 'button',
+        text: { type: 'plain_text', text: '📩 Submit answers' },
+        style: 'primary',
+        action_id: 'submit_survey',
+        value: `${surveyId}`,
+      }],
+    },
+  ];
+}
 
 const app = new App({
   token: process.env.SLACK_BOT_TOKEN,
@@ -251,6 +278,15 @@ app.action(/^add_comment_/, async ({ action, ack, body, client }) => {
   await ack();
   const questionIndex = action.action_id.replace('add_comment_', '');
   const surveyId = action.value;
+  const userId = body.user.id;
+
+  // Cargar comentario existente si hay
+  const existing = await pool.query(
+    'SELECT comment FROM response_comments WHERE survey_id = $1 AND user_id = $2 AND question_index = $3',
+    [surveyId, userId, questionIndex]
+  );
+  const currentComment = existing.rows[0]?.comment || '';
+
   await client.views.open({
     trigger_id: body.trigger_id,
     view: {
@@ -268,35 +304,89 @@ app.action(/^add_comment_/, async ({ action, ack, body, client }) => {
             type: 'plain_text_input',
             action_id: 'comment_input',
             multiline: true,
-            placeholder: { type: 'plain_text', text: 'Share more context about your answer...' }
-          }
-        }
-      ]
-    }
+            initial_value: currentComment,
+            placeholder: { type: 'plain_text', text: 'Share more context about your answer...' },
+          },
+        },
+      ],
+    },
   });
 });
 
-app.view(/^comment_modal_/, async ({ ack, view, body }) => {
+app.view(/^comment_modal_/, async ({ ack, view, body, client }) => {
   await ack();
   const parts = view.callback_id.replace('comment_modal_', '').split('_');
   const surveyId = parts[0];
-  const questionIndex = parts[1];
+  const questionIndex = parseInt(parts[1]);
   const userId = body.user.id;
   const commentText = view.state.values.comment_block.comment_input.value;
 
-  const existing = await pool.query(
-    'SELECT id, comments FROM responses WHERE survey_id = $1 AND user_id = $2',
-    [surveyId, userId]
+  await pool.query(
+    `INSERT INTO response_comments (survey_id, user_id, question_index, comment)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (survey_id, user_id, question_index)
+     DO UPDATE SET comment = $4`,
+    [surveyId, userId, questionIndex, commentText]
   );
-  if (existing.rows.length > 0) {
-    const currentComments = existing.rows[0].comments || {};
-    currentComments[questionIndex] = commentText;
-    await pool.query(
-      'UPDATE responses SET comments = $1 WHERE survey_id = $2 AND user_id = $3',
-      [JSON.stringify(currentComments), surveyId, userId]
+
+  try {
+    const send = await pool.query(
+      'SELECT message_timestamps FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC LIMIT 1',
+      [surveyId]
     );
+    const timestamps = send.rows[0]?.message_timestamps || [];
+    const userMsg = timestamps.find(t => t.userId === userId);
+    if (userMsg) {
+      const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
+      const userComments = await pool.query(
+        'SELECT question_index, comment FROM response_comments WHERE survey_id = $1 AND user_id = $2',
+        [surveyId, userId]
+      );
+      const commentsMap = {};
+      userComments.rows.forEach(r => { commentsMap[r.question_index] = r.comment; });
+      const blocks = buildSurveyBlocks(surveyResult.rows[0], surveyId, commentsMap);
+      await client.chat.update({ channel: userMsg.channel, ts: userMsg.ts, blocks, text: surveyResult.rows[0].title });
+    }
+  } catch (e) {
+    console.log('Could not update message:', e.message);
   }
 });
+
+app.action(/^delete_comment_/, async ({ action, ack, body, client }) => {
+  await ack();
+  const questionIndex = parseInt(action.action_id.replace('delete_comment_', ''));
+  const surveyId = action.value;
+  const userId = body.user.id;
+
+  await pool.query(
+    'DELETE FROM response_comments WHERE survey_id = $1 AND user_id = $2 AND question_index = $3',
+    [surveyId, userId, questionIndex]
+  );
+
+  try {
+    const send = await pool.query(
+      'SELECT message_timestamps FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC LIMIT 1',
+      [surveyId]
+    );
+    const timestamps = send.rows[0]?.message_timestamps || [];
+    const userMsg = timestamps.find(t => t.userId === userId);
+    if (userMsg) {
+      const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
+      const userComments = await pool.query(
+        'SELECT question_index, comment FROM response_comments WHERE survey_id = $1 AND user_id = $2',
+        [surveyId, userId]
+      );
+      const commentsMap = {};
+      userComments.rows.forEach(r => { commentsMap[r.question_index] = r.comment; });
+      const blocks = buildSurveyBlocks(surveyResult.rows[0], surveyId, commentsMap);
+      await client.chat.update({ channel: userMsg.channel, ts: userMsg.ts, blocks, text: surveyResult.rows[0].title });
+    }
+  } catch (e) {
+    console.log('Could not update message:', e.message);
+  }
+});
+
+
 
 app.action('submit_survey', async ({ ack, body, action, client }) => {
   await ack();
@@ -573,52 +663,11 @@ const scheduled = await pool.query(
 );
 for (const survey of scheduled.rows) {
   try {
-    const messageTimestamps = [];
+    
+const messageTimestamps = [];
     for (const userId of survey.scheduled_user_ids) {
-      const blocks = [
-        {
-          type: 'section',
-          text: {
-            type: 'mrkdwn',
-            text: `*${survey.title}*\nYour opinion matters. Please answer these questions from 1 to 10:`,          },
-        },
-        { type: 'divider' },
-        ...survey.questions.flatMap((q, i) => ([
-  {
-    type: 'section',
-    text: { type: 'mrkdwn', text: `*${i + 1}. ${q.text}*` },
-    accessory: {
-      type: 'static_select',
-      action_id: `answer_${i}`,
-      placeholder: { type: 'plain_text', text: 'Select' },
-      options: [1,2,3,4,5,6,7,8,9,10].map(n => ({
-        text: { type: 'plain_text', text: `${n}` },
-        value: `${n}`,
-      })),
-    },
-  },
-  {
-    type: 'actions',
-    elements: [{
-      type: 'button',
-      action_id: `add_comment_${i}`,
-      text: { type: 'plain_text', text: '💬 Add comment' },
-      value: `${id}`,  // en el scheduler usa `${survey.id}`
-    }]
-  }
-])),
-        { type: 'divider' },
-        {
-          type: 'actions',
-          elements: [{
-            type: 'button',
-            text: { type: 'plain_text', text: '📩 Submit answers' },
-            style: 'primary',
-            action_id: 'submit_survey',
-            value: `${survey.id}`,
-          }],
-        },
-      ];
+      const blocks = buildSurveyBlocks(survey, survey.id, {});
+
       const msg = await app.client.chat.postMessage({
         token: process.env.SLACK_BOT_TOKEN,
         channel: userId,
