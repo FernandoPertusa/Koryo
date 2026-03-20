@@ -301,7 +301,6 @@ export default function ResultsPage() {
         const sub = q.sub || 'Other';
         if (!structure[cat]?.[sub]) return;
         const target = structure[cat][sub].questions.find((x: any) => x.text === q.text);
-        console.log('COMMENT DEBUG:', { questionIndex, cat, sub, target: !!target, comments });
         if (target && Array.isArray(comments)) {
           (comments as string[]).forEach((c: string) => {
             if (c && !target.comments.includes(c)) target.comments.push(c);
