@@ -280,6 +280,7 @@ function buildPageBlocks(survey, surveyId, page, totalPages, savedAnswers, userC
   });
 
   if (page > 0) {
+    blocks.push({ type: 'divider' });
     blocks.push({
       type: 'actions',
       block_id: 'nav_back',
