@@ -112,10 +112,10 @@ receiver.app.get('/api/surveys/with-stats', async (req, res) => {
 
 receiver.app.post('/api/surveys', async (req, res) => {
   try {
-    const { title, questions } = req.body;
+    const { title, questions, survey_type } = req.body;
     const result = await pool.query(
-      'INSERT INTO surveys (title, questions) VALUES ($1, $2) RETURNING id',
-      [title, JSON.stringify(questions)]
+      'INSERT INTO surveys (title, questions, survey_type) VALUES ($1, $2, $3) RETURNING id',
+      [title, JSON.stringify(questions), survey_type || 'engagement']
     );
     res.json({ id: result.rows[0].id });
   } catch (error) {

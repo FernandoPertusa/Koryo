@@ -113,6 +113,10 @@ export default function SurveysPage() {
   const [reminderMessage, setReminderMessage] = useState('');
   const [sendingReminder, setSendingReminder] = useState(false);
   const [surveyDates, setSurveyDates] = useState<Record<number, string>>({});
+  const [activeTab, setActiveTab] = useState<'engagement' | 'polls'>('engagement');
+  const [pollTitle, setPollTitle] = useState('');
+  const [pollQuestion, setPollQuestion] = useState('');
+  const [pollQuestions, setPollQuestions] = useState<string[]>([]);
 
   useEffect(() => {
     loadSurveys();
@@ -220,6 +224,25 @@ export default function SurveysPage() {
     loadSurveys();
   };
 
+  const addPollQuestion = () => {
+    if (!pollQuestion.trim()) return;
+    setPollQuestions(prev => [...prev, pollQuestion.trim()]);
+    setPollQuestion('');
+  };
+
+  const createPoll = async () => {
+    if (!pollTitle.trim() || pollQuestions.length === 0) {
+      alert('Add a title and at least one question');
+      return;
+    }
+    const questions = pollQuestions.map(text => ({ text, category: 'Poll', sub: 'Poll' }));
+    await api.post('/api/surveys', { title: pollTitle, questions, survey_type: 'polls' });
+    setPollTitle('');
+    setPollQuestions([]);
+    alert('Poll created ✅');
+    loadSurveys();
+  };
+
   const deleteSurvey = async (id: number) => {
     await api.delete(`/api/surveys/${id}`);
     setSurveyToDelete(null);
@@ -250,8 +273,24 @@ export default function SurveysPage() {
       <div className="max-w-3xl mx-auto">
         <h1 className="text-2xl font-bold text-gray-900 mb-6">📋 Surveys</h1>
 
+        {/* TAB SWITCHER */}
+        <div className="flex gap-2 mb-6">
+          <button
+            onClick={() => setActiveTab('engagement')}
+            className={`px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors ${activeTab === 'engagement' ? 'bg-indigo-600 text-white shadow' : 'bg-white text-gray-600 border hover:bg-gray-50'}`}
+          >
+            📊 Engagement
+          </button>
+          <button
+            onClick={() => setActiveTab('polls')}
+            className={`px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors ${activeTab === 'polls' ? 'bg-indigo-600 text-white shadow' : 'bg-white text-gray-600 border hover:bg-gray-50'}`}
+          >
+            🗳️ Polls
+          </button>
+        </div>
+
         {/* CREATE SURVEY */}
-        <div className="bg-white rounded-xl shadow p-6 mb-6">
+        {activeTab === 'engagement' && <div className="bg-white rounded-xl shadow p-6 mb-6">
           <h2 className="font-semibold text-gray-700 mb-4 text-lg">Create survey</h2>
           <input
             className="w-full border rounded-lg p-3 mb-5 text-gray-800"
@@ -339,16 +378,56 @@ export default function SurveysPage() {
             <span className="text-sm text-gray-500">{totalActive} question{totalActive !== 1 ? 's' : ''} selected</span>
             <button onClick={createSurvey} className="btn-liquid">Save survey</button>
           </div>
-        </div>
+        </div>}
+
+        {/* CREATE POLL */}
+        {activeTab === 'polls' && (
+          <div className="bg-white rounded-xl shadow p-6 mb-6">
+            <h2 className="font-semibold text-gray-700 mb-1 text-lg">Create poll</h2>
+            <p className="text-sm text-gray-400 mb-4">Free-form questions for events, preferences, feedback, and more.</p>
+            <input
+              className="w-full border rounded-lg p-3 mb-5 text-gray-800"
+              placeholder="Poll title (e.g. Team offsite preferences)"
+              value={pollTitle}
+              onChange={e => setPollTitle(e.target.value)}
+            />
+            <div className="mb-5">
+              <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-3">Questions</p>
+              <div className="flex gap-2 mb-3">
+                <input
+                  className="flex-1 border rounded-lg p-2 text-gray-800 text-sm"
+                  placeholder="Write a question..."
+                  value={pollQuestion}
+                  onChange={e => setPollQuestion(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && addPollQuestion()}
+                />
+                <button onClick={addPollQuestion} className="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-indigo-700">+ Add</button>
+              </div>
+              {pollQuestions.map((q, i) => (
+                <div key={i} className="flex items-center gap-3 border rounded-lg px-4 py-3 mb-2 bg-gray-50">
+                  <span className="text-gray-400 text-sm font-medium w-5 shrink-0">{i + 1}.</span>
+                  <span className="flex-1 text-gray-700 text-sm">{q}</span>
+                  <button onClick={() => setPollQuestions(prev => prev.filter((_, idx) => idx !== i))} className="text-red-400 hover:text-red-600 text-xs">✕</button>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-between items-center">
+              <span className="text-sm text-gray-500">{pollQuestions.length} question{pollQuestions.length !== 1 ? 's' : ''}</span>
+              <button onClick={createPoll} className="btn-liquid">Save poll</button>
+            </div>
+          </div>
+        )}
 
         {/* SURVEY LIST */}
         <div className="bg-white rounded-xl shadow p-6">
-          <h2 className="font-semibold text-gray-700 mb-4 text-lg">Created surveys</h2>
-          {surveys.length === 0 ? (
-            <p className="text-gray-400">No surveys yet.</p>
+          <h2 className="font-semibold text-gray-700 mb-4 text-lg">
+            {activeTab === 'engagement' ? 'Engagement surveys' : 'Polls'}
+          </h2>
+          {surveys.filter(s => (s.survey_type || 'engagement') === activeTab).length === 0 ? (
+            <p className="text-gray-400">No {activeTab === 'engagement' ? 'surveys' : 'polls'} yet.</p>
           ) : (
             <div className="flex flex-col gap-3">
-              {surveys.map(s => {
+              {surveys.filter(s => (s.survey_type || 'engagement') === activeTab).map(s => {
                 const sent = hasSent(s);
                 const rate = historyStats && showHistory === s.id
                   ? Math.round((historyStats.responded / Math.max(historyStats.sent_to, 1)) * 100)
