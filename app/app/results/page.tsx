@@ -90,6 +90,7 @@ export default function ResultsPage() {
 
     const tl: typeof timelineAll = [];
     for (const s of res.data.surveys) {
+      if (s.survey_type === 'polls') continue;
       if (s.response_count > 0 && s.last_sent_at) {
         try {
           const r = await api.get(`/api/surveys/${s.id}/results`);
@@ -519,7 +520,12 @@ export default function ResultsPage() {
                 >
                   <div className="flex justify-between items-center">
                     <div className="flex-1 min-w-0 mr-4">
-                      <p className="font-medium text-gray-800 truncate">{s.title}</p>
+                      <div className="flex items-center gap-2">
+                        <p className="font-medium text-gray-800 truncate">{s.title}</p>
+                        {s.survey_type === 'polls' && (
+                          <span className="text-xs font-semibold px-2 py-0.5 rounded-full shrink-0" style={{ backgroundColor: '#EDE9FE', color: '#7C3AED' }}>Poll</span>
+                        )}
+                      </div>
                       <div className="flex gap-4 mt-1 flex-wrap">
                         <span className="text-xs text-gray-400">{s.questions?.length} question{s.questions?.length !== 1 ? 's' : ''}</span>
                         {s.last_sent_at ? (
@@ -557,6 +563,34 @@ export default function ResultsPage() {
                           </div>
                         </div>
 
+                        {selectedSurvey?.survey_type === 'polls' ? (
+                          /* POLL TEXT RESULTS */
+                          <div className="mt-3">
+                            {data.questions.map((q: any, i: number) => {
+                              const answers = data.responses
+                                .map((r: any) => r.answers[`answer_${i}`])
+                                .filter((a: string) => a && a.trim());
+                              return (
+                                <div key={i} className="bg-white rounded-xl border mb-3 overflow-hidden">
+                                  <div className="px-5 py-3 border-b bg-gray-50 flex items-center justify-between">
+                                    <p className="text-sm font-semibold text-gray-700">{i + 1}. {q.text}</p>
+                                    <span className="text-xs text-gray-400 shrink-0 ml-3">{answers.length} answer{answers.length !== 1 ? 's' : ''}</span>
+                                  </div>
+                                  {answers.length === 0 ? (
+                                    <p className="text-gray-400 text-sm px-5 py-4">No answers yet.</p>
+                                  ) : (
+                                    <div className="divide-y">
+                                      {answers.map((a: string, j: number) => (
+                                        <div key={j} className="px-5 py-3 text-sm text-gray-700">{a}</div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <>
                         {/* SCORE / NPS TOGGLE */}
                         {npsResult && (
                           <div className="flex gap-1 mb-4 bg-gray-100 rounded-lg p-1 w-fit">
@@ -752,6 +786,8 @@ export default function ResultsPage() {
                               );
                             })}
                             {data.responses.length === 0 && <p className="text-gray-400 text-sm">This survey has no responses yet.</p>}
+                          </>
+                        )}
                           </>
                         )}
                       </>
