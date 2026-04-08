@@ -291,6 +291,21 @@ function buildPageBlocks(survey, surveyId, page, totalPages, savedAnswers, userC
   return blocks;
 }
 
+function buildPollBlocks(survey, surveyId) {
+  return survey.questions.map((q, i) => ({
+    type: 'input',
+    block_id: `poll_block_${i}`,
+    label: { type: 'plain_text', text: `${i + 1}. ${q.text}`, emoji: false },
+    element: {
+      type: 'plain_text_input',
+      action_id: `poll_answer_${i}`,
+      placeholder: { type: 'plain_text', text: 'Your answer...' },
+      multiline: false,
+    },
+    optional: true,
+  }));
+}
+
 function readStateAnswers(stateValues) {
   const answers = {};
   for (const blockValues of Object.values(stateValues || {})) {
@@ -321,6 +336,22 @@ app.action('open_survey_modal', async ({ ack, body, action, client }) => {
   const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
   if (surveyResult.rows.length === 0) return;
   const survey = surveyResult.rows[0];
+
+  if (survey.survey_type === 'polls') {
+    const blocks = buildPollBlocks(survey, surveyId);
+    await client.views.open({
+      trigger_id: body.trigger_id,
+      view: {
+        type: 'modal',
+        callback_id: `poll_modal_${surveyId}`,
+        title: { type: 'plain_text', text: survey.title.slice(0, 24) },
+        submit: { type: 'plain_text', text: 'Submit' },
+        close: { type: 'plain_text', text: 'Cancel' },
+        blocks,
+      },
+    });
+    return;
+  }
 
   const commentsResult = await pool.query(
     'SELECT question_index FROM response_comments WHERE survey_id = $1 AND user_id = $2',
@@ -583,6 +614,44 @@ app.action(/^delete_comment_/, async ({ action, ack, body, client }) => {
   } catch (e) {
     console.log('Could not update survey modal after comment delete:', e.message);
   }
+});
+
+app.view(/^poll_modal_/, async ({ ack, view, body, client }) => {
+  await ack();
+  const surveyId = view.callback_id.replace('poll_modal_', '');
+  const userId = body.user.id;
+
+  const answers = {};
+  for (const [, blockValues] of Object.entries(view.state.values)) {
+    for (const [actionId, actionValue] of Object.entries(blockValues)) {
+      const match = actionId.match(/^poll_answer_(\d+)$/);
+      if (match) answers[`answer_${match[1]}`] = actionValue?.value || '';
+    }
+  }
+
+  await pool.query(
+    `INSERT INTO responses (survey_id, user_id, answers) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+    [surveyId, userId, JSON.stringify(answers)]
+  );
+
+  try {
+    const sends = await pool.query(
+      'SELECT message_timestamps FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC LIMIT 1',
+      [surveyId]
+    );
+    const timestamps = sends.rows[0]?.message_timestamps || [];
+    const entry = timestamps.find(t => t.userId === userId);
+    if (entry) {
+      await client.chat.delete({ channel: entry.channel, ts: entry.ts });
+    }
+  } catch (e) {
+    console.log('Could not delete original poll message:', e.message);
+  }
+
+  await client.chat.postMessage({
+    channel: userId,
+    text: 'Thank you for your response! Your answers have been recorded.',
+  });
 });
 
 app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
