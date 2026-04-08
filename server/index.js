@@ -232,6 +232,77 @@ function buildSurveyBlocks(survey, surveyId, userComments = {}) {
   ];
 }
 
+const QUESTIONS_PER_PAGE = 5;
+
+function buildPageBlocks(survey, surveyId, page, totalPages, savedAnswers, userComments) {
+  const start = page * QUESTIONS_PER_PAGE;
+  const end = Math.min(start + QUESTIONS_PER_PAGE, survey.questions.length);
+  const blocks = [];
+
+  if (totalPages > 1) {
+    const filled = Math.round((page / totalPages) * 10);
+    const bar = '▓'.repeat(filled) + '░'.repeat(10 - filled);
+    blocks.push({
+      type: 'context',
+      elements: [{ type: 'mrkdwn', text: `${bar}  *Step ${page + 1} of ${totalPages}* · Questions ${start + 1}–${end} of ${survey.questions.length}` }],
+    });
+    blocks.push({ type: 'divider' });
+  }
+
+  survey.questions.slice(start, end).forEach((q, pi) => {
+    const i = start + pi;
+    const savedAnswer = savedAnswers[`answer_${i}`];
+    const hasComment = !!userComments[i];
+
+    blocks.push({
+      type: 'input',
+      block_id: `answer_block_${i}`,
+      label: { type: 'plain_text', text: `${i + 1}. ${q.text}`, emoji: false },
+      element: {
+        type: 'static_select',
+        action_id: `answer_${i}`,
+        placeholder: { type: 'plain_text', text: 'Select a score' },
+        options: [1,2,3,4,5,6,7,8,9,10].map(n => ({ text: { type: 'plain_text', text: `${n}` }, value: `${n}` })),
+        ...(savedAnswer ? { initial_option: { text: { type: 'plain_text', text: savedAnswer }, value: savedAnswer } } : {}),
+      },
+    });
+
+    blocks.push({
+      type: 'actions',
+      block_id: `comment_actions_${i}`,
+      elements: hasComment ? [
+        { type: 'button', action_id: `add_comment_${i}`, text: { type: 'plain_text', text: '✏️ Modify comment' }, value: `${surveyId}` },
+        { type: 'button', action_id: `delete_comment_inline_${surveyId}_${i}`, text: { type: 'plain_text', text: '🗑️ Delete comment' }, style: 'danger', value: `${surveyId}` },
+      ] : [
+        { type: 'button', action_id: `add_comment_${i}`, text: { type: 'plain_text', text: '💬 Add comment' }, value: `${surveyId}` },
+      ],
+    });
+  });
+
+  if (page > 0) {
+    blocks.push({
+      type: 'actions',
+      block_id: 'nav_back',
+      elements: [{ type: 'button', action_id: `prev_page_${surveyId}`, text: { type: 'plain_text', text: '← Back' }, value: `${page}` }],
+    });
+  }
+
+  return blocks;
+}
+
+function readStateAnswers(stateValues) {
+  const answers = {};
+  for (const blockValues of Object.values(stateValues || {})) {
+    for (const [actionId, actionValue] of Object.entries(blockValues)) {
+      if (actionId.startsWith('answer_')) {
+        const selected = actionValue?.selected_option?.value;
+        if (selected) answers[actionId] = selected;
+      }
+    }
+  }
+  return answers;
+}
+
 const app = new App({
   token: process.env.SLACK_BOT_TOKEN,
   signingSecret: process.env.SLACK_SIGNING_SECRET,
@@ -245,36 +316,22 @@ app.action(/answer_\d+/, async ({ ack }) => {
 app.action('open_survey_modal', async ({ ack, body, action, client }) => {
   await ack();
   const surveyId = action.value;
+  const userId = body.user.id;
   const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
   if (surveyResult.rows.length === 0) return;
   const survey = surveyResult.rows[0];
 
-  const blocks = survey.questions.flatMap((q, i) => [
-    {
-      type: 'input',
-      block_id: `answer_block_${i}`,
-      label: { type: 'plain_text', text: `${i + 1}. ${q.text}`, emoji: false },
-      element: {
-        type: 'static_select',
-        action_id: `answer_${i}`,
-        placeholder: { type: 'plain_text', text: 'Select a score' },
-        options: [1,2,3,4,5,6,7,8,9,10].map(n => ({
-          text: { type: 'plain_text', text: `${n}` },
-          value: `${n}`,
-        })),
-      },
-    },
-    {
-      type: 'actions',
-      block_id: `comment_actions_${i}`,
-      elements: [{
-        type: 'button',
-        action_id: `add_comment_${i}`,
-        text: { type: 'plain_text', text: '💬 Add comment' },
-        value: `${surveyId}`,
-      }],
-    },
-  ]);
+  const commentsResult = await pool.query(
+    'SELECT question_index FROM response_comments WHERE survey_id = $1 AND user_id = $2',
+    [surveyId, userId]
+  );
+  const userComments = {};
+  commentsResult.rows.forEach(r => { userComments[r.question_index] = true; });
+
+  const totalPages = Math.ceil(survey.questions.length / QUESTIONS_PER_PAGE);
+  const isLastPage = totalPages <= 1;
+  const blocks = buildPageBlocks(survey, surveyId, 0, totalPages, {}, userComments);
+  const privateMeta = JSON.stringify({ page: 0, surveyId, totalPages, answers: {}, userComments });
 
   await client.views.open({
     trigger_id: body.trigger_id,
@@ -282,8 +339,77 @@ app.action('open_survey_modal', async ({ ack, body, action, client }) => {
       type: 'modal',
       callback_id: `survey_modal_${surveyId}`,
       title: { type: 'plain_text', text: survey.title.slice(0, 24) },
-      submit: { type: 'plain_text', text: '📩 Submit' },
+      submit: { type: 'plain_text', text: isLastPage ? '📩 Submit' : 'Next →' },
       close: { type: 'plain_text', text: 'Cancel' },
+      private_metadata: privateMeta,
+      blocks,
+    },
+  });
+});
+
+app.action(/^prev_page_/, async ({ action, ack, body, client }) => {
+  await ack();
+  const surveyId = action.action_id.replace('prev_page_', '');
+  const meta = JSON.parse(body.view.private_metadata || '{}');
+  const { page, totalPages, answers: savedAnswers, userComments } = meta;
+  const prevPage = page - 1;
+
+  const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
+  const survey = surveyResult.rows[0];
+  const blocks = buildPageBlocks(survey, surveyId, prevPage, totalPages, savedAnswers, userComments || {});
+  const newMeta = JSON.stringify({ page: prevPage, surveyId, totalPages, answers: savedAnswers, userComments: userComments || {} });
+
+  await client.views.update({
+    view_id: body.view.id,
+    view: {
+      type: 'modal',
+      callback_id: `survey_modal_${surveyId}`,
+      title: { type: 'plain_text', text: survey.title.slice(0, 24) },
+      submit: { type: 'plain_text', text: prevPage + 1 >= totalPages ? '📩 Submit' : 'Next →' },
+      close: { type: 'plain_text', text: 'Cancel' },
+      private_metadata: newMeta,
+      blocks,
+    },
+  });
+});
+
+app.action(/^delete_comment_inline_/, async ({ action, ack, body, client }) => {
+  await ack();
+  const parts = action.action_id.replace('delete_comment_inline_', '').split('_');
+  const surveyId = parts[0];
+  const questionIndex = parseInt(parts[1]);
+  const userId = body.user.id;
+
+  await pool.query(
+    'DELETE FROM response_comments WHERE survey_id = $1 AND user_id = $2 AND question_index = $3',
+    [surveyId, userId, questionIndex]
+  );
+
+  const meta = JSON.parse(body.view.private_metadata || '{}');
+  const { page, totalPages, answers: savedAnswers } = meta;
+  const currentAnswers = { ...savedAnswers, ...readStateAnswers(body.view.state?.values) };
+
+  const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
+  const survey = surveyResult.rows[0];
+  const commentsResult = await pool.query(
+    'SELECT question_index FROM response_comments WHERE survey_id = $1 AND user_id = $2',
+    [surveyId, userId]
+  );
+  const userComments = {};
+  commentsResult.rows.forEach(r => { userComments[r.question_index] = true; });
+
+  const blocks = buildPageBlocks(survey, surveyId, page, totalPages, currentAnswers, userComments);
+  const newMeta = JSON.stringify({ page, surveyId, totalPages, answers: currentAnswers, userComments });
+
+  await client.views.update({
+    view_id: body.view.id,
+    view: {
+      type: 'modal',
+      callback_id: `survey_modal_${surveyId}`,
+      title: { type: 'plain_text', text: survey.title.slice(0, 24) },
+      submit: { type: 'plain_text', text: page + 1 >= totalPages ? '📩 Submit' : 'Next →' },
+      close: { type: 'plain_text', text: 'Cancel' },
+      private_metadata: newMeta,
       blocks,
     },
   });
@@ -291,7 +417,7 @@ app.action('open_survey_modal', async ({ ack, body, action, client }) => {
 
 app.action(/^add_comment_/, async ({ action, ack, body, client }) => {
   await ack();
-  const questionIndex = action.action_id.replace('add_comment_', '');
+  const questionIndex = parseInt(action.action_id.replace('add_comment_', ''));
   const surveyId = action.value;
   const userId = body.user.id;
 
@@ -301,6 +427,15 @@ app.action(/^add_comment_/, async ({ action, ack, body, client }) => {
   );
   const currentComment = existing.rows[0]?.comment || '';
   const hasComment = !!existing.rows[0];
+
+  const surveyMeta = JSON.parse(body.view.private_metadata || '{}');
+  const currentAnswers = { ...(surveyMeta.answers || {}), ...readStateAnswers(body.view.state?.values) };
+  const commentMeta = JSON.stringify({
+    surveyViewId: body.view.id,
+    surveyId,
+    questionIndex,
+    surveyMeta: { ...surveyMeta, answers: currentAnswers },
+  });
 
   const blocks = [
     {
@@ -339,12 +474,13 @@ app.action(/^add_comment_/, async ({ action, ack, body, client }) => {
       title: { type: 'plain_text', text: '💬 Comment' },
       submit: { type: 'plain_text', text: 'Save' },
       close: { type: 'plain_text', text: 'Cancel' },
+      private_metadata: commentMeta,
       blocks,
     },
   });
 });
 
-app.view(/^comment_modal_/, async ({ ack, view, body }) => {
+app.view(/^comment_modal_/, async ({ ack, view, body, client }) => {
   await ack();
   const parts = view.callback_id.replace('comment_modal_', '').split('_');
   const surveyId = parts[0];
@@ -359,6 +495,38 @@ app.view(/^comment_modal_/, async ({ ack, view, body }) => {
      DO UPDATE SET comment = $4`,
     [surveyId, userId, questionIndex, commentText]
   );
+
+  try {
+    const meta = JSON.parse(view.private_metadata || '{}');
+    const { surveyViewId, surveyMeta } = meta;
+    if (surveyViewId && surveyMeta) {
+      const { page, totalPages, answers: savedAnswers } = surveyMeta;
+      const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
+      const survey = surveyResult.rows[0];
+      const commentsResult = await pool.query(
+        'SELECT question_index FROM response_comments WHERE survey_id = $1 AND user_id = $2',
+        [surveyId, userId]
+      );
+      const userComments = {};
+      commentsResult.rows.forEach(r => { userComments[r.question_index] = true; });
+      const blocks = buildPageBlocks(survey, surveyId, page, totalPages, savedAnswers, userComments);
+      const newMeta = JSON.stringify({ page, surveyId, totalPages, answers: savedAnswers, userComments });
+      await client.views.update({
+        view_id: surveyViewId,
+        view: {
+          type: 'modal',
+          callback_id: `survey_modal_${surveyId}`,
+          title: { type: 'plain_text', text: survey.title.slice(0, 24) },
+          submit: { type: 'plain_text', text: page + 1 >= totalPages ? '📩 Submit' : 'Next →' },
+          close: { type: 'plain_text', text: 'Cancel' },
+          private_metadata: newMeta,
+          blocks,
+        },
+      });
+    }
+  } catch (e) {
+    console.log('Could not update survey modal after comment save:', e.message);
+  }
 });
 
 app.action(/^delete_comment_/, async ({ action, ack, body, client }) => {
@@ -373,45 +541,85 @@ app.action(/^delete_comment_/, async ({ action, ack, body, client }) => {
     [surveyId, userId, questionIndex]
   );
 
-  // Cerrar el modal
   await client.views.update({
     view_id: body.view.id,
     view: {
       type: 'modal',
       title: { type: 'plain_text', text: '💬 Comment' },
       close: { type: 'plain_text', text: 'Close' },
-      blocks: [
-        {
-          type: 'section',
-          text: { type: 'mrkdwn', text: '✅ Comment deleted.' },
-        },
-      ],
+      blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '✅ Comment deleted.' } }],
     },
   });
+
+  try {
+    const meta = JSON.parse(body.view.private_metadata || '{}');
+    const { surveyViewId, surveyMeta } = meta;
+    if (surveyViewId && surveyMeta) {
+      const { page, totalPages, answers: savedAnswers } = surveyMeta;
+      const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
+      const survey = surveyResult.rows[0];
+      const commentsResult = await pool.query(
+        'SELECT question_index FROM response_comments WHERE survey_id = $1 AND user_id = $2',
+        [surveyId, userId]
+      );
+      const userComments = {};
+      commentsResult.rows.forEach(r => { userComments[r.question_index] = true; });
+      const blocks = buildPageBlocks(survey, surveyId, page, totalPages, savedAnswers, userComments);
+      const newMeta = JSON.stringify({ page, surveyId, totalPages, answers: savedAnswers, userComments });
+      await client.views.update({
+        view_id: surveyViewId,
+        view: {
+          type: 'modal',
+          callback_id: `survey_modal_${surveyId}`,
+          title: { type: 'plain_text', text: survey.title.slice(0, 24) },
+          submit: { type: 'plain_text', text: page + 1 >= totalPages ? '📩 Submit' : 'Next →' },
+          close: { type: 'plain_text', text: 'Cancel' },
+          private_metadata: newMeta,
+          blocks,
+        },
+      });
+    }
+  } catch (e) {
+    console.log('Could not update survey modal after comment delete:', e.message);
+  }
 });
 
-
-
 app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
-  await ack();
+  const meta = JSON.parse(view.private_metadata || '{}');
+  const { page = 0, totalPages = 1, answers: savedAnswers = {}, userComments = {} } = meta;
   const surveyId = view.callback_id.replace('survey_modal_', '');
   const userId = body.user.id;
 
-  const answers = {};
-  for (const [blockId, blockValues] of Object.entries(view.state.values)) {
-    for (const [actionId, actionValue] of Object.entries(blockValues)) {
-      if (actionId.startsWith('answer_')) {
-        const selected = actionValue?.selected_option?.value;
-        if (selected) answers[actionId] = selected;
-      }
-    }
+  const currentAnswers = { ...savedAnswers, ...readStateAnswers(view.state.values) };
+  const nextPage = page + 1;
+
+  if (nextPage < totalPages) {
+    const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
+    const survey = surveyResult.rows[0];
+    const blocks = buildPageBlocks(survey, surveyId, nextPage, totalPages, currentAnswers, userComments);
+    const newMeta = JSON.stringify({ page: nextPage, surveyId, totalPages, answers: currentAnswers, userComments });
+    await ack({
+      response_action: 'update',
+      view: {
+        type: 'modal',
+        callback_id: `survey_modal_${surveyId}`,
+        title: { type: 'plain_text', text: survey.title.slice(0, 24) },
+        submit: { type: 'plain_text', text: nextPage + 1 >= totalPages ? '📩 Submit' : 'Next →' },
+        close: { type: 'plain_text', text: 'Cancel' },
+        private_metadata: newMeta,
+        blocks,
+      },
+    });
+    return;
   }
+
+  await ack();
 
   await pool.query(
     `INSERT INTO responses (survey_id, user_id, answers)
      VALUES ($1, $2, $3)
      ON CONFLICT DO NOTHING`,
-    [surveyId, userId, JSON.stringify(answers)]
+    [surveyId, userId, JSON.stringify(currentAnswers)]
   );
 
   // Borrar el mensaje DM original
