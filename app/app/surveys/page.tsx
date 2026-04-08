@@ -271,22 +271,22 @@ export default function SurveysPage() {
   return (
     <div className="min-h-screen bg-gray-50 p-6">
       <div className="max-w-3xl mx-auto">
-        <h1 className="text-2xl font-bold text-gray-900 mb-6">📋 Surveys</h1>
+        <h1 className="text-2xl font-bold text-gray-900 mb-6">Surveys</h1>
 
         {/* TAB SWITCHER */}
-        <div className="flex gap-2 mb-6">
-          <button
-            onClick={() => setActiveTab('engagement')}
-            className={`px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors ${activeTab === 'engagement' ? 'bg-indigo-600 text-white shadow' : 'bg-white text-gray-600 border hover:bg-gray-50'}`}
-          >
-            📊 Engagement
-          </button>
-          <button
-            onClick={() => setActiveTab('polls')}
-            className={`px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors ${activeTab === 'polls' ? 'bg-indigo-600 text-white shadow' : 'bg-white text-gray-600 border hover:bg-gray-50'}`}
-          >
-            🗳️ Polls
-          </button>
+        <div className="mb-6">
+          <div className="surveys-tab-switcher">
+            <div
+              className="tab-indicator"
+              style={{ transform: activeTab === 'polls' ? 'translateX(100%)' : 'translateX(0)' }}
+            />
+            <button onClick={() => setActiveTab('engagement')} className={activeTab === 'engagement' ? 'active' : ''}>
+              Engagement
+            </button>
+            <button onClick={() => setActiveTab('polls')} className={activeTab === 'polls' ? 'active' : ''}>
+              Polls
+            </button>
+          </div>
         </div>
 
         {/* CREATE SURVEY */}
@@ -434,7 +434,7 @@ export default function SurveysPage() {
                   : 0;
 
                 return (
-                  <div key={s.id} className="border rounded-xl p-4 bg-gray-50 hover:bg-white transition-colors">
+                  <div key={s.id} className="survey-card border rounded-xl p-4 bg-gray-50">
 
                     {/* TOP ROW */}
                     <div className="flex justify-between items-start gap-3">
@@ -452,12 +452,12 @@ export default function SurveysPage() {
                           {/* Status badge */}
                           {s.scheduled_at ? (
                             <span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full" style={{ backgroundColor: '#FFF7ED', color: '#C2410C' }}>
-                              🕐 Scheduled · {new Date(s.scheduled_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                              Scheduled · {new Date(s.scheduled_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
                               <button onClick={async () => { await api.delete(`/api/surveys/${s.id}/schedule`); loadSurveys(); }} className="ml-1 hover:text-red-600">✕</button>
                             </span>
                           ) : sent ? (
                             <span className="text-xs font-medium px-2 py-0.5 rounded-full" style={{ backgroundColor: '#D1FAE5', color: '#065F46' }}>
-                              ✓ Sent{surveyDates[s.id] ? ' · ' + new Date(surveyDates[s.id]).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}
+                              Sent{surveyDates[s.id] ? ' · ' + new Date(surveyDates[s.id]).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}
                             </span>
                           ) : (
                             <span className="text-xs font-medium px-2 py-0.5 rounded-full" style={{ backgroundColor: '#F3F4F6', color: '#6B7280' }}>
@@ -569,7 +569,7 @@ export default function SurveysPage() {
               </div>
               <div className="mb-5 flex items-center justify-between bg-gray-50 rounded-lg px-4 py-3 border">
                 <div>
-                  <p className="text-sm font-semibold text-gray-700">🔔 24h automatic reminder</p>
+                  <p className="text-sm font-semibold text-gray-700">24h automatic reminder</p>
                   <p className="text-xs text-gray-400 mt-0.5">Reminds non-responders every 24h until deadline or completion</p>
                 </div>
                 <Toggle checked={reminderEnabled} onChange={() => setReminderEnabled(!reminderEnabled)} />
@@ -673,7 +673,7 @@ export default function SurveysPage() {
               <p className="text-sm text-gray-500 mb-4">{scheduleData.user_ids.length} recipient{scheduleData.user_ids.length !== 1 ? 's' : ''} selected</p>
               <div className="mb-5 flex items-center justify-between bg-gray-50 rounded-lg px-4 py-3 border">
                 <div>
-                  <p className="text-sm font-semibold text-gray-700">🔔 24h automatic reminder</p>
+                  <p className="text-sm font-semibold text-gray-700">24h automatic reminder</p>
                   <p className="text-xs text-gray-400 mt-0.5">Reminds non-responders every 24h until deadline or completion</p>
                 </div>
                 <Toggle checked={scheduleData.reminder_enabled} onChange={() => setScheduleData(d => ({ ...d, reminder_enabled: !d.reminder_enabled }))} />
