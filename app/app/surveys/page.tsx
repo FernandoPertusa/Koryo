@@ -289,7 +289,12 @@ export default function SurveysPage() {
   return (
     <div className="min-h-screen bg-gray-50 p-6">
       <div className="max-w-3xl mx-auto">
-        <h1 className="text-2xl font-bold text-gray-900 mb-6">📋 Surveys</h1>
+        <div className="flex items-center gap-3 mb-6">
+          <div style={{ width: '42px', height: '42px', borderRadius: '10px', backgroundColor: 'rgba(167,139,250,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#A78BFA', flexShrink: 0 }}>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          </div>
+          <h1 className="text-2xl font-bold text-gray-900">Surveys</h1>
+        </div>
 
         {/* TAB SWITCHER */}
         <div className="mb-6">

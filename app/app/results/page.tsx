@@ -425,7 +425,12 @@ export default function ResultsPage() {
   return (
     <div className="min-h-screen bg-gray-50 p-8">
       <div className="max-w-3xl mx-auto">
-        <h1 className="text-2xl font-bold text-gray-900 mb-6">📊 Results</h1>
+        <div className="flex items-center gap-3 mb-6">
+          <div style={{ width: '42px', height: '42px', borderRadius: '10px', backgroundColor: 'rgba(96,165,250,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#60A5FA', flexShrink: 0 }}>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/><line x1="2" y1="20" x2="22" y2="20"/></svg>
+          </div>
+          <h1 className="text-2xl font-bold text-gray-900">Results</h1>
+        </div>
 
         {/* TAB SWITCHER */}
         <div className="mb-6">
