@@ -1,0 +1,61 @@
+'use client';
+import { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
+import api from '../lib/api';
+
+type AppRole = 'hr_admin' | 'polls_creator' | 'end_user';
+
+interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  app_role: AppRole;
+}
+
+interface AuthContextValue {
+  user: AuthUser | null;
+  loading: boolean;
+  login: (email: string, password: string) => Promise<void>;
+  logout: () => void;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const logout = useCallback(() => {
+    localStorage.removeItem('koryo-token');
+    localStorage.removeItem('koryo-user');
+    setUser(null);
+  }, []);
+
+  // Validate token on mount
+  useEffect(() => {
+    const token = localStorage.getItem('koryo-token');
+    if (!token) { setLoading(false); return; }
+    api.get('/api/auth/me')
+      .then(res => setUser(res.data.user))
+      .catch(() => { localStorage.removeItem('koryo-token'); localStorage.removeItem('koryo-user'); })
+      .finally(() => setLoading(false));
+  }, []);
+
+  const login = async (email: string, password: string) => {
+    const res = await api.post('/api/auth/login', { email, password });
+    localStorage.setItem('koryo-token', res.data.token);
+    localStorage.setItem('koryo-user', JSON.stringify(res.data.user));
+    setUser(res.data.user);
+  };
+
+  return (
+    <AuthContext.Provider value={{ user, loading, login, logout }}>
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth() {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error('useAuth must be used within AuthProvider');
+  return ctx;
+}

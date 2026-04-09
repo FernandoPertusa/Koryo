@@ -1,7 +1,8 @@
   'use client';
   import Link from 'next/link';
-  import { usePathname } from 'next/navigation';
+  import { usePathname, useRouter } from 'next/navigation';
   import { useState, useEffect } from 'react';
+  import { useAuth } from '../context/AuthContext';
 
   const PATTERNS = [
     { id: 'none', label: 'None', light: { background: 'transparent' }, dark: { background: 'transparent' } },
@@ -30,6 +31,8 @@
   const WAVE_B64 = 'PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPHN2ZyB2ZXJzaW9uPSIxLjEiIGlkPSJMYXllcl8xIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIiB4PSIwcHgiIHk9IjBweCIgd2lkdGg9IjM5MHB4IiBoZWlnaHQ9IjUwcHgiIHZpZXdCb3g9IjAgMCAzOTAgNTAiIGVuYWJsZS1iYWNrZ3JvdW5kPSJuZXcgMCAwIDM5MCA1MCIgeG1sOnNwYWNlPSJwcmVzZXJ2ZSI+CjxwYXRoIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzRGNDZFNSIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZS1taXRlcmxpbWl0PSIxMCIgZD0iTTAsNDcuNTg1YzAsMCw5Ny41LDAsMTMwLDAKCWMxMy43NSwwLDI4Ljc0LTM4Ljc3OCw0Ni4xNjgtMTkuNDE2QzE5Mi42NjksNDYuNSwyNDMuNjAzLDQ3LjU4NSwyNjAsNDcuNTg1YzMxLjgyMSwwLDEzMCwwLDEzMCwwIi8+Cjwvc3ZnPgo=';
   export default function Sidebar() {
     const path = usePathname();
+    const router = useRouter();
+    const { user, logout } = useAuth();
     const [dark, setDark] = useState(false);
     const [showSettings, setShowSettings] = useState(false);
     const [patternId, setPatternId] = useState('none');
@@ -55,20 +58,21 @@
       if (main) { main.style.background = ''; main.style.backgroundColor = ''; main.style.backgroundImage = ''; main.style.backgroundSize = ''; }
     }, [dark]);
 
-    const links = [
+    const allLinks = [
       {
-        href: '/users', label: 'Users',
+        href: '/users', label: 'Users', roles: ['hr_admin'],
         icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
       },
       {
-        href: '/surveys', label: 'Surveys',
+        href: '/surveys', label: 'Surveys', roles: ['hr_admin', 'polls_creator'],
         icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
       },
       {
-        href: '/results', label: 'Results',
+        href: '/results', label: 'Results', roles: ['hr_admin', 'polls_creator'],
         icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
       },
     ];
+    const links = allLinks.filter(l => !user || l.roles.includes(user.app_role));
 
     const settingsIcon = <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07M8.46 8.46a5 5 0 0 0 0 7.07"/></svg>;
 
@@ -138,6 +142,20 @@
         </nav>
 
         <div style={{ marginTop: 'auto', paddingTop: '1.5rem' }}>
+          {/* Logged-in user */}
+          {user && (
+            <div style={{ marginBottom: '12px', padding: '10px 12px', background: '#1F2937', borderRadius: '10px' }}>
+              <p style={{ fontSize: '0.75rem', fontWeight: 600, color: '#E5E7EB', margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{user.name}</p>
+              <p style={{ fontSize: '0.65rem', color: '#9CA3AF', margin: '2px 0 8px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{user.email}</p>
+              <button
+                onClick={() => { logout(); router.push('/login'); }}
+                style={{ fontSize: '0.7rem', color: '#F87171', background: 'none', border: 'none', cursor: 'pointer', padding: 0, fontFamily: 'var(--font-sora), Arial, sans-serif' }}
+              >
+                Sign out
+              </button>
+            </div>
+          )}
+
           <div style={{ display: 'flex', justifyContent: 'center', gap: '10px', marginBottom: '1rem' }}>
             {socialButtons.map((btn, i) => (
               <a key={i} href={btn.href} target="_blank" rel="noopener noreferrer"

@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { Sora } from "next/font/google";
 import "./globals.css";
-import Sidebar from "./components/Sidebar";
+import { AuthProvider } from "./context/AuthContext";
+import AuthShell from "./components/AuthShell";
 
 const sora = Sora({
   variable: "--font-sora",
@@ -22,13 +23,11 @@ export default function RootLayout({
     <html lang="en">
       <body
         className={`${sora.variable} antialiased`}
-        style={{ display: 'flex', height: '100vh', margin: 0, fontFamily: 'var(--font-sora)', overflow: 'hidden' }}
+        style={{ margin: 0, fontFamily: 'var(--font-sora)' }}
       >
-        <Sidebar />
-        <main id="main-content" style={{ flex: 1, overflowY: 'auto', height: '100%' }}>
- 
-          {children}
-        </main>
+        <AuthProvider>
+          <AuthShell>{children}</AuthShell>
+        </AuthProvider>
       </body>
     </html>
   );

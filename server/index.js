@@ -2,6 +2,36 @@ require('dotenv').config();
 
 const Anthropic = require('@anthropic-ai/sdk');
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+
+const JWT_SECRET = process.env.JWT_SECRET || 'koryo-dev-secret-change-in-production';
+
+function createToken(user) {
+  return jwt.sign(
+    { id: user.id, email: user.email, app_role: user.app_role },
+    JWT_SECRET,
+    { expiresIn: '7d' }
+  );
+}
+
+function requireAuth(req, res, next) {
+  const auth = req.headers['authorization'];
+  if (!auth || !auth.startsWith('Bearer ')) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    req.user = jwt.verify(auth.slice(7), JWT_SECRET);
+    next();
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired token' });
+  }
+}
+
+function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!roles.includes(req.user?.app_role)) return res.status(403).json({ error: 'Forbidden' });
+    next();
+  };
+}
 
 
 
@@ -16,7 +46,7 @@ receiver.app.use(require('express').json());
 
 receiver.app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, ngrok-skip-browser-warning');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, ngrok-skip-browser-warning, Authorization');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') return res.sendStatus(200);
   next();
@@ -26,16 +56,55 @@ receiver.app.get('/health', (req, res) => {
   res.json({ status: 'ok' });
 });
 
-receiver.app.get('/api/users/sync', async (req, res) => {
+// Auth: login
+receiver.app.post('/api/auth/login', async (req, res) => {
+  try {
+    const { email, password } = req.body;
+    if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
+    const result = await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1)', [email]);
+    const user = result.rows[0];
+    if (!user) return res.status(401).json({ error: 'Invalid credentials' });
+    if (user.app_role === 'end_user') return res.status(403).json({ error: 'No access to the web app' });
+    // If no password_hash yet, initialize from email
+    if (!user.password_hash) {
+      const hash = await bcrypt.hash(user.email, 10);
+      await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, user.id]);
+      user.password_hash = hash;
+    }
+    const valid = await bcrypt.compare(password, user.password_hash);
+    if (!valid) return res.status(401).json({ error: 'Invalid credentials' });
+    const token = createToken(user);
+    res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Auth: get current user
+receiver.app.get('/api/auth/me', requireAuth, async (req, res) => {
+  try {
+    const result = await pool.query('SELECT id, name, email, app_role FROM users WHERE id = $1', [req.user.id]);
+    if (!result.rows[0]) return res.status(404).json({ error: 'User not found' });
+    res.json({ user: result.rows[0] });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
     const result = await app.client.users.list({ token: process.env.SLACK_BOT_TOKEN });
     const users = result.members.filter(u => !u.is_bot && !u.deleted);
     for (const user of users) {
+      const email = user.profile?.email;
+      const hash = email ? await bcrypt.hash(email, 10) : null;
       await pool.query(
-        `INSERT INTO users (id, slack_workspace_id, name, email)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (id) DO UPDATE SET name = $3, email = $4`,
-        [user.id, user.team_id, user.real_name, user.profile?.email]
+        `INSERT INTO users (id, slack_workspace_id, name, email, password_hash)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (id) DO UPDATE SET name = $3, email = $4,
+           password_hash = COALESCE(users.password_hash, $5)`,
+        [user.id, user.team_id, user.real_name, email, hash]
       );
     }
     res.json({ synced: users.length });
@@ -45,9 +114,9 @@ receiver.app.get('/api/users/sync', async (req, res) => {
   }
 });
 
-receiver.app.get('/api/users', async (req, res) => {
+receiver.app.get('/api/users', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM users ORDER BY name');
+    const result = await pool.query('SELECT id, slack_workspace_id, name, email, role, join_date, app_role FROM users ORDER BY name');
     res.json({ users: result.rows });
   } catch (error) {
     console.error(error);
@@ -55,7 +124,7 @@ receiver.app.get('/api/users', async (req, res) => {
   }
 });
 
-receiver.app.get('/api/surveys', async (req, res) => {
+receiver.app.get('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { search } = req.query;
     let query = `
@@ -85,7 +154,7 @@ receiver.app.get('/api/surveys', async (req, res) => {
   }
 });
 
-receiver.app.get('/api/surveys/with-stats', async (req, res) => {
+receiver.app.get('/api/surveys/with-stats', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const surveys = await pool.query('SELECT * FROM surveys ORDER BY created_at DESC');
     const result = await Promise.all(surveys.rows.map(async (s) => {
@@ -110,7 +179,7 @@ receiver.app.get('/api/surveys/with-stats', async (req, res) => {
   }
 });
 
-receiver.app.post('/api/surveys', async (req, res) => {
+receiver.app.post('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { title, questions, survey_type } = req.body;
     const result = await pool.query(
@@ -124,7 +193,7 @@ receiver.app.post('/api/surveys', async (req, res) => {
   }
 });
 
-receiver.app.post('/api/surveys/:id/send', async (req, res) => {
+receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { id } = req.params;
     const { user_ids } = req.body;
@@ -159,7 +228,7 @@ await pool.query(
   }
 });
 
-receiver.app.get('/api/surveys/:id/results', async (req, res) => {
+receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { id } = req.params;
     const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [id]);
@@ -740,7 +809,7 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
   console.log(`Survey ${surveyId} completado por ${userId}: ${JSON.stringify(answers)}`);
 });
 
-receiver.app.get("/api/groups", async (req, res) => {
+receiver.app.get("/api/groups", requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
     const result = await pool.query("SELECT * FROM groups ORDER BY name");
     res.json({ groups: result.rows });
@@ -749,7 +818,7 @@ receiver.app.get("/api/groups", async (req, res) => {
   }
 });
 
-receiver.app.post("/api/groups", async (req, res) => {
+receiver.app.post("/api/groups", requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
     const { name, member_ids } = req.body;
     const result = await pool.query(
@@ -762,7 +831,7 @@ receiver.app.post("/api/groups", async (req, res) => {
   }
 });
 
-receiver.app.delete('/api/surveys/:id', async (req, res) => {
+receiver.app.delete('/api/surveys/:id', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     await pool.query('DELETE FROM surveys WHERE id = $1', [req.params.id]);
     res.json({ deleted: true });
@@ -771,7 +840,7 @@ receiver.app.delete('/api/surveys/:id', async (req, res) => {
   }
 });
 
-receiver.app.delete("/api/groups/:id", async (req, res) => {
+receiver.app.delete("/api/groups/:id", requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
     await pool.query("DELETE FROM groups WHERE id = $1", [req.params.id]);
     res.json({ deleted: true });
@@ -780,7 +849,7 @@ receiver.app.delete("/api/groups/:id", async (req, res) => {
   }
 });
 
-receiver.app.put('/api/users/:id', async (req, res) => {
+receiver.app.put('/api/users/:id', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
     const { id } = req.params;
     const { join_date, role } = req.body;
@@ -794,7 +863,19 @@ receiver.app.put('/api/users/:id', async (req, res) => {
   }
 });
 
-receiver.app.put('/api/groups/:id', async (req, res) => {
+receiver.app.put('/api/users/:id/app-role', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const { app_role } = req.body;
+    const valid = ['hr_admin', 'polls_creator', 'end_user'];
+    if (!valid.includes(app_role)) return res.status(400).json({ error: 'Invalid role' });
+    await pool.query('UPDATE users SET app_role = $1 WHERE id = $2', [app_role, req.params.id]);
+    res.json({ updated: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.put('/api/groups/:id', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
     const { name, member_ids } = req.body;
     const result = await pool.query(
@@ -807,7 +888,7 @@ receiver.app.put('/api/groups/:id', async (req, res) => {
   }
 });
 
-receiver.app.get('/api/surveys/:id/sends', async (req, res) => {
+receiver.app.get('/api/surveys/:id/sends', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const result = await pool.query(
       'SELECT * FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC',
@@ -819,7 +900,7 @@ receiver.app.get('/api/surveys/:id/sends', async (req, res) => {
   }
 });
 
-receiver.app.post('/api/analyze', async (req, res) => {
+receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { title, questions, scores, responseRate, responded, sentTo } = req.body;
 
@@ -849,7 +930,7 @@ Respond with exactly 3 bullet points starting with •`;
   }
 });
 
-receiver.app.post('/api/categorize-question', async (req, res) => {
+receiver.app.post('/api/categorize-question', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { question } = req.body;
     const prompt = `You are an HR survey expert. Given this employee survey question, classify it into one of these categories and subcategories.
@@ -880,7 +961,7 @@ Respond ONLY with valid JSON, no markdown, no explanation:
   }
 });
 
-receiver.app.post('/api/surveys/:id/clone', async (req, res) => {
+receiver.app.post('/api/surveys/:id/clone', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const original = await pool.query('SELECT * FROM surveys WHERE id = $1', [req.params.id]);
     if (original.rows.length === 0) return res.status(404).json({ error: 'Survey not found' });
@@ -894,7 +975,7 @@ receiver.app.post('/api/surveys/:id/clone', async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
-receiver.app.post('/api/surveys/process-deadlines', async (req, res) => {
+receiver.app.post('/api/surveys/process-deadlines', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
     const now = new Date();
     const expired = await pool.query(
@@ -939,7 +1020,7 @@ receiver.app.post('/api/surveys/process-deadlines', async (req, res) => {
   }
 });
 
-receiver.app.delete('/api/surveys/:id/schedule', async (req, res) => {
+receiver.app.delete('/api/surveys/:id/schedule', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     await pool.query(
       'UPDATE surveys SET scheduled_at = NULL, scheduled_user_ids = NULL, scheduled_deadline = NULL WHERE id = $1',
@@ -951,7 +1032,7 @@ receiver.app.delete('/api/surveys/:id/schedule', async (req, res) => {
   }
 });
 
-receiver.app.post('/api/surveys/:id/schedule', async (req, res) => {
+receiver.app.post('/api/surveys/:id/schedule', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { scheduled_at, user_ids, deadline } = req.body;
     await pool.query(
@@ -1088,7 +1169,7 @@ const messageTimestamps = [];
  } catch (e) { console.error('Reminder error:', e.message); }   
 }, 60 * 1000); // every minute
 
-receiver.app.post('/api/surveys/:id/remind', async (req, res) => {
+receiver.app.post('/api/surveys/:id/remind', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { message } = req.body;
     const { id } = req.params;

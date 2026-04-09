@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
 import api from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 
 const NPS_QUESTION_MARKER = 'recommend this company as a place to work';
 
@@ -33,6 +34,8 @@ function calculateNPS(responses: any[], npsIndex: number) {
 }
 
 export default function ResultsPage() {
+  const { user } = useAuth();
+  const isPollsCreator = user?.app_role === 'polls_creator';
   const [search, setSearch] = useState('');
   const [allSurveys, setAllSurveys] = useState<any[]>([]);
   const [filteredSurveys, setFilteredSurveys] = useState<any[]>([]);
@@ -50,7 +53,7 @@ export default function ResultsPage() {
   const [showTimelineDropdown, setShowTimelineDropdown] = useState(false);
   const [activeTab, setActiveTab] = useState<'categories' | 'radar'>('categories');
   const [scoreView, setScoreView] = useState<'score' | 'nps'>('score');
-  const [activeResultsTab, setActiveResultsTab] = useState<'engagement' | 'polls'>('engagement');
+  const [activeResultsTab, setActiveResultsTab] = useState<'engagement' | 'polls'>(isPollsCreator ? 'polls' : 'engagement');
   const radarRef = useRef<HTMLCanvasElement>(null);
   const radarChartRef = useRef<any>(null);
   const timelineRef = useRef<HTMLCanvasElement>(null);
@@ -427,13 +430,17 @@ export default function ResultsPage() {
         {/* TAB SWITCHER */}
         <div className="mb-6">
           <div className="surveys-tab-switcher">
-            <div
-              className="tab-indicator"
-              style={{ transform: activeResultsTab === 'polls' ? 'translateX(100%)' : 'translateX(0)' }}
-            />
-            <button onClick={() => setActiveResultsTab('engagement')} className={activeResultsTab === 'engagement' ? 'active' : ''}>
-              Engagement
-            </button>
+            {!isPollsCreator && (
+              <div
+                className="tab-indicator"
+                style={{ transform: activeResultsTab === 'polls' ? 'translateX(100%)' : 'translateX(0)' }}
+              />
+            )}
+            {!isPollsCreator && (
+              <button onClick={() => setActiveResultsTab('engagement')} className={activeResultsTab === 'engagement' ? 'active' : ''}>
+                Engagement
+              </button>
+            )}
             <button onClick={() => setActiveResultsTab('polls')} className={activeResultsTab === 'polls' ? 'active' : ''}>
               Polls
             </button>

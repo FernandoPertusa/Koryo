@@ -11,6 +11,7 @@ export default function UsersPage() {
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [editingUser, setEditingUser] = useState<string | null>(null);
   const [editData, setEditData] = useState<{join_date: string, role: string}>({ join_date: '', role: '' });
+  const [updatingAppRole, setUpdatingAppRole] = useState<string | null>(null);
   const [editingGroup, setEditingGroup] = useState<any | null>(null);
   const [editGroupName, setEditGroupName] = useState('');
   const [editGroupMembers, setEditGroupMembers] = useState<string[]>([]);
@@ -96,6 +97,22 @@ export default function UsersPage() {
 
   const getUserName = (id: string) => users.find(u => u.id === id)?.name || id;
 
+  const updateAppRole = async (userId: string, app_role: string) => {
+    setUpdatingAppRole(userId);
+    try {
+      await api.put(`/api/users/${userId}/app-role`, { app_role });
+      await loadUsers();
+    } finally {
+      setUpdatingAppRole(null);
+    }
+  };
+
+  const APP_ROLE_LABELS: Record<string, string> = {
+    hr_admin: 'HR Admin',
+    polls_creator: 'Polls Creator',
+    end_user: 'End User',
+  };
+
   return (
     <div className="min-h-screen bg-gray-50 p-6">
       <div className="max-w-4xl mx-auto">
@@ -128,7 +145,8 @@ export default function UsersPage() {
                   <tr>
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Name</th>
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Email</th>
-                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Role</th>
+                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Job role</th>
+                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Access</th>
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Start date</th>
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Actions</th>
                   </tr>
@@ -146,12 +164,27 @@ export default function UsersPage() {
                             className="border rounded p-1 text-sm w-full text-gray-800 bg-white"
                             value={editData.role}
                             onChange={e => setEditData(d => ({ ...d, role: e.target.value }))}
-                            placeholder="Role..."
+                            placeholder="Job title..."
                           />
                         </td>
                       ) : (
                         <td className="p-3 text-gray-500 text-sm">{user.role || '—'}</td>
                       )}
+
+                      {/* App role dropdown */}
+                      <td className="p-2">
+                        <select
+                          value={user.app_role || 'end_user'}
+                          disabled={updatingAppRole === user.id}
+                          onChange={e => updateAppRole(user.id, e.target.value)}
+                          className="border rounded p-1 text-sm text-gray-800 bg-white"
+                          style={{ minWidth: '130px' }}
+                        >
+                          <option value="hr_admin">HR Admin</option>
+                          <option value="polls_creator">Polls Creator</option>
+                          <option value="end_user">End User</option>
+                        </select>
+                      </td>
 
                       {editingUser === user.id ? (
                         <td className="p-2">
