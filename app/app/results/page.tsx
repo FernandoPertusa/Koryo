@@ -50,6 +50,7 @@ export default function ResultsPage() {
   const [showTimelineDropdown, setShowTimelineDropdown] = useState(false);
   const [activeTab, setActiveTab] = useState<'categories' | 'radar'>('categories');
   const [scoreView, setScoreView] = useState<'score' | 'nps'>('score');
+  const [activeResultsTab, setActiveResultsTab] = useState<'engagement' | 'polls'>('engagement');
   const radarRef = useRef<HTMLCanvasElement>(null);
   const radarChartRef = useRef<any>(null);
   const timelineRef = useRef<HTMLCanvasElement>(null);
@@ -82,6 +83,16 @@ export default function ResultsPage() {
   useEffect(() => {
     setScoreView('score');
   }, [selectedSurvey]);
+
+  // Reset selection when switching tabs
+  useEffect(() => {
+    setSelectedSurvey(null);
+    setData(null);
+    setAnalysis(null);
+    setSearch('');
+    setFilteredSurveys(allSurveys);
+    if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
+  }, [activeResultsTab]);
 
   const loadAllSurveys = async () => {
     const res = await api.get('/api/surveys/with-stats');
@@ -411,10 +422,26 @@ export default function ResultsPage() {
   return (
     <div className="min-h-screen bg-gray-50 p-8">
       <div className="max-w-3xl mx-auto">
-        <h1 className="text-2xl font-bold text-gray-900 mb-6">📊 Results</h1>
+        <h1 className="text-2xl font-bold text-gray-900 mb-6">Results</h1>
 
-        {/* TIMELINE */}
-        {timelineAll.length >= 2 && (
+        {/* TAB SWITCHER */}
+        <div className="mb-6">
+          <div className="surveys-tab-switcher">
+            <div
+              className="tab-indicator"
+              style={{ transform: activeResultsTab === 'polls' ? 'translateX(100%)' : 'translateX(0)' }}
+            />
+            <button onClick={() => setActiveResultsTab('engagement')} className={activeResultsTab === 'engagement' ? 'active' : ''}>
+              Engagement
+            </button>
+            <button onClick={() => setActiveResultsTab('polls')} className={activeResultsTab === 'polls' ? 'active' : ''}>
+              Polls
+            </button>
+          </div>
+        </div>
+
+        {/* TIMELINE — engagement only */}
+        {activeResultsTab === 'engagement' && timelineAll.length >= 2 && (
           <div className="bg-white rounded-xl shadow p-5 mb-6">
             <div className="flex justify-between items-start mb-4 gap-3 flex-wrap">
               <div>
@@ -504,15 +531,20 @@ export default function ResultsPage() {
 
         {/* SEARCH */}
         <div className="bg-white rounded-xl shadow p-4 mb-4">
-          <input className="w-full border rounded-lg p-3 text-gray-800" placeholder="Search survey by name or ID..." value={search} onChange={e => handleSearch(e.target.value)} />
+          <input
+            className="w-full border rounded-lg p-3 text-gray-800"
+            placeholder={activeResultsTab === 'engagement' ? 'Search surveys by name or ID...' : 'Search polls by name or ID...'}
+            value={search}
+            onChange={e => handleSearch(e.target.value)}
+          />
         </div>
 
         {/* SURVEY LIST */}
         <div className="bg-white rounded-xl shadow mb-6 overflow-hidden">
-          {filteredSurveys.length === 0 ? (
-            <p className="text-gray-400 text-sm p-6">No surveys found.</p>
+          {filteredSurveys.filter(s => (s.survey_type || 'engagement') === activeResultsTab).length === 0 ? (
+            <p className="text-gray-400 text-sm p-6">No {activeResultsTab === 'engagement' ? 'surveys' : 'polls'} found.</p>
           ) : (
-            filteredSurveys.map(s => (
+            filteredSurveys.filter(s => (s.survey_type || 'engagement') === activeResultsTab).map(s => (
               <div key={s.id}>
                 <button
                   onClick={() => loadResults(s)}
@@ -520,12 +552,7 @@ export default function ResultsPage() {
                 >
                   <div className="flex justify-between items-center">
                     <div className="flex-1 min-w-0 mr-4">
-                      <div className="flex items-center gap-2">
-                        <p className="font-medium text-gray-800 truncate">{s.title}</p>
-                        {s.survey_type === 'polls' && (
-                          <span className="text-xs font-semibold px-2 py-0.5 rounded-full shrink-0" style={{ backgroundColor: '#EDE9FE', color: '#7C3AED' }}>Poll</span>
-                        )}
-                      </div>
+                      <p className="font-medium text-gray-800 truncate">{s.title}</p>
                       <div className="flex gap-4 mt-1 flex-wrap">
                         <span className="text-xs text-gray-400">{s.questions?.length} question{s.questions?.length !== 1 ? 's' : ''}</span>
                         {s.last_sent_at ? (
@@ -537,7 +564,7 @@ export default function ResultsPage() {
                       </div>
                     </div>
                     <div className="flex items-center gap-3 shrink-0">
-                      {surveyScores[s.id] !== undefined && <ScoreBadge score={surveyScores[s.id]} size="md" />}
+                      {activeResultsTab === 'engagement' && surveyScores[s.id] !== undefined && <ScoreBadge score={surveyScores[s.id]} size="md" />}
                       <span className="text-gray-400 text-sm">{selectedSurvey?.id === s.id ? '▲' : '▼'}</span>
                     </div>
                   </div>
