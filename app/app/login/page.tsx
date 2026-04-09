@@ -119,7 +119,7 @@ export default function LoginPage() {
       {/* Particles container */}
       <div ref={containerRef} style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', zIndex: 9999, pointerEvents: 'none' }} />
       <div ref={cardRef} style={{
-        background: '#F5F5F7', borderRadius: '20px', padding: '48px 40px',
+        background: '#d0d0d9', borderRadius: '20px', padding: '48px 40px',
         width: '100%', maxWidth: '400px', boxShadow: '0 8px 60px rgba(0,0,0,0.4)',
         position: 'relative', zIndex: 1,
       }}>
