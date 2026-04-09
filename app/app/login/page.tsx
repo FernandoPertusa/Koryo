@@ -53,6 +53,7 @@ export default function LoginPage() {
   const [forgotEmail, setForgotEmail] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [shaking, setShaking] = useState(false);
 
   useEffect(() => {
     if (!loading && user) router.replace('/');
@@ -67,6 +68,8 @@ export default function LoginPage() {
       router.replace('/');
     } catch (err: any) {
       setError(err?.response?.data?.error || 'Login failed');
+      setShaking(true);
+      setTimeout(() => setShaking(false), 800);
     } finally {
       setSubmitting(false);
     }
@@ -118,7 +121,7 @@ export default function LoginPage() {
       </div>
       {/* Particles container */}
       <div ref={containerRef} style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', zIndex: 9999, pointerEvents: 'none' }} />
-      <div ref={cardRef} style={{
+      <div ref={cardRef} className={shaking ? 'card-shake' : ''} style={{
         background: '#d0d0d9', borderRadius: '20px', padding: '48px 40px',
         width: '100%', maxWidth: '400px', boxShadow: '0 8px 60px rgba(0,0,0,0.4)',
         position: 'relative', zIndex: 1,
