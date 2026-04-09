@@ -49,6 +49,7 @@ export default function LoginPage() {
   const [view, setView] = useState<View>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -118,7 +119,7 @@ export default function LoginPage() {
       {/* Particles container */}
       <div ref={containerRef} style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', zIndex: 9999, pointerEvents: 'none' }} />
       <div ref={cardRef} style={{
-        background: 'white', borderRadius: '20px', padding: '48px 40px',
+        background: '#F5F5F7', borderRadius: '20px', padding: '48px 40px',
         width: '100%', maxWidth: '400px', boxShadow: '0 8px 60px rgba(0,0,0,0.4)',
         position: 'relative', zIndex: 1,
       }}>
@@ -145,10 +146,27 @@ export default function LoginPage() {
                     Forgot password?
                   </button>
                 </div>
-                <input type="password" value={password} onChange={e => setPassword(e.target.value)} required placeholder="••••••••"
-                  style={inputStyle}
-                  onFocus={e => (e.currentTarget.style.borderColor = '#818CF8')}
-                  onBlur={e => (e.currentTarget.style.borderColor = '#E5E7EB')} />
+                <div style={{ position: 'relative' }}>
+                  <input type={showPassword ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} required placeholder="••••••••"
+                    style={{ ...inputStyle, paddingRight: '42px' }}
+                    onFocus={e => (e.currentTarget.style.borderColor = '#818CF8')}
+                    onBlur={e => (e.currentTarget.style.borderColor = '#E5E7EB')} />
+                  <button type="button" onClick={() => setShowPassword(v => !v)}
+                    style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: '#9CA3AF', padding: '2px', display: 'flex', alignItems: 'center' }}>
+                    {showPassword ? (
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+                        <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+                        <line x1="1" y1="1" x2="23" y2="23"/>
+                      </svg>
+                    ) : (
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                        <circle cx="12" cy="12" r="3"/>
+                      </svg>
+                    )}
+                  </button>
+                </div>
               </div>
               {error && <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '10px 14px', fontSize: '0.8rem', color: '#DC2626' }}>{error}</div>}
               <button type="submit" disabled={submitting}
