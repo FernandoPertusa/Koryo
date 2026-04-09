@@ -62,6 +62,9 @@ export default function LoginPage() {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (!email.trim()) { setError('Please enter your email address.'); setShaking(true); setTimeout(() => setShaking(false), 800); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError('Please enter a valid email address.'); setShaking(true); setTimeout(() => setShaking(false), 800); return; }
+    if (!password) { setError('Please enter your password.'); setShaking(true); setTimeout(() => setShaking(false), 800); return; }
     setSubmitting(true);
     try {
       await login(email.trim(), password);
@@ -133,7 +136,7 @@ export default function LoginPage() {
           <>
             <h1 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#111827', marginBottom: '6px', textAlign: 'center' }}>Sign in</h1>
             <p style={{ fontSize: '0.8rem', color: '#9CA3AF', textAlign: 'center', marginBottom: '28px' }}>Use your work email and password</p>
-            <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <form onSubmit={handleLogin} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div>
                 <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '5px' }}>Email</label>
                 <input type="email" value={email} onChange={e => setEmail(e.target.value)} required placeholder="you@company.com"
@@ -171,7 +174,14 @@ export default function LoginPage() {
                   </button>
                 </div>
               </div>
-              {error && <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '10px 14px', fontSize: '0.8rem', color: '#DC2626' }}>{error}</div>}
+              {error && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', background: 'rgba(109,40,217,0.10)', border: '1px solid rgba(109,40,217,0.25)', borderRadius: '10px', padding: '11px 14px' }}>
+                  <div style={{ width: '20px', height: '20px', borderRadius: '50%', background: '#6D28D9', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                  </div>
+                  <span style={{ fontSize: '0.8rem', color: '#3B0764', fontWeight: 500, fontFamily: 'var(--font-sora), Arial, sans-serif' }}>{error}</span>
+                </div>
+              )}
               <button type="submit" disabled={submitting}
                 style={{ marginTop: '6px', padding: '12px', borderRadius: '10px', border: 'none', background: submitting ? '#C7D2FE' : '#4F46E5', color: 'white', fontSize: '0.875rem', fontWeight: 600, cursor: submitting ? 'not-allowed' : 'pointer', transition: 'background 0.2s', fontFamily: 'var(--font-sora), Arial, sans-serif' }}>
                 {submitting ? 'Signing in...' : 'Sign in'}
@@ -195,7 +205,14 @@ export default function LoginPage() {
                   onFocus={e => (e.currentTarget.style.borderColor = '#818CF8')}
                   onBlur={e => (e.currentTarget.style.borderColor = '#E5E7EB')} />
               </div>
-              {error && <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '10px 14px', fontSize: '0.8rem', color: '#DC2626' }}>{error}</div>}
+              {error && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', background: 'rgba(109,40,217,0.10)', border: '1px solid rgba(109,40,217,0.25)', borderRadius: '10px', padding: '11px 14px' }}>
+                  <div style={{ width: '20px', height: '20px', borderRadius: '50%', background: '#6D28D9', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                  </div>
+                  <span style={{ fontSize: '0.8rem', color: '#3B0764', fontWeight: 500, fontFamily: 'var(--font-sora), Arial, sans-serif' }}>{error}</span>
+                </div>
+              )}
               <button type="submit" disabled={submitting}
                 style={{ marginTop: '6px', padding: '12px', borderRadius: '10px', border: 'none', background: submitting ? '#C7D2FE' : '#4F46E5', color: 'white', fontSize: '0.875rem', fontWeight: 600, cursor: submitting ? 'not-allowed' : 'pointer', fontFamily: 'var(--font-sora), Arial, sans-serif' }}>
                 {submitting ? 'Sending...' : 'Send reset link'}
