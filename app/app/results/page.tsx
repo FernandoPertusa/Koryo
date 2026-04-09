@@ -564,24 +564,62 @@ export default function ResultsPage() {
                         </div>
 
                         {selectedSurvey?.survey_type === 'polls' ? (
-                          /* POLL TEXT RESULTS */
+                          /* POLL RESULTS */
                           <div className="mt-3">
                             {data.questions.map((q: any, i: number) => {
                               const answers = data.responses
                                 .map((r: any) => r.answers[`answer_${i}`])
                                 .filter((a: string) => a && a.trim());
+                              const isPredefined = q.type === 'predefined' && q.options?.length > 0;
+
                               return (
                                 <div key={i} className="bg-white rounded-xl border mb-3 overflow-hidden">
+                                  {/* Question header */}
                                   <div className="px-5 py-3 border-b bg-gray-50 flex items-center justify-between">
-                                    <p className="text-sm font-semibold text-gray-700">{i + 1}. {q.text}</p>
-                                    <span className="text-xs text-gray-400 shrink-0 ml-3">{answers.length} answer{answers.length !== 1 ? 's' : ''}</span>
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <p className="text-sm font-semibold text-gray-700 truncate">{i + 1}. {q.text}</p>
+                                      <span className="text-xs font-medium px-2 py-0.5 rounded-full shrink-0" style={{ backgroundColor: isPredefined ? '#EDE9FE' : '#F3F4F6', color: isPredefined ? '#7C3AED' : '#6B7280' }}>
+                                        {isPredefined ? 'Options' : 'Free text'}
+                                      </span>
+                                    </div>
+                                    <span className="text-xs text-gray-400 shrink-0 ml-3">{answers.length} response{answers.length !== 1 ? 's' : ''}</span>
                                   </div>
+
                                   {answers.length === 0 ? (
-                                    <p className="text-gray-400 text-sm px-5 py-4">No answers yet.</p>
+                                    <p className="text-gray-400 text-sm px-5 py-4">No responses yet.</p>
+                                  ) : isPredefined ? (
+                                    /* PREDEFINED: bar chart per option */
+                                    <div className="px-5 py-4 space-y-3">
+                                      {q.options.map((opt: string, oi: number) => {
+                                        const count = answers.filter((a: string) => a === opt).length;
+                                        const pct = answers.length > 0 ? Math.round((count / answers.length) * 100) : 0;
+                                        return (
+                                          <div key={oi}>
+                                            <div className="flex justify-between items-center mb-1.5">
+                                              <span className="text-sm text-gray-700">{opt}</span>
+                                              <div className="flex items-center gap-2 shrink-0">
+                                                <span className="text-xs font-semibold text-gray-500">{count}</span>
+                                                <span className="text-xs text-gray-300 w-9 text-right">{pct}%</span>
+                                              </div>
+                                            </div>
+                                            <div className="w-full bg-gray-100 rounded-full h-2">
+                                              <div
+                                                className="h-2 rounded-full transition-all duration-500"
+                                                style={{ width: `${pct}%`, backgroundColor: '#6366F1' }}
+                                              />
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
                                   ) : (
+                                    /* FREE TEXT: list of answers */
                                     <div className="divide-y">
                                       {answers.map((a: string, j: number) => (
-                                        <div key={j} className="px-5 py-3 text-sm text-gray-700">{a}</div>
+                                        <div key={j} className="px-5 py-3 flex items-start gap-3">
+                                          <span className="text-gray-200 text-xs mt-0.5 shrink-0">—</span>
+                                          <p className="text-sm text-gray-700">{a}</p>
+                                        </div>
                                       ))}
                                     </div>
                                   )}

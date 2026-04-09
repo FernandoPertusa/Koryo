@@ -116,7 +116,7 @@ export default function SurveysPage() {
   const [activeTab, setActiveTab] = useState<'engagement' | 'polls'>('engagement');
   const [pollTitle, setPollTitle] = useState('');
   const [pollQuestion, setPollQuestion] = useState('');
-  const [pollQuestions, setPollQuestions] = useState<string[]>([]);
+  const [pollQuestions, setPollQuestions] = useState<{ text: string; type: 'free' | 'predefined'; options: string[]; newOption: string }[]>([]);
 
   useEffect(() => {
     loadSurveys();
@@ -226,8 +226,18 @@ export default function SurveysPage() {
 
   const addPollQuestion = () => {
     if (!pollQuestion.trim()) return;
-    setPollQuestions(prev => [...prev, pollQuestion.trim()]);
+    setPollQuestions(prev => [...prev, { text: pollQuestion.trim(), type: 'free', options: [], newOption: '' }]);
     setPollQuestion('');
+  };
+
+  const updatePollQuestion = (i: number, updates: Partial<{ text: string; type: 'free' | 'predefined'; options: string[]; newOption: string }>) => {
+    setPollQuestions(prev => prev.map((q, idx) => idx === i ? { ...q, ...updates } : q));
+  };
+
+  const addPollOption = (i: number) => {
+    const q = pollQuestions[i];
+    if (!q.newOption.trim() || q.options.length >= 10) return;
+    updatePollQuestion(i, { options: [...q.options, q.newOption.trim()], newOption: '' });
   };
 
   const createPoll = async () => {
@@ -235,7 +245,12 @@ export default function SurveysPage() {
       alert('Add a title and at least one question');
       return;
     }
-    const questions = pollQuestions.map(text => ({ text, category: 'Poll', sub: 'Poll' }));
+    const invalid = pollQuestions.find(q => q.type === 'predefined' && q.options.length < 2);
+    if (invalid) {
+      alert('Predefined questions need at least 2 options');
+      return;
+    }
+    const questions = pollQuestions.map(q => ({ text: q.text, category: 'Poll', sub: 'Poll', type: q.type, options: q.options }));
     await api.post('/api/surveys', { title: pollTitle, questions, survey_type: 'polls' });
     setPollTitle('');
     setPollQuestions([]);
@@ -404,10 +419,60 @@ export default function SurveysPage() {
                 <button onClick={addPollQuestion} className="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-indigo-700">+ Add</button>
               </div>
               {pollQuestions.map((q, i) => (
-                <div key={i} className="flex items-center gap-3 border rounded-lg px-4 py-3 mb-2 bg-gray-50">
-                  <span className="text-gray-400 text-sm font-medium w-5 shrink-0">{i + 1}.</span>
-                  <span className="flex-1 text-gray-700 text-sm">{q}</span>
-                  <button onClick={() => setPollQuestions(prev => prev.filter((_, idx) => idx !== i))} className="text-red-400 hover:text-red-600 text-xs">✕</button>
+                <div key={i} className="border rounded-xl mb-3 overflow-hidden bg-white shadow-sm">
+                  {/* Question header */}
+                  <div className="flex items-center gap-3 px-4 py-3 bg-gray-50 border-b">
+                    <span className="text-gray-400 text-sm font-semibold w-5 shrink-0">{i + 1}.</span>
+                    <span className="flex-1 text-gray-800 text-sm font-medium">{q.text}</span>
+                    <button onClick={() => setPollQuestions(prev => prev.filter((_, idx) => idx !== i))} className="text-gray-300 hover:text-red-400 text-xs transition-colors">✕</button>
+                  </div>
+                  {/* Type toggle */}
+                  <div className="px-4 py-3">
+                    <div className="flex gap-2 mb-3">
+                      <button
+                        onClick={() => updatePollQuestion(i, { type: 'free' })}
+                        className={`flex-1 py-2 rounded-lg text-xs font-semibold border transition-all ${q.type === 'free' ? 'bg-indigo-50 border-indigo-300 text-indigo-700' : 'bg-white border-gray-200 text-gray-400 hover:border-gray-300'}`}
+                      >
+                        Free text
+                      </button>
+                      <button
+                        onClick={() => updatePollQuestion(i, { type: 'predefined' })}
+                        className={`flex-1 py-2 rounded-lg text-xs font-semibold border transition-all ${q.type === 'predefined' ? 'bg-indigo-50 border-indigo-300 text-indigo-700' : 'bg-white border-gray-200 text-gray-400 hover:border-gray-300'}`}
+                      >
+                        Predefined options
+                      </button>
+                    </div>
+                    {q.type === 'predefined' && (
+                      <div>
+                        {q.options.length > 0 && (
+                          <div className="mb-2 space-y-1.5">
+                            {q.options.map((opt, oi) => (
+                              <div key={oi} className="flex items-center gap-2 bg-gray-50 rounded-lg px-3 py-2">
+                                <span className="text-xs text-gray-400 font-medium w-4 shrink-0">{oi + 1}</span>
+                                <span className="flex-1 text-sm text-gray-700">{opt}</span>
+                                <button onClick={() => updatePollQuestion(i, { options: q.options.filter((_, oidx) => oidx !== oi) })} className="text-gray-300 hover:text-red-400 text-xs transition-colors">✕</button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {q.options.length < 10 && (
+                          <div className="flex gap-2">
+                            <input
+                              className="flex-1 border rounded-lg p-2 text-gray-800 text-sm"
+                              placeholder={`Option ${q.options.length + 1}...`}
+                              value={q.newOption}
+                              onChange={e => updatePollQuestion(i, { newOption: e.target.value })}
+                              onKeyDown={e => e.key === 'Enter' && addPollOption(i)}
+                            />
+                            <button onClick={() => addPollOption(i)} className="bg-indigo-600 text-white px-3 py-2 rounded-lg text-xs hover:bg-indigo-700">+ Add</button>
+                          </div>
+                        )}
+                        {q.options.length >= 10 && (
+                          <p className="text-xs text-gray-400 text-center py-1">Maximum 10 options reached</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -782,12 +847,30 @@ export default function SurveysPage() {
               </div>
               <div className="px-6 py-4 max-h-[60vh] overflow-y-auto space-y-3">
                 {showQuestionsModal.questions?.map((q: any, i: number) => (
-                  <div key={i} className="flex items-start gap-3 py-3 border-b last:border-0">
-                    <span className="text-gray-300 font-medium text-sm shrink-0 w-5 text-right">{i + 1}</span>
-                    <div className="flex-1 min-w-0"><p className="text-gray-800 text-sm">{q.text}</p></div>
-                    <div className="flex flex-col items-end gap-1 shrink-0">
-                      {q.sub && <span className="text-xs text-indigo-500 bg-indigo-50 px-2 py-0.5 rounded-full whitespace-nowrap">{q.sub}</span>}
-                      {q.category && <span className="text-xs text-gray-400 whitespace-nowrap">{q.category}</span>}
+                  <div key={i} className="py-3 border-b last:border-0">
+                    <div className="flex items-start gap-3">
+                      <span className="text-gray-300 font-medium text-sm shrink-0 w-5 text-right mt-0.5">{i + 1}</span>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-gray-800 text-sm">{q.text}</p>
+                        {showQuestionsModal.survey_type === 'polls' ? (
+                          q.type === 'predefined' && q.options?.length > 0 ? (
+                            <div className="mt-2 space-y-1">
+                              {q.options.map((opt: string, oi: number) => (
+                                <div key={oi} className="flex items-center gap-2">
+                                  <span className="text-xs text-gray-300">{oi + 1}.</span>
+                                  <span className="text-xs text-gray-500 bg-gray-50 border rounded-md px-2 py-1">{opt}</span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="inline-block mt-1 text-xs text-gray-400 bg-gray-50 border rounded-md px-2 py-0.5">Free text</span>
+                          )
+                        ) : (
+                          <div className="flex gap-1 mt-1">
+                            {q.sub && <span className="text-xs text-indigo-500 bg-indigo-50 px-2 py-0.5 rounded-full">{q.sub}</span>}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 ))}

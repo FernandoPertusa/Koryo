@@ -292,18 +292,37 @@ function buildPageBlocks(survey, surveyId, page, totalPages, savedAnswers, userC
 }
 
 function buildPollBlocks(survey, surveyId) {
-  return survey.questions.map((q, i) => ({
-    type: 'input',
-    block_id: `poll_block_${i}`,
-    label: { type: 'plain_text', text: `${i + 1}. ${q.text}`, emoji: false },
-    element: {
-      type: 'plain_text_input',
-      action_id: `poll_answer_${i}`,
-      placeholder: { type: 'plain_text', text: 'Your answer...' },
-      multiline: false,
-    },
-    optional: true,
-  }));
+  return survey.questions.map((q, i) => {
+    if (q.type === 'predefined' && q.options && q.options.length > 0) {
+      return {
+        type: 'input',
+        block_id: `poll_block_${i}`,
+        label: { type: 'plain_text', text: `${i + 1}. ${q.text}`, emoji: false },
+        element: {
+          type: 'static_select',
+          action_id: `poll_answer_${i}`,
+          placeholder: { type: 'plain_text', text: 'Select an option' },
+          options: q.options.map(opt => ({
+            text: { type: 'plain_text', text: opt },
+            value: opt,
+          })),
+        },
+        optional: true,
+      };
+    }
+    return {
+      type: 'input',
+      block_id: `poll_block_${i}`,
+      label: { type: 'plain_text', text: `${i + 1}. ${q.text}`, emoji: false },
+      element: {
+        type: 'plain_text_input',
+        action_id: `poll_answer_${i}`,
+        placeholder: { type: 'plain_text', text: 'Your answer...' },
+        multiline: false,
+      },
+      optional: true,
+    };
+  });
 }
 
 function readStateAnswers(stateValues) {
@@ -625,7 +644,10 @@ app.view(/^poll_modal_/, async ({ ack, view, body, client }) => {
   for (const [, blockValues] of Object.entries(view.state.values)) {
     for (const [actionId, actionValue] of Object.entries(blockValues)) {
       const match = actionId.match(/^poll_answer_(\d+)$/);
-      if (match) answers[`answer_${match[1]}`] = actionValue?.value || '';
+      if (match) {
+        // static_select stores value in selected_option.value, plain_text_input in value
+        answers[`answer_${match[1]}`] = actionValue?.selected_option?.value || actionValue?.value || '';
+      }
     }
   }
 
