@@ -110,11 +110,11 @@ export default function LoginPage() {
   };
 
   return (
-    <div style={{
-      minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
-      background: 'linear-gradient(135deg, #1E1B4B 0%, #2D2A6E 50%, #1E1B4B 100%)',
-      position: 'relative', overflow: 'hidden',
-    }}>
+    <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative' }}>
+      {/* Animated background */}
+      <div className="login-background">
+        {Array.from({ length: 11 }).map((_, i) => <span key={i} />)}
+      </div>
       {/* Particles container */}
       <div ref={containerRef} style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', zIndex: 9999, pointerEvents: 'none' }} />
       <div ref={cardRef} style={{
