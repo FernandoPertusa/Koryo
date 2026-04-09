@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 import api from '../lib/api';
@@ -8,6 +8,36 @@ type View = 'login' | 'forgot' | 'forgot-sent';
 
 export default function LoginPage() {
   const { login, user, loading } = useAuth();
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const handleMouseMove = (e: MouseEvent) => {
+      const mouseX = (e.clientX / window.innerWidth) * 100;
+      const mouseY = (e.clientY / window.innerHeight) * 100;
+      const particle = document.createElement('div');
+      const size = Math.random() * 4 + 2;
+      Object.assign(particle.style, {
+        position: 'absolute', borderRadius: '50%', pointerEvents: 'none',
+        width: `${size}px`, height: `${size}px`,
+        left: `${mouseX}%`, top: `${mouseY}%`,
+        opacity: '0.6', background: 'white',
+      });
+      container.appendChild(particle);
+      setTimeout(() => {
+        Object.assign(particle.style, {
+          transition: 'all 2s ease-out',
+          left: `${mouseX + (Math.random() * 10 - 5)}%`,
+          top: `${mouseY + (Math.random() * 10 - 5)}%`,
+          opacity: '0',
+        });
+        setTimeout(() => particle.remove(), 2000);
+      }, 10);
+    };
+    window.addEventListener('mousemove', handleMouseMove);
+    return () => window.removeEventListener('mousemove', handleMouseMove);
+  }, []);
   const router = useRouter();
   const [view, setView] = useState<View>('login');
   const [email, setEmail] = useState('');
@@ -76,7 +106,10 @@ export default function LoginPage() {
     <div style={{
       minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
       background: 'linear-gradient(135deg, #f0effd 0%, #e8e6fa 100%)',
+      position: 'relative', overflow: 'hidden',
     }}>
+      {/* Particles container */}
+      <div ref={containerRef} style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', zIndex: 9999, pointerEvents: 'none' }} />
       <div style={{
         background: 'white', borderRadius: '20px', padding: '48px 40px',
         width: '100%', maxWidth: '400px', boxShadow: '0 8px 40px rgba(79,70,229,0.12)',
