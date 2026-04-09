@@ -576,7 +576,7 @@ app.view({ callback_id: /^survey_modal_/, type: 'view_closed' }, async ({ ack, v
   if (Object.keys(currentAnswers).length === 0) return;
 
   await pool.query(
-    `INSERT INTO responses (survey_id, user_id, answers) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+    `INSERT INTO responses (survey_id, user_id, answers) VALUES ($1, $2, $3) ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
     [surveyId, userId, JSON.stringify(currentAnswers)]
   );
 });
@@ -877,6 +877,15 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
     const survey = surveyResult.rows[0];
     const blocks = buildPageBlocks(survey, surveyId, nextPage, totalPages, currentAnswers, userComments);
     const newMeta = JSON.stringify({ page: nextPage, surveyId, totalPages, answers: currentAnswers, userComments });
+
+    // Save partial answers so they're not lost if the user closes the modal
+    await pool.query(
+      `INSERT INTO responses (survey_id, user_id, answers)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
+      [surveyId, userId, JSON.stringify(currentAnswers)]
+    );
+
     await ack({
       response_action: 'update',
       view: {
@@ -898,7 +907,7 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
   await pool.query(
     `INSERT INTO responses (survey_id, user_id, answers)
      VALUES ($1, $2, $3)
-     ON CONFLICT DO NOTHING`,
+     ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
     [surveyId, userId, JSON.stringify(currentAnswers)]
   );
 
