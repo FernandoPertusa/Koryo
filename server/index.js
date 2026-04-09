@@ -258,7 +258,7 @@ receiver.app.get('/api/surveys/with-stats', requireAuth, requireRole('hr_admin',
         [s.id]
       );
       const responseCount = await pool.query(
-        'SELECT COUNT(DISTINCT user_id) FROM responses WHERE survey_id = $1',
+        'SELECT COUNT(DISTINCT user_id) FROM responses WHERE survey_id = $1 AND completed = true',
         [s.id]
       );
       return {
@@ -332,7 +332,7 @@ receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin'
     }
     const survey = surveyResult.rows[0];
     const responsesResult = await pool.query(
-      'SELECT answers, user_id, comments FROM responses WHERE survey_id = $1',
+      'SELECT answers, user_id, comments FROM responses WHERE survey_id = $1 AND completed = true',
       [id]
     );
     const sendsResult = await pool.query(
@@ -576,7 +576,7 @@ app.view({ callback_id: /^survey_modal_/, type: 'view_closed' }, async ({ ack, v
   if (Object.keys(currentAnswers).length === 0) return;
 
   await pool.query(
-    `INSERT INTO responses (survey_id, user_id, answers) VALUES ($1, $2, $3) ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
+    `INSERT INTO responses (survey_id, user_id, answers, completed) VALUES ($1, $2, $3, false) ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
     [surveyId, userId, JSON.stringify(currentAnswers)]
   );
 });
@@ -880,8 +880,8 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
 
     // Save partial answers so they're not lost if the user closes the modal
     await pool.query(
-      `INSERT INTO responses (survey_id, user_id, answers)
-       VALUES ($1, $2, $3)
+      `INSERT INTO responses (survey_id, user_id, answers, completed)
+       VALUES ($1, $2, $3, false)
        ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
       [surveyId, userId, JSON.stringify(currentAnswers)]
     );
@@ -905,9 +905,9 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
   await ack();
 
   await pool.query(
-    `INSERT INTO responses (survey_id, user_id, answers)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
+    `INSERT INTO responses (survey_id, user_id, answers, completed)
+     VALUES ($1, $2, $3, true)
+     ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers, completed = true`,
     [surveyId, userId, JSON.stringify(currentAnswers)]
   );
 
@@ -1120,7 +1120,7 @@ receiver.app.post('/api/surveys/process-deadlines', requireAuth, requireRole('hr
       for (const { userId, ts, channel } of timestamps) {
         // Only delete if user hasn't responded
         const responded = await pool.query(
-          'SELECT id FROM responses WHERE survey_id = $1 AND user_id = $2',
+          'SELECT id FROM responses WHERE survey_id = $1 AND user_id = $2 AND completed = true',
           [send.survey_id, userId]
         );
         if (responded.rows.length === 0) {
@@ -1225,7 +1225,7 @@ const messageTimestamps = [];
       const timestamps = send.message_timestamps || [];
       for (const { userId, ts, channel } of timestamps) {
         const responded = await pool.query(
-          'SELECT id FROM responses WHERE survey_id = $1 AND user_id = $2',
+          'SELECT id FROM responses WHERE survey_id = $1 AND user_id = $2 AND completed = true',
           [send.survey_id, userId]
         );
         if (responded.rows.length === 0) {
@@ -1262,7 +1262,7 @@ const messageTimestamps = [];
     );
     for (const send of reminders.rows) {
       const responded = await pool.query(
-        'SELECT DISTINCT user_id FROM responses WHERE survey_id = $1',
+        'SELECT DISTINCT user_id FROM responses WHERE survey_id = $1 AND completed = true',
         [send.survey_id]
       );
       const respondedIds = responded.rows.map(r => r.user_id);
@@ -1307,7 +1307,7 @@ receiver.app.post('/api/surveys/:id/remind', requireAuth, requireRole('hr_admin'
       [id]
     );
     const responded = await pool.query(
-      'SELECT DISTINCT user_id FROM responses WHERE survey_id = $1',
+      'SELECT DISTINCT user_id FROM responses WHERE survey_id = $1 AND completed = true',
       [id]
     );
     const respondedIds = responded.rows.map(r => r.user_id);
