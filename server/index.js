@@ -4,6 +4,13 @@ const Anthropic = require('@anthropic-ai/sdk');
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const nodemailer = require('nodemailer');
+const crypto = require('crypto');
+
+const mailer = nodemailer.createTransport({
+  service: 'gmail',
+  auth: { user: process.env.GMAIL_USER, pass: process.env.GMAIL_APP_PASSWORD },
+});
 
 const JWT_SECRET = process.env.JWT_SECRET || 'koryo-dev-secret-change-in-production';
 
@@ -87,6 +94,94 @@ receiver.app.get('/api/auth/me', requireAuth, async (req, res) => {
     const result = await pool.query('SELECT id, name, email, app_role FROM users WHERE id = $1', [req.user.id]);
     if (!result.rows[0]) return res.status(404).json({ error: 'User not found' });
     res.json({ user: result.rows[0] });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Auth: change password (requires current password)
+receiver.app.put('/api/auth/password', requireAuth, async (req, res) => {
+  try {
+    const { current_password, new_password } = req.body;
+    if (!current_password || !new_password) return res.status(400).json({ error: 'Both fields are required' });
+    if (new_password.length < 6) return res.status(400).json({ error: 'New password must be at least 6 characters' });
+    const result = await pool.query('SELECT * FROM users WHERE id = $1', [req.user.id]);
+    const user = result.rows[0];
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    const valid = await bcrypt.compare(current_password, user.password_hash);
+    if (!valid) return res.status(401).json({ error: 'Current password is incorrect' });
+    const hash = await bcrypt.hash(new_password, 10);
+    await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, user.id]);
+    res.json({ updated: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Auth: forgot password — send reset email
+receiver.app.post('/api/auth/forgot-password', async (req, res) => {
+  try {
+    const { email } = req.body;
+    if (!email) return res.status(400).json({ error: 'Email is required' });
+    const result = await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1)', [email]);
+    // Always return success to avoid email enumeration
+    if (!result.rows[0]) return res.json({ sent: true });
+    const user = result.rows[0];
+    const token = crypto.randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
+    await pool.query(
+      'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
+      [token, user.id, expiresAt]
+    );
+    const appUrl = process.env.APP_URL || 'https://koryo.vercel.app';
+    const resetLink = `${appUrl}/reset-password?token=${token}`;
+    await mailer.sendMail({
+      from: `"Koryo" <${process.env.GMAIL_USER}>`,
+      to: user.email,
+      subject: 'Reset your Koryo password',
+      html: `
+        <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:32px 24px;background:#f9f9fb;border-radius:12px;">
+          <div style="text-align:center;margin-bottom:24px;">
+            <div style="display:inline-block;background:#111827;border-radius:10px;padding:10px 14px;">
+              <span style="color:#818CF8;font-size:1.1rem;font-weight:700;letter-spacing:-0.3px;">koryo</span>
+            </div>
+          </div>
+          <h2 style="color:#111827;font-size:1.1rem;margin-bottom:8px;">Reset your password</h2>
+          <p style="color:#6B7280;font-size:0.9rem;line-height:1.6;margin-bottom:24px;">
+            Hi ${user.name},<br/>Click the button below to reset your password. This link expires in <strong>30 minutes</strong>.
+          </p>
+          <a href="${resetLink}" style="display:block;text-align:center;background:#4F46E5;color:white;padding:12px 24px;border-radius:10px;text-decoration:none;font-weight:600;font-size:0.9rem;margin-bottom:24px;">
+            Reset password
+          </a>
+          <p style="color:#9CA3AF;font-size:0.75rem;text-align:center;">
+            If you didn't request this, you can safely ignore this email.
+          </p>
+        </div>
+      `,
+    });
+    res.json({ sent: true });
+  } catch (error) {
+    console.error('Forgot password error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Auth: reset password with token
+receiver.app.post('/api/auth/reset-password', async (req, res) => {
+  try {
+    const { token, new_password } = req.body;
+    if (!token || !new_password) return res.status(400).json({ error: 'Token and new password are required' });
+    if (new_password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
+    const result = await pool.query(
+      'SELECT * FROM password_reset_tokens WHERE token = $1 AND used = false AND expires_at > NOW()',
+      [token]
+    );
+    if (!result.rows[0]) return res.status(400).json({ error: 'Invalid or expired reset link' });
+    const { user_id } = result.rows[0];
+    const hash = await bcrypt.hash(new_password, 10);
+    await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, user_id]);
+    await pool.query('UPDATE password_reset_tokens SET used = true WHERE token = $1', [token]);
+    res.json({ reset: true });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

@@ -8,17 +8,17 @@ export default function AuthShell({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
-  const isLoginPage = pathname === '/login';
+  const isPublicPage = pathname === '/login' || pathname === '/reset-password';
 
   useEffect(() => {
     if (loading) return;
-    if (!user && !isLoginPage) {
+    if (!user && !isPublicPage) {
       router.replace('/login');
     }
-  }, [user, loading, isLoginPage, router]);
+  }, [user, loading, isPublicPage, router]);
 
-  // Login page: full screen, no sidebar
-  if (isLoginPage) {
+  // Public pages: full screen, no sidebar
+  if (isPublicPage) {
     return <>{children}</>;
   }
 

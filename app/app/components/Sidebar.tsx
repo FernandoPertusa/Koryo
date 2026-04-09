@@ -3,6 +3,7 @@
   import { usePathname, useRouter } from 'next/navigation';
   import { useState, useEffect } from 'react';
   import { useAuth } from '../context/AuthContext';
+  import api from '../lib/api';
 
   const PATTERNS = [
     { id: 'none', label: 'None', light: { background: 'transparent' }, dark: { background: 'transparent' } },
@@ -36,6 +37,11 @@
     const [dark, setDark] = useState(false);
     const [showSettings, setShowSettings] = useState(false);
     const [patternId, setPatternId] = useState('none');
+    const [showChangePw, setShowChangePw] = useState(false);
+    const [pwForm, setPwForm] = useState({ current: '', next: '', confirm: '' });
+    const [pwError, setPwError] = useState('');
+    const [pwSuccess, setPwSuccess] = useState(false);
+    const [pwLoading, setPwLoading] = useState(false);
 
     useEffect(() => {
       const savedPattern = localStorage.getItem('koryo-pattern') || 'radial-lines';
@@ -75,6 +81,24 @@
     const links = allLinks.filter(l => !user || l.roles.includes(user.app_role));
 
     const settingsIcon = <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07M8.46 8.46a5 5 0 0 0 0 7.07"/></svg>;
+
+    const handleChangePw = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setPwError('');
+      if (pwForm.next !== pwForm.confirm) { setPwError('Passwords do not match'); return; }
+      if (pwForm.next.length < 6) { setPwError('Password must be at least 6 characters'); return; }
+      setPwLoading(true);
+      try {
+        await api.put('/api/auth/password', { current_password: pwForm.current, new_password: pwForm.next });
+        setPwSuccess(true);
+        setPwForm({ current: '', next: '', confirm: '' });
+        setTimeout(() => { setPwSuccess(false); setShowChangePw(false); }, 1800);
+      } catch (err: any) {
+        setPwError(err?.response?.data?.error || 'Something went wrong');
+      } finally {
+        setPwLoading(false);
+      }
+    };
 
     const socialButtons = [
       {
@@ -147,12 +171,61 @@
             <div style={{ marginBottom: '12px', padding: '10px 12px', background: '#1F2937', borderRadius: '10px' }}>
               <p style={{ fontSize: '0.75rem', fontWeight: 600, color: '#E5E7EB', margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{user.name}</p>
               <p style={{ fontSize: '0.65rem', color: '#9CA3AF', margin: '2px 0 8px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{user.email}</p>
-              <button
-                onClick={() => { logout(); router.push('/login'); }}
-                style={{ fontSize: '0.7rem', color: '#F87171', background: 'none', border: 'none', cursor: 'pointer', padding: 0, fontFamily: 'var(--font-sora), Arial, sans-serif' }}
-              >
-                Sign out
-              </button>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <button
+                  onClick={() => { setPwError(''); setPwSuccess(false); setShowChangePw(true); }}
+                  style={{ fontSize: '0.7rem', color: '#A5B4FC', background: 'none', border: 'none', cursor: 'pointer', padding: 0, textAlign: 'left', fontFamily: 'var(--font-sora), Arial, sans-serif' }}
+                >
+                  Change password
+                </button>
+                <button
+                  onClick={() => { logout(); router.push('/login'); }}
+                  style={{ fontSize: '0.7rem', color: '#F87171', background: 'none', border: 'none', cursor: 'pointer', padding: 0, textAlign: 'left', fontFamily: 'var(--font-sora), Arial, sans-serif' }}
+                >
+                  Sign out
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Change password modal */}
+          {showChangePw && (
+            <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}>
+              <div style={{ background: 'white', borderRadius: '16px', padding: '32px 28px', width: '100%', maxWidth: '380px', boxShadow: '0 8px 40px rgba(0,0,0,0.15)' }}>
+                <h2 style={{ fontSize: '1rem', fontWeight: 700, color: '#111827', marginBottom: '4px' }}>Change password</h2>
+                <p style={{ fontSize: '0.8rem', color: '#9CA3AF', marginBottom: '20px' }}>Enter your current password and choose a new one.</p>
+                <form onSubmit={handleChangePw} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  {(['current', 'next', 'confirm'] as const).map((field, i) => (
+                    <div key={field}>
+                      <label style={{ fontSize: '0.72rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '4px' }}>
+                        {field === 'current' ? 'Current password' : field === 'next' ? 'New password' : 'Confirm new password'}
+                      </label>
+                      <input
+                        type="password"
+                        value={pwForm[field]}
+                        onChange={e => setPwForm(f => ({ ...f, [field]: e.target.value }))}
+                        required
+                        placeholder="••••••••"
+                        style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1.5px solid #E5E7EB', fontSize: '0.85rem', outline: 'none', boxSizing: 'border-box', color: '#111827', fontFamily: 'var(--font-sora), Arial, sans-serif' }}
+                        onFocus={e => (e.currentTarget.style.borderColor = '#818CF8')}
+                        onBlur={e => (e.currentTarget.style.borderColor = '#E5E7EB')}
+                      />
+                    </div>
+                  ))}
+                  {pwError && <p style={{ fontSize: '0.78rem', color: '#DC2626', background: '#FEF2F2', padding: '8px 12px', borderRadius: '8px', border: '1px solid #FECACA' }}>{pwError}</p>}
+                  {pwSuccess && <p style={{ fontSize: '0.78rem', color: '#16A34A', background: '#F0FDF4', padding: '8px 12px', borderRadius: '8px', border: '1px solid #BBF7D0' }}>Password updated successfully!</p>}
+                  <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                    <button type="button" onClick={() => setShowChangePw(false)}
+                      style={{ flex: 1, padding: '10px', borderRadius: '8px', border: '1.5px solid #E5E7EB', background: 'white', fontSize: '0.85rem', cursor: 'pointer', color: '#374151', fontFamily: 'var(--font-sora), Arial, sans-serif' }}>
+                      Cancel
+                    </button>
+                    <button type="submit" disabled={pwLoading}
+                      style={{ flex: 1, padding: '10px', borderRadius: '8px', border: 'none', background: pwLoading ? '#C7D2FE' : '#4F46E5', color: 'white', fontSize: '0.85rem', fontWeight: 600, cursor: pwLoading ? 'not-allowed' : 'pointer', fontFamily: 'var(--font-sora), Arial, sans-serif' }}>
+                      {pwLoading ? 'Saving...' : 'Save'}
+                    </button>
+                  </div>
+                </form>
+              </div>
             </div>
           )}
 
