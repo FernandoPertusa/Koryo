@@ -553,6 +553,7 @@ app.action('open_survey_modal', async ({ ack, body, action, client }) => {
     view: {
       type: 'modal',
       callback_id: `survey_modal_${surveyId}`,
+      notify_on_close: true,
       title: { type: 'plain_text', text: survey.title.slice(0, 24) },
       submit: { type: 'plain_text', text: isLastPage ? '📩 Submit' : 'Next →' },
       close: { type: 'plain_text', text: 'Cancel' },
@@ -560,6 +561,25 @@ app.action('open_survey_modal', async ({ ack, body, action, client }) => {
       blocks,
     },
   });
+});
+
+app.event('view_closed', async ({ event, client }) => {
+  const view = event.view;
+  if (!view.callback_id?.startsWith('survey_modal_')) return;
+
+  const meta = JSON.parse(view.private_metadata || '{}');
+  const { surveyId, answers: savedAnswers = {} } = meta;
+  const userId = event.user.id;
+
+  // Merge saved answers (from private_metadata) with any current-page state values
+  const currentAnswers = { ...savedAnswers, ...readStateAnswers(view.state?.values) };
+
+  if (Object.keys(currentAnswers).length === 0) return;
+
+  await pool.query(
+    `INSERT INTO responses (survey_id, user_id, answers) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+    [surveyId, userId, JSON.stringify(currentAnswers)]
+  );
 });
 
 app.action(/^prev_page_/, async ({ action, ack, body, client }) => {
@@ -579,6 +599,7 @@ app.action(/^prev_page_/, async ({ action, ack, body, client }) => {
     view: {
       type: 'modal',
       callback_id: `survey_modal_${surveyId}`,
+      notify_on_close: true,
       title: { type: 'plain_text', text: survey.title.slice(0, 24) },
       submit: { type: 'plain_text', text: prevPage + 1 >= totalPages ? '📩 Submit' : 'Next →' },
       close: { type: 'plain_text', text: 'Cancel' },
@@ -621,6 +642,7 @@ app.action(/^delete_comment_inline_/, async ({ action, ack, body, client }) => {
     view: {
       type: 'modal',
       callback_id: `survey_modal_${surveyId}`,
+      notify_on_close: true,
       title: { type: 'plain_text', text: survey.title.slice(0, 24) },
       submit: { type: 'plain_text', text: page + 1 >= totalPages ? '📩 Submit' : 'Next →' },
       close: { type: 'plain_text', text: 'Cancel' },
@@ -731,6 +753,7 @@ app.view(/^comment_modal_/, async ({ ack, view, body, client }) => {
         view: {
           type: 'modal',
           callback_id: `survey_modal_${surveyId}`,
+          notify_on_close: true,
           title: { type: 'plain_text', text: survey.title.slice(0, 24) },
           submit: { type: 'plain_text', text: page + 1 >= totalPages ? '📩 Submit' : 'Next →' },
           close: { type: 'plain_text', text: 'Cancel' },
@@ -786,6 +809,7 @@ app.action(/^delete_comment_/, async ({ action, ack, body, client }) => {
         view: {
           type: 'modal',
           callback_id: `survey_modal_${surveyId}`,
+          notify_on_close: true,
           title: { type: 'plain_text', text: survey.title.slice(0, 24) },
           submit: { type: 'plain_text', text: page + 1 >= totalPages ? '📩 Submit' : 'Next →' },
           close: { type: 'plain_text', text: 'Cancel' },
@@ -859,6 +883,7 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
       view: {
         type: 'modal',
         callback_id: `survey_modal_${surveyId}`,
+        notify_on_close: true,
         title: { type: 'plain_text', text: survey.title.slice(0, 24) },
         submit: { type: 'plain_text', text: nextPage + 1 >= totalPages ? '📩 Submit' : 'Next →' },
         close: { type: 'plain_text', text: 'Cancel' },
