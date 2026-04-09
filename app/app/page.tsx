@@ -1,6 +1,5 @@
 'use client';
 import Link from 'next/link';
-import Image from 'next/image';
 
 const cards = [
   {
@@ -70,14 +69,12 @@ export default function Home() {
 
       {/* Header */}
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', marginBottom: '52px' }}>
-        <Image
-          src="/koryo-logo-512.png"
-          alt="Koryo logo"
-          width={72}
-          height={72}
-          style={{ borderRadius: '18px' }}
-          priority
-        />
+        <div style={{ width: '72px', height: '72px', backgroundColor: '#111827', borderRadius: '18px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <svg width="44" height="44" viewBox="0 0 36 36" fill="none">
+            <polyline points="2,18 8,18 11,8 14,26 17,14 20,22 23,18 34,18" stroke="#818CF8" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
+            <circle cx="34" cy="18" r="2" fill="#4F46E5"/>
+          </svg>
+        </div>
         <div style={{ textAlign: 'center' }}>
           <h1 className="text-gray-900" style={{ fontSize: '2rem', fontWeight: 700, letterSpacing: '-0.5px', margin: 0, lineHeight: 1.1 }}>
             Koryo

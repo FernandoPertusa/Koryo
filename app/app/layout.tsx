@@ -22,10 +22,10 @@ export default function RootLayout({
     <html lang="en">
       <body
         className={`${sora.variable} antialiased`}
-        style={{ display: 'flex', minHeight: '100vh', margin: 0, fontFamily: 'var(--font-sora)' }}
+        style={{ display: 'flex', height: '100vh', margin: 0, fontFamily: 'var(--font-sora)', overflow: 'hidden' }}
       >
         <Sidebar />
-        <main id="main-content" style={{ flex: 1, overflow: 'auto' }}>
+        <main id="main-content" style={{ flex: 1, overflowY: 'auto', height: '100%' }}>
  
           {children}
         </main>

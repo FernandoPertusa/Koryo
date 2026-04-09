@@ -35,7 +35,7 @@
     const [patternId, setPatternId] = useState('none');
 
     useEffect(() => {
-      const savedPattern = localStorage.getItem('koryo-pattern') || 'none';
+      const savedPattern = localStorage.getItem('koryo-pattern') || 'radial-lines';
       const savedDark = localStorage.getItem('koryo-dark') === 'true';
       setPatternId(savedPattern);
       setDark(savedDark);

@@ -162,8 +162,8 @@ export default function ResultsPage() {
       datasets = [{
         label: 'Global score',
         data: filtered.map(d => parseFloat(d.score.toFixed(2))),
-        borderColor: '#4F46E5', backgroundColor: 'rgba(79,70,229,0.08)',
-        borderWidth: 2.5, pointBackgroundColor: '#4F46E5',
+        borderColor: '#818CF8', backgroundColor: 'rgba(129,140,248,0.08)',
+        borderWidth: 2.5, pointBackgroundColor: '#818CF8',
         pointRadius: 5, pointHoverRadius: 7, fill: true, tension: 0.4,
       }];
     } else if (timelineView === 'nps') {
