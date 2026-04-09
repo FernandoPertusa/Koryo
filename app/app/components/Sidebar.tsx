@@ -42,6 +42,7 @@
     const [pwError, setPwError] = useState('');
     const [pwSuccess, setPwSuccess] = useState(false);
     const [pwLoading, setPwLoading] = useState(false);
+    const [showPwFields, setShowPwFields] = useState(false);
 
     useEffect(() => {
       const savedPattern = localStorage.getItem('koryo-pattern') || 'radial-lines';
@@ -173,7 +174,7 @@
               <p style={{ fontSize: '0.65rem', color: '#9CA3AF', margin: '2px 0 8px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{user.email}</p>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                 <button
-                  onClick={() => { setPwError(''); setPwSuccess(false); setShowChangePw(true); }}
+                  onClick={() => { setPwError(''); setPwSuccess(false); setShowPwFields(false); setShowChangePw(true); }}
                   style={{ fontSize: '0.7rem', color: '#A5B4FC', background: 'none', border: 'none', cursor: 'pointer', padding: 0, textAlign: 'left', fontFamily: 'var(--font-sora), Arial, sans-serif' }}
                 >
                   Change password
@@ -193,7 +194,25 @@
             <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}>
               <div style={{ background: 'white', borderRadius: '16px', padding: '32px 28px', width: '100%', maxWidth: '380px', boxShadow: '0 8px 40px rgba(0,0,0,0.15)' }}>
                 <h2 style={{ fontSize: '1rem', fontWeight: 700, color: '#111827', marginBottom: '4px' }}>Change password</h2>
-                <p style={{ fontSize: '0.8rem', color: '#9CA3AF', marginBottom: '20px' }}>Enter your current password and choose a new one.</p>
+                <p style={{ fontSize: '0.8rem', color: '#9CA3AF', marginBottom: '12px' }}>Enter your current password and choose a new one.</p>
+                <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '16px' }}>
+                  <button type="button" onClick={() => setShowPwFields(v => !v)}
+                    style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'none', border: 'none', cursor: 'pointer', color: showPwFields ? '#4F46E5' : '#9CA3AF', fontSize: '0.75rem', fontFamily: 'var(--font-sora), Arial, sans-serif', transition: 'color 0.2s' }}>
+                    {showPwFields ? (
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+                        <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+                        <line x1="1" y1="1" x2="23" y2="23"/>
+                      </svg>
+                    ) : (
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                        <circle cx="12" cy="12" r="3"/>
+                      </svg>
+                    )}
+                    {showPwFields ? 'Hide passwords' : 'Show passwords'}
+                  </button>
+                </div>
                 <form onSubmit={handleChangePw} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   {(['current', 'next', 'confirm'] as const).map((field, i) => (
                     <div key={field}>
@@ -201,7 +220,7 @@
                         {field === 'current' ? 'Current password' : field === 'next' ? 'New password' : 'Confirm new password'}
                       </label>
                       <input
-                        type="password"
+                        type={showPwFields ? 'text' : 'password'}
                         value={pwForm[field]}
                         onChange={e => setPwForm(f => ({ ...f, [field]: e.target.value }))}
                         required
