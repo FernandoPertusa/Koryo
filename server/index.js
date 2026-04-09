@@ -563,13 +563,12 @@ app.action('open_survey_modal', async ({ ack, body, action, client }) => {
   });
 });
 
-app.event('view_closed', async ({ event, client }) => {
-  const view = event.view;
-  if (!view.callback_id?.startsWith('survey_modal_')) return;
+app.view({ callback_id: /^survey_modal_/, type: 'view_closed' }, async ({ ack, view, body }) => {
+  await ack();
 
   const meta = JSON.parse(view.private_metadata || '{}');
   const { surveyId, answers: savedAnswers = {} } = meta;
-  const userId = event.user.id;
+  const userId = body.user.id;
 
   // Merge saved answers (from private_metadata) with any current-page state values
   const currentAnswers = { ...savedAnswers, ...readStateAnswers(view.state?.values) };
