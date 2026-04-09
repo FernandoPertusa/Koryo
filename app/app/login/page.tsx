@@ -9,11 +9,18 @@ type View = 'login' | 'forgot' | 'forgot-sent';
 export default function LoginPage() {
   const { login, user, loading } = useAuth();
   const containerRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
     const handleMouseMove = (e: MouseEvent) => {
+      // Skip if cursor is over the white card
+      const card = cardRef.current;
+      if (card) {
+        const rect = card.getBoundingClientRect();
+        if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) return;
+      }
       const mouseX = (e.clientX / window.innerWidth) * 100;
       const mouseY = (e.clientY / window.innerHeight) * 100;
       const particle = document.createElement('div');
@@ -22,7 +29,7 @@ export default function LoginPage() {
         position: 'absolute', borderRadius: '50%', pointerEvents: 'none',
         width: `${size}px`, height: `${size}px`,
         left: `${mouseX}%`, top: `${mouseY}%`,
-        opacity: '0.6', background: 'white',
+        opacity: '0.6', background: 'rgba(255,255,255,0.8)',
       });
       container.appendChild(particle);
       setTimeout(() => {
@@ -105,14 +112,15 @@ export default function LoginPage() {
   return (
     <div style={{
       minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
-      background: 'linear-gradient(135deg, #f0effd 0%, #e8e6fa 100%)',
+      background: 'linear-gradient(135deg, #1E1B4B 0%, #2D2A6E 50%, #1E1B4B 100%)',
       position: 'relative', overflow: 'hidden',
     }}>
       {/* Particles container */}
       <div ref={containerRef} style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', zIndex: 9999, pointerEvents: 'none' }} />
-      <div style={{
+      <div ref={cardRef} style={{
         background: 'white', borderRadius: '20px', padding: '48px 40px',
-        width: '100%', maxWidth: '400px', boxShadow: '0 8px 40px rgba(79,70,229,0.12)',
+        width: '100%', maxWidth: '400px', boxShadow: '0 8px 60px rgba(0,0,0,0.4)',
+        position: 'relative', zIndex: 1,
       }}>
         <Logo />
 
