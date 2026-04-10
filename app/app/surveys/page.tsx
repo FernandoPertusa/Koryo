@@ -119,6 +119,9 @@ export default function SurveysPage() {
   const [expandedDetails, setExpandedDetails] = useState<Record<number, boolean>>({});
   const [sendsCache, setSendsCache] = useState<Record<number, any[]>>({});
   const [closingConfirm, setClosingConfirm] = useState<number | null>(null);
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [showSurveyList, setShowSurveyList] = useState(true);
+  const [filterMode, setFilterMode] = useState<'all' | 'sent' | 'drafts'>('all');
   const [activeTab, setActiveTab] = useState<'engagement' | 'polls'>(isPollsCreator ? 'polls' : 'engagement');
   const [pollTitle, setPollTitle] = useState('');
   const [pollQuestion, setPollQuestion] = useState('');
@@ -261,6 +264,7 @@ export default function SurveysPage() {
     setActiveQuestions({});
     setCustomQuestions([]);
     alert('Survey created ✅');
+    setShowCreateForm(false);
     loadSurveys();
   };
 
@@ -295,6 +299,7 @@ export default function SurveysPage() {
     setPollTitle('');
     setPollQuestions([]);
     alert('Poll created ✅');
+    setShowCreateForm(false);
     loadSurveys();
   };
 
@@ -323,18 +328,56 @@ export default function SurveysPage() {
     loadSurveys();
   };
 
+  const filteredSurveys = surveys.filter(s => (s.survey_type || 'engagement') === activeTab);
+  const sentCount = filteredSurveys.filter(s => hasSent(s)).length;
+  const draftCount = filteredSurveys.filter(s => !hasSent(s) && !s.scheduled_at).length;
+  const displayedSurveys = filterMode === 'sent'
+    ? filteredSurveys.filter(s => hasSent(s))
+    : filterMode === 'drafts'
+    ? filteredSurveys.filter(s => !hasSent(s) && !s.scheduled_at)
+    : filteredSurveys;
+
   return (
     <div className="min-h-screen bg-gray-50 p-6">
       <div className="max-w-3xl mx-auto">
-        <div className="flex items-center gap-3 mb-6">
-          <div style={{ width: '42px', height: '42px', borderRadius: '10px', backgroundColor: 'rgba(167,139,250,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#A78BFA', flexShrink: 0 }}>
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-3">
+            <div style={{ width: '42px', height: '42px', borderRadius: '10px', backgroundColor: 'rgba(167,139,250,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#A78BFA', flexShrink: 0 }}>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </div>
+            <div>
+              <h1 className="text-2xl font-bold text-gray-900">Surveys</h1>
+              <p className="text-xs text-gray-400 mt-0.5">Manage and track your team surveys</p>
+            </div>
           </div>
-          <h1 className="text-2xl font-bold text-gray-900">Surveys</h1>
+          <button
+            onClick={() => setShowCreateForm(f => !f)}
+            style={{
+              display: 'flex', alignItems: 'center', gap: '7px',
+              padding: '9px 18px', borderRadius: '10px',
+              fontSize: '13px', fontWeight: 600, border: 'none', cursor: 'pointer',
+              transition: 'background 0.2s, color 0.2s, box-shadow 0.2s',
+              background: showCreateForm ? '#F3F4F6' : '#4F46E5',
+              color: showCreateForm ? '#6B7280' : 'white',
+              boxShadow: showCreateForm ? 'none' : '0 2px 8px rgba(79,70,229,0.28)',
+            }}
+          >
+            {showCreateForm ? (
+              <>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                Cancel
+              </>
+            ) : (
+              <>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                {activeTab === 'polls' ? 'New poll' : 'New survey'}
+              </>
+            )}
+          </button>
         </div>
 
         {/* TAB SWITCHER */}
-        <div className="mb-6">
+        <div className="mb-5">
           <div className="surveys-tab-switcher">
             {!isPollsCreator && (
               <div
@@ -343,19 +386,87 @@ export default function SurveysPage() {
               />
             )}
             {!isPollsCreator && (
-              <button onClick={() => setActiveTab('engagement')} className={activeTab === 'engagement' ? 'active' : ''}>
+              <button onClick={() => { setActiveTab('engagement'); setShowCreateForm(false); setFilterMode('all'); }} className={activeTab === 'engagement' ? 'active' : ''}>
                 Engagement
               </button>
             )}
-            <button onClick={() => setActiveTab('polls')} className={activeTab === 'polls' ? 'active' : ''}>
+            <button onClick={() => { setActiveTab('polls'); setShowCreateForm(false); setFilterMode('all'); }} className={activeTab === 'polls' ? 'active' : ''}>
               Polls
             </button>
           </div>
         </div>
 
+        {/* STATS CARDS */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px', marginBottom: '20px' }}>
+          {/* Created — resets filter */}
+          <button
+            onClick={() => { setFilterMode('all'); setShowSurveyList(true); }}
+            style={{
+              background: 'white', border: filterMode === 'all' ? '2px solid #4F46E5' : '1px solid #E5E7EB',
+              borderRadius: '12px', padding: filterMode === 'all' ? '15px' : '16px',
+              display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer',
+              boxShadow: filterMode === 'all' ? '0 0 0 3px rgba(79,70,229,0.08)' : 'none',
+              transition: 'all 0.15s', textAlign: 'left',
+            }}
+          >
+            <div style={{ width: '36px', height: '36px', borderRadius: '8px', backgroundColor: filterMode === 'all' ? '#EEF2FF' : '#F5F5F5', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, transition: 'background 0.15s' }}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={filterMode === 'all' ? '#4F46E5' : '#9CA3AF'} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </div>
+            <div>
+              <p style={{ fontSize: '22px', fontWeight: 700, color: '#111827', lineHeight: 1.1 }}>{filteredSurveys.length}</p>
+              <p style={{ fontSize: '11px', color: filterMode === 'all' ? '#4F46E5' : '#9CA3AF', marginTop: '3px', fontWeight: filterMode === 'all' ? 600 : 400 }}>{activeTab === 'polls' ? 'Polls' : 'Surveys'} created</p>
+            </div>
+          </button>
+
+          {/* Sent */}
+          <button
+            onClick={() => { setFilterMode(m => m === 'sent' ? 'all' : 'sent'); setShowSurveyList(true); }}
+            style={{
+              background: 'white', border: filterMode === 'sent' ? '2px solid #059669' : '1px solid #E5E7EB',
+              borderRadius: '12px', padding: filterMode === 'sent' ? '15px' : '16px',
+              display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer',
+              boxShadow: filterMode === 'sent' ? '0 0 0 3px rgba(5,150,105,0.08)' : 'none',
+              transition: 'all 0.15s', textAlign: 'left',
+            }}
+          >
+            <div style={{ width: '36px', height: '36px', borderRadius: '8px', backgroundColor: filterMode === 'sent' ? '#DCFCE7' : '#F5F5F5', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, transition: 'background 0.15s' }}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={filterMode === 'sent' ? '#059669' : '#9CA3AF'} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            </div>
+            <div>
+              <p style={{ fontSize: '22px', fontWeight: 700, color: '#111827', lineHeight: 1.1 }}>{sentCount}</p>
+              <p style={{ fontSize: '11px', color: filterMode === 'sent' ? '#059669' : '#9CA3AF', marginTop: '3px', fontWeight: filterMode === 'sent' ? 600 : 400 }}>Sent to team</p>
+            </div>
+          </button>
+
+          {/* Drafts */}
+          <button
+            onClick={() => { setFilterMode(m => m === 'drafts' ? 'all' : 'drafts'); setShowSurveyList(true); }}
+            style={{
+              background: 'white', border: filterMode === 'drafts' ? '2px solid #D97706' : '1px solid #E5E7EB',
+              borderRadius: '12px', padding: filterMode === 'drafts' ? '15px' : '16px',
+              display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer',
+              boxShadow: filterMode === 'drafts' ? '0 0 0 3px rgba(217,119,6,0.08)' : 'none',
+              transition: 'all 0.15s', textAlign: 'left',
+            }}
+          >
+            <div style={{ width: '36px', height: '36px', borderRadius: '8px', backgroundColor: filterMode === 'drafts' ? '#FEF3C7' : '#F5F5F5', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, transition: 'background 0.15s' }}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={filterMode === 'drafts' ? '#D97706' : '#9CA3AF'} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+            </div>
+            <div>
+              <p style={{ fontSize: '22px', fontWeight: 700, color: '#111827', lineHeight: 1.1 }}>{draftCount}</p>
+              <p style={{ fontSize: '11px', color: filterMode === 'drafts' ? '#D97706' : '#9CA3AF', marginTop: '3px', fontWeight: filterMode === 'drafts' ? 600 : 400 }}>Drafts</p>
+            </div>
+          </button>
+        </div>
+
         {/* CREATE SURVEY */}
-        {activeTab === 'engagement' && <div className="bg-white rounded-xl shadow p-6 mb-6">
-          <h2 className="font-semibold text-gray-700 mb-4 text-lg">Create survey</h2>
+        {activeTab === 'engagement' && showCreateForm && <div className="bg-white rounded-xl shadow p-6 mb-4">
+          <div className="flex items-center justify-between mb-5">
+            <h2 className="font-semibold text-gray-800 text-base">New survey</h2>
+            <button onClick={() => setShowCreateForm(false)} style={{ color: '#9CA3AF', background: 'none', border: 'none', cursor: 'pointer', padding: '4px', lineHeight: 1 }}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
           <input
             className="w-full border rounded-lg p-3 mb-5 text-gray-800"
             placeholder="Survey title"
@@ -445,9 +556,14 @@ export default function SurveysPage() {
         </div>}
 
         {/* CREATE POLL */}
-        {activeTab === 'polls' && (
-          <div className="bg-white rounded-xl shadow p-6 mb-6">
-            <h2 className="font-semibold text-gray-700 mb-1 text-lg">Create poll</h2>
+        {activeTab === 'polls' && showCreateForm && (
+          <div className="bg-white rounded-xl shadow p-6 mb-4">
+            <div className="flex items-center justify-between mb-1">
+              <h2 className="font-semibold text-gray-800 text-base">New poll</h2>
+              <button onClick={() => setShowCreateForm(false)} style={{ color: '#9CA3AF', background: 'none', border: 'none', cursor: 'pointer', padding: '4px', lineHeight: 1 }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
             <p className="text-sm text-gray-400 mb-4">Free-form questions for events, preferences, feedback, and more.</p>
             <input
               className="w-full border rounded-lg p-3 mb-5 text-gray-800"
@@ -533,15 +649,55 @@ export default function SurveysPage() {
         )}
 
         {/* SURVEY LIST */}
-        <div className="bg-white rounded-xl shadow p-6">
-          <h2 className="font-semibold text-gray-700 mb-4 text-lg">
-            {activeTab === 'engagement' ? 'Engagement surveys' : 'Polls'}
-          </h2>
-          {surveys.filter(s => (s.survey_type || 'engagement') === activeTab).length === 0 ? (
-            <p className="text-gray-400">No {activeTab === 'engagement' ? 'surveys' : 'polls'} yet.</p>
+        <div className="bg-white rounded-xl shadow overflow-hidden">
+          {/* Collapsible header */}
+          <button
+            onClick={() => setShowSurveyList(prev => !prev)}
+            className="w-full hover:bg-gray-50 transition-colors"
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '20px 24px', border: 'none', cursor: 'pointer', background: 'transparent', textAlign: 'left' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <span style={{ fontSize: '15px', fontWeight: 600, color: '#111827' }}>
+                {activeTab === 'engagement' ? 'Engagement surveys' : 'Polls'}
+              </span>
+              {displayedSurveys.length > 0 && (
+                <span style={{ fontSize: '11px', fontWeight: 600, padding: '2px 8px', borderRadius: '99px', background: filterMode !== 'all' ? '#EEF2FF' : '#F3F4F6', color: filterMode !== 'all' ? '#4F46E5' : '#6B7280' }}>
+                  {displayedSurveys.length}{filterMode !== 'all' ? ` of ${filteredSurveys.length}` : ''}
+                </span>
+              )}
+            </div>
+            <svg
+              width="16" height="16" viewBox="0 0 24 24" fill="none"
+              stroke="#9CA3AF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+              style={{ transform: showSurveyList ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.22s ease', flexShrink: 0 }}
+            >
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </button>
+
+          {/* List content */}
+          {showSurveyList && (
+          <div style={{ borderTop: '1px solid #F3F4F6', padding: '16px 24px 24px' }}>
+          {displayedSurveys.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '32px 0' }}>
+              <div style={{ width: '44px', height: '44px', borderRadius: '12px', background: '#F9FAFB', border: '1px solid #E5E7EB', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 12px' }}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#D1D5DB" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              </div>
+              {filterMode !== 'all' ? (
+                <>
+                  <p style={{ fontSize: '14px', color: '#9CA3AF', marginBottom: '4px' }}>No {filterMode === 'sent' ? 'sent' : 'draft'} {activeTab === 'engagement' ? 'surveys' : 'polls'}</p>
+                  <button onClick={() => setFilterMode('all')} style={{ fontSize: '12px', color: '#4F46E5', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}>Show all</button>
+                </>
+              ) : (
+                <>
+                  <p style={{ fontSize: '14px', color: '#9CA3AF', marginBottom: '4px' }}>No {activeTab === 'engagement' ? 'surveys' : 'polls'} yet</p>
+                  <p style={{ fontSize: '12px', color: '#D1D5DB' }}>Click <strong style={{ color: '#4F46E5' }}>+ New {activeTab === 'polls' ? 'poll' : 'survey'}</strong> to create your first one</p>
+                </>
+              )}
+            </div>
           ) : (
             <div className="flex flex-col gap-3">
-              {surveys.filter(s => (s.survey_type || 'engagement') === activeTab).map(s => {
+              {displayedSurveys.map(s => {
                 const sent = hasSent(s);
                 const rate = historyStats && showHistory === s.id
                   ? Math.round((historyStats.responded / Math.max(historyStats.sent_to, 1)) * 100)
@@ -745,6 +901,8 @@ export default function SurveysPage() {
                 );
               })}
             </div>
+          )}
+          </div>
           )}
         </div>
 
