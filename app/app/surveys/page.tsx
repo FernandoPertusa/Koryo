@@ -116,6 +116,9 @@ export default function SurveysPage() {
   const [reminderMessage, setReminderMessage] = useState('');
   const [sendingReminder, setSendingReminder] = useState(false);
   const [surveyDates, setSurveyDates] = useState<Record<number, string>>({});
+  const [expandedDetails, setExpandedDetails] = useState<Record<number, boolean>>({});
+  const [sendsCache, setSendsCache] = useState<Record<number, any[]>>({});
+  const [closingConfirm, setClosingConfirm] = useState<number | null>(null);
   const [activeTab, setActiveTab] = useState<'engagement' | 'polls'>(isPollsCreator ? 'polls' : 'engagement');
   const [pollTitle, setPollTitle] = useState('');
   const [pollQuestion, setPollQuestion] = useState('');
@@ -164,11 +167,45 @@ export default function SurveysPage() {
   };
 
   const openReminderModal = (s: any) => {
-    const deadlineText = s.scheduled_deadline
-      ? `\n⏰ Closes on ${new Date(s.scheduled_deadline).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}.`
+    const deadline = s.last_deadline;
+    const deadlineText = deadline
+      ? `\n⏰ Closes on ${new Date(deadline).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}.`
       : '';
     setReminderMessage(`Still time to share your thoughts! 💬\n"${s.title}" is still open — your feedback helps us improve.${deadlineText}`);
     setReminderSurvey(s);
+  };
+
+  const getUserNames = (userIds: string[]): string => {
+    if (!users.length) return `${userIds.length} recipient${userIds.length !== 1 ? 's' : ''}`;
+    const names = userIds.map(id => users.find(u => u.id === id)?.name || id);
+    if (names.length <= 5) return names.join(', ');
+    return `${names.slice(0, 5).join(', ')} +${names.length - 5} more`;
+  };
+
+  const toggleDetails = async (surveyId: number) => {
+    if (expandedDetails[surveyId]) {
+      setExpandedDetails(prev => ({ ...prev, [surveyId]: false }));
+      return;
+    }
+    if (!sendsCache[surveyId]) {
+      try {
+        const res = await api.get(`/api/surveys/${surveyId}/sends`);
+        setSendsCache(prev => ({ ...prev, [surveyId]: res.data.sends }));
+      } catch {}
+    }
+    setExpandedDetails(prev => ({ ...prev, [surveyId]: true }));
+  };
+
+  const closeSurvey = async (surveyId: number) => {
+    try {
+      await api.post(`/api/surveys/${surveyId}/close`);
+      setClosingConfirm(null);
+      const res = await api.get(`/api/surveys/${surveyId}/sends`);
+      setSendsCache(prev => ({ ...prev, [surveyId]: res.data.sends }));
+      loadSurveys();
+    } catch (e: any) {
+      alert(e?.response?.data?.error || 'Error closing survey');
+    }
   };
 
   const sendManualReminder = async () => {
@@ -533,9 +570,16 @@ export default function SurveysPage() {
                               <button onClick={async () => { await api.delete(`/api/surveys/${s.id}/schedule`); loadSurveys(); }} className="ml-1 hover:text-red-600">✕</button>
                             </span>
                           ) : sent ? (
-                            <span className="text-xs font-medium px-2 py-0.5 rounded-full" style={{ backgroundColor: '#D1FAE5', color: '#065F46' }}>
-                              Sent{surveyDates[s.id] ? ' · ' + new Date(surveyDates[s.id]).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}
-                            </span>
+                            <>
+                              <span className="text-xs font-medium px-2 py-0.5 rounded-full" style={{ backgroundColor: '#D1FAE5', color: '#065F46' }}>
+                                Sent{(s.last_sent_at || surveyDates[s.id]) ? ' · ' + new Date(s.last_sent_at || surveyDates[s.id]).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}
+                              </span>
+                              {s.last_deadline && new Date(s.last_deadline) <= new Date() && (
+                                <span className="text-xs font-medium px-2 py-0.5 rounded-full" style={{ backgroundColor: '#FEE2E2', color: '#B91C1C' }}>
+                                  Closed
+                                </span>
+                              )}
+                            </>
                           ) : (
                             <span className="text-xs font-medium px-2 py-0.5 rounded-full" style={{ backgroundColor: '#F3F4F6', color: '#6B7280' }}>
                               Draft
@@ -558,11 +602,27 @@ export default function SurveysPage() {
                               {showHistory === s.id ? 'Hide stats ▲' : 'Stats ▼'}
                             </button>
                             <button
-                              onClick={() => openReminderModal(s)}
-                              className="text-xs text-yellow-600 px-3 py-1.5 rounded-lg border bg-yellow-50 hover:bg-yellow-100"
+                              onClick={() => toggleDetails(s.id)}
+                              className="text-xs text-gray-500 px-3 py-1.5 rounded-lg border bg-white hover:bg-gray-50"
                             >
-                              Remind
+                              {expandedDetails[s.id] ? 'Details ▲' : 'Details ▼'}
                             </button>
+                            {!(s.last_deadline && new Date(s.last_deadline) <= new Date()) && (
+                              <button
+                                onClick={() => openReminderModal(s)}
+                                className="text-xs text-yellow-600 px-3 py-1.5 rounded-lg border bg-yellow-50 hover:bg-yellow-100"
+                              >
+                                Remind
+                              </button>
+                            )}
+                            {!s.last_deadline && (
+                              <button
+                                onClick={() => setClosingConfirm(s.id)}
+                                className="text-xs text-red-500 px-3 py-1.5 rounded-lg border bg-red-50 hover:bg-red-100"
+                              >
+                                Close
+                              </button>
+                            )}
                             <button
                               onClick={() => { setCloningSurvey(s); setCloneTitle(`Copy of ${s.title}`); }}
                               className="text-xs text-indigo-500 px-3 py-1.5 rounded-lg border bg-indigo-50 hover:bg-indigo-100"
@@ -599,6 +659,84 @@ export default function SurveysPage() {
                             <span className="text-sm font-semibold px-3 py-1 rounded-full whitespace-nowrap" style={{ backgroundColor: rateColor(rate).bg, color: rateColor(rate).text }}>
                               {rate}% response rate
                             </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* DETAILS (collapsible) */}
+                    {expandedDetails[s.id] && (
+                      <div className="mt-3 pt-3 border-t border-gray-200">
+                        <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-3">Send history</p>
+                        {!sendsCache[s.id] ? (
+                          <p className="text-gray-400 text-xs text-center py-3">Loading...</p>
+                        ) : sendsCache[s.id].length === 0 ? (
+                          <p className="text-gray-400 text-sm">No send history found.</p>
+                        ) : (
+                          <div className="space-y-2">
+                            {sendsCache[s.id].map((send, idx) => {
+                              const sendDeadlinePassed = send.deadline && new Date(send.deadline) <= new Date();
+                              const sendTotal = sendsCache[s.id].length;
+                              return (
+                                <div key={send.id} style={{ background: 'white', border: '1px solid #E5E7EB', borderRadius: '10px', padding: '12px 14px' }}>
+                                  {/* Send header */}
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                                      Send #{sendTotal - idx}
+                                    </span>
+                                    <span style={{ fontSize: '11px', color: '#9CA3AF' }}>
+                                      {new Date(send.sent_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                                    </span>
+                                  </div>
+
+                                  {/* Detail rows */}
+                                  <div style={{ display: 'grid', gridTemplateColumns: '90px 1fr', gap: '6px 8px', alignItems: 'start', fontSize: '12px' }}>
+                                    {/* Recipients */}
+                                    <span style={{ color: '#9CA3AF', paddingTop: '1px' }}>Recipients</span>
+                                    <span style={{ color: '#374151' }}>
+                                      {getUserNames(send.user_ids)}{' '}
+                                      <span style={{ color: '#9CA3AF' }}>({send.user_ids.length})</span>
+                                    </span>
+
+                                    {/* Sent at */}
+                                    <span style={{ color: '#9CA3AF' }}>Sent at</span>
+                                    <span style={{ color: '#374151' }}>
+                                      {new Date(send.sent_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}
+                                      {' — '}
+                                      {new Date(send.sent_at).toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
+                                    </span>
+
+                                    {/* Deadline */}
+                                    <span style={{ color: '#9CA3AF' }}>Deadline</span>
+                                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                      {send.deadline ? (
+                                        <>
+                                          <span style={{ color: sendDeadlinePassed ? '#DC2626' : '#374151' }}>
+                                            {new Date(send.deadline).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                                          </span>
+                                          {sendDeadlinePassed && (
+                                            <span style={{ fontSize: '10px', fontWeight: 600, padding: '1px 6px', borderRadius: '99px', backgroundColor: '#FEE2E2', color: '#B91C1C' }}>
+                                              passed
+                                            </span>
+                                          )}
+                                        </>
+                                      ) : (
+                                        <span style={{ color: '#9CA3AF' }}>None</span>
+                                      )}
+                                    </span>
+
+                                    {/* 24h Reminder */}
+                                    <span style={{ color: '#9CA3AF' }}>24h reminder</span>
+                                    <span style={{ display: 'flex', alignItems: 'center', gap: '5px', color: send.reminder_enabled ? '#4F46E5' : '#9CA3AF', fontWeight: send.reminder_enabled ? 500 : 400 }}>
+                                      <span style={{ width: '14px', height: '14px', borderRadius: '50%', backgroundColor: send.reminder_enabled ? '#EEF2FF' : '#F3F4F6', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '9px', flexShrink: 0 }}>
+                                        {send.reminder_enabled ? '✓' : '✗'}
+                                      </span>
+                                      {send.reminder_enabled ? 'Enabled' : 'Disabled'}
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -889,6 +1027,59 @@ export default function SurveysPage() {
               </div>
               <div className="px-6 py-4 border-t flex justify-end">
                 <button onClick={() => setShowQuestionsModal(null)} className="bg-gray-100 text-gray-700 px-4 py-2 rounded-lg text-sm hover:bg-gray-200">Close</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* CLOSE SURVEY MODAL */}
+        {closingConfirm !== null && (
+          <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+            <div className="bg-white rounded-xl p-6 w-full max-w-sm shadow-xl">
+              <div className="flex items-center gap-3 mb-4">
+                <div style={{ width: '40px', height: '40px', borderRadius: '10px', backgroundColor: '#FEF2F2', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#DC2626" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="15" y1="9" x2="9" y2="15"/>
+                    <line x1="9" y1="9" x2="15" y2="15"/>
+                  </svg>
+                </div>
+                <div>
+                  <h2 className="font-bold text-gray-900">Close survey</h2>
+                  <p className="text-xs text-gray-400 mt-0.5">This action cannot be undone</p>
+                </div>
+              </div>
+              <p className="text-gray-600 text-sm mb-4">The survey will be closed immediately for all recipients who have not yet responded.</p>
+              <div className="bg-gray-50 rounded-lg border p-3 mb-5 space-y-2">
+                <div className="flex items-start gap-2">
+                  <span className="text-gray-300 mt-0.5 shrink-0">•</span>
+                  <p className="text-xs text-gray-500">Non-responders will no longer see the survey message in Slack</p>
+                </div>
+                <div className="flex items-start gap-2">
+                  <span className="text-gray-300 mt-0.5 shrink-0">•</span>
+                  <p className="text-xs text-gray-500">Automatic 24h reminders will stop immediately</p>
+                </div>
+                <div className="flex items-start gap-2">
+                  <span className="text-gray-300 mt-0.5 shrink-0">•</span>
+                  <p className="text-xs text-gray-500">Responses already collected are not affected</p>
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setClosingConfirm(null)}
+                  className="flex-1 bg-gray-100 text-gray-700 px-4 py-2.5 rounded-lg text-sm hover:bg-gray-200 transition-colors font-medium"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => closeSurvey(closingConfirm!)}
+                  className="flex-1 text-white px-4 py-2.5 rounded-lg text-sm font-medium transition-colors"
+                  style={{ backgroundColor: '#EF4444' }}
+                  onMouseOver={e => (e.currentTarget.style.backgroundColor = '#DC2626')}
+                  onMouseOut={e => (e.currentTarget.style.backgroundColor = '#EF4444')}
+                >
+                  Close survey
+                </button>
               </div>
             </div>
           </div>

@@ -251,20 +251,40 @@ receiver.app.get('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cre
   try {
     const { search } = req.query;
     let query = `
-      SELECT s.*, COUNT(ss.id) AS send_count
+      SELECT s.*,
+        (SELECT COUNT(*)::int FROM survey_sends WHERE survey_id = s.id) AS send_count,
+        ls.deadline AS last_deadline,
+        ls.reminder_enabled AS last_reminder_enabled,
+        ls.sent_at AS last_sent_at,
+        ls.user_ids AS last_user_ids
       FROM surveys s
-      LEFT JOIN survey_sends ss ON ss.survey_id = s.id
-      GROUP BY s.id
+      LEFT JOIN LATERAL (
+        SELECT deadline, reminder_enabled, sent_at, user_ids
+        FROM survey_sends
+        WHERE survey_id = s.id
+        ORDER BY sent_at DESC
+        LIMIT 1
+      ) ls ON true
       ORDER BY s.created_at DESC
     `;
     let params = [];
     if (search) {
       query = `
-        SELECT s.*, COUNT(ss.id) AS send_count
+        SELECT s.*,
+          (SELECT COUNT(*)::int FROM survey_sends WHERE survey_id = s.id) AS send_count,
+          ls.deadline AS last_deadline,
+          ls.reminder_enabled AS last_reminder_enabled,
+          ls.sent_at AS last_sent_at,
+          ls.user_ids AS last_user_ids
         FROM surveys s
-        LEFT JOIN survey_sends ss ON ss.survey_id = s.id
+        LEFT JOIN LATERAL (
+          SELECT deadline, reminder_enabled, sent_at, user_ids
+          FROM survey_sends
+          WHERE survey_id = s.id
+          ORDER BY sent_at DESC
+          LIMIT 1
+        ) ls ON true
         WHERE LOWER(s.title) LIKE $1 OR s.id::text = $1
-        GROUP BY s.id
         ORDER BY s.created_at DESC
       `;
       params = [`%${search.toLowerCase()}%`];
@@ -1374,6 +1394,57 @@ receiver.app.post('/api/surveys/:id/remind', requireAuth, requireRole('hr_admin'
     res.status(500).json({ error: error.message });
   }
 });
+receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const now = new Date();
+
+    // Find sends that are still open (no deadline, or deadline in the future)
+    const toClose = await pool.query(
+      `SELECT id, message_timestamps FROM survey_sends
+       WHERE survey_id = $1 AND (deadline IS NULL OR deadline > $2)`,
+      [id, now]
+    );
+
+    if (toClose.rows.length === 0) {
+      return res.status(400).json({ error: 'No open sends to close' });
+    }
+
+    // Set deadline = now so scheduler and reminders treat it as expired
+    await pool.query(
+      `UPDATE survey_sends SET deadline = $1 WHERE survey_id = $2 AND (deadline IS NULL OR deadline > $1)`,
+      [now, id]
+    );
+
+    // Immediately delete Slack messages for non-responders
+    const responded = await pool.query(
+      'SELECT DISTINCT user_id FROM responses WHERE survey_id = $1',
+      [id]
+    );
+    const respondedIds = new Set(responded.rows.map(r => r.user_id));
+
+    let deleted = 0;
+    for (const send of toClose.rows) {
+      const timestamps = send.message_timestamps || [];
+      for (const { userId, ts, channel } of timestamps) {
+        if (!respondedIds.has(userId)) {
+          try {
+            await app.client.chat.delete({ token: process.env.SLACK_BOT_TOKEN, channel, ts });
+            deleted++;
+          } catch (e) {
+            console.log(`Could not delete message for ${userId}: ${e.message}`);
+          }
+        }
+      }
+      await pool.query('UPDATE survey_sends SET message_timestamps = NULL WHERE id = $1', [send.id]);
+    }
+
+    res.json({ closed: true, closedSends: toClose.rows.length, deletedMessages: deleted });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 (async () => {
   try {
     await app.start(process.env.PORT || 3001);
