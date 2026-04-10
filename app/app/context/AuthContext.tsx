@@ -43,7 +43,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = async (email: string, password: string) => {
     const res = await api.post('/api/auth/login', { email, password });
     localStorage.setItem('koryo-token', res.data.token);
-    localStorage.setItem('koryo-user', JSON.stringify(res.data.user));
     setUser(res.data.user);
   };
 

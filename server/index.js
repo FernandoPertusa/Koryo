@@ -12,7 +12,18 @@ const mailer = nodemailer.createTransport({
   auth: { user: process.env.GMAIL_USER, pass: process.env.GMAIL_APP_PASSWORD },
 });
 
+if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
+  throw new Error('JWT_SECRET environment variable must be set in production');
+}
 const JWT_SECRET = process.env.JWT_SECRET || 'koryo-dev-secret-change-in-production';
+
+function safeParseJSON(str, fallback = {}) {
+  try {
+    return str ? JSON.parse(str) : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 function createToken(user) {
   return jwt.sign(
@@ -52,7 +63,7 @@ const receiver = new ExpressReceiver({
 receiver.app.use(require('express').json());
 
 receiver.app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Origin', process.env.ALLOWED_ORIGIN || '*');
   res.header('Access-Control-Allow-Headers', 'Content-Type, ngrok-skip-browser-warning, Authorization');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') return res.sendStatus(200);
@@ -191,17 +202,34 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
   try {
     const result = await app.client.users.list({ token: process.env.SLACK_BOT_TOKEN });
     const users = result.members.filter(u => !u.is_bot && !u.deleted);
+
+    if (users.length === 0) return res.json({ synced: 0 });
+
+    // Build user data with initial password hashes
+    const userData = [];
     for (const user of users) {
-      const email = user.profile?.email;
+      const email = user.profile?.email || null;
       const hash = email ? await bcrypt.hash(email, 10) : null;
+      userData.push([user.id, user.team_id, user.real_name, email, hash]);
+    }
+
+    // Batch INSERT in chunks of 1000 to stay within PostgreSQL parameter limits
+    const CHUNK_SIZE = 1000;
+    for (let i = 0; i < userData.length; i += CHUNK_SIZE) {
+      const chunk = userData.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map((_, j) => {
+        const base = j * 5;
+        return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5})`;
+      }).join(', ');
       await pool.query(
         `INSERT INTO users (id, slack_workspace_id, name, email, password_hash)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (id) DO UPDATE SET name = $3, email = $4,
-           password_hash = COALESCE(users.password_hash, $5)`,
-        [user.id, user.team_id, user.real_name, email, hash]
+         VALUES ${placeholders}
+         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email,
+           password_hash = COALESCE(users.password_hash, EXCLUDED.password_hash)`,
+        chunk.flat()
       );
     }
+
     res.json({ synced: users.length });
   } catch (error) {
     console.error(error);
@@ -251,24 +279,28 @@ receiver.app.get('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cre
 
 receiver.app.get('/api/surveys/with-stats', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
-    const surveys = await pool.query('SELECT * FROM surveys ORDER BY created_at DESC');
-    const result = await Promise.all(surveys.rows.map(async (s) => {
-      const lastSend = await pool.query(
-        'SELECT sent_at, user_ids FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC LIMIT 1',
-        [s.id]
-      );
-      const responseCount = await pool.query(
-        'SELECT COUNT(DISTINCT user_id) FROM responses WHERE survey_id = $1 AND completed = true',
-        [s.id]
-      );
-      return {
-        ...s,
-        last_sent_at: lastSend.rows[0]?.sent_at || null,
-        last_sent_to: lastSend.rows[0]?.user_ids?.length || 0,
-        response_count: parseInt(responseCount.rows[0].count),
-      };
-    }));
-    res.json({ surveys: result });
+    // Single query using LATERAL JOINs — eliminates N+1 (was 2N+1 queries)
+    const result = await pool.query(`
+      SELECT s.*,
+        ls.sent_at AS last_sent_at,
+        COALESCE(array_length(ls.user_ids, 1), 0) AS last_sent_to,
+        COALESCE(r.response_count, 0) AS response_count
+      FROM surveys s
+      LEFT JOIN LATERAL (
+        SELECT sent_at, user_ids
+        FROM survey_sends
+        WHERE survey_id = s.id
+        ORDER BY sent_at DESC
+        LIMIT 1
+      ) ls ON true
+      LEFT JOIN LATERAL (
+        SELECT COUNT(DISTINCT user_id)::int AS response_count
+        FROM responses
+        WHERE survey_id = s.id AND completed = true
+      ) r ON true
+      ORDER BY s.created_at DESC
+    `);
+    res.json({ surveys: result.rows });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -291,32 +323,43 @@ receiver.app.post('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cr
 receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { id } = req.params;
-    const { user_ids } = req.body;
+    const { user_ids, deadline, reminder_enabled } = req.body;
     const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [id]);
     if (surveyResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Encuesta no encontrada' });
+      return res.status(404).json({ error: 'Survey not found' });
     }
     const survey = surveyResult.rows[0];
-    
-const messageTimestamps = [];
-    const { deadline } = req.body;
-    for (const userId of user_ids) {
-      const blocks = buildSurveyBlocks(survey, id, {});
 
-const msg = await app.client.chat.postMessage({
-        token: process.env.SLACK_BOT_TOKEN,
-        channel: userId,
-        text: survey.title,
-        blocks,
-      });
-      messageTimestamps.push({ userId, ts: msg.ts, channel: msg.channel });
+    // Insert send record first so it's captured even if some Slack messages fail
+    const sendRecord = await pool.query(
+      'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps, reminder_enabled) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+      [id, user_ids, deadline || null, JSON.stringify([]), reminder_enabled || false]
+    );
+    const sendId = sendRecord.rows[0].id;
+
+    const messageTimestamps = [];
+    for (const userId of user_ids) {
+      const blocks = buildSurveyBlocks(survey, id);
+      try {
+        const msg = await app.client.chat.postMessage({
+          token: process.env.SLACK_BOT_TOKEN,
+          channel: userId,
+          text: survey.title,
+          blocks,
+        });
+        messageTimestamps.push({ userId, ts: msg.ts, channel: msg.channel });
+      } catch (e) {
+        console.error(`Failed to send survey to ${userId}: ${e.message}`);
+      }
     }
-    const { reminder_enabled } = req.body;
-await pool.query(
-  'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps, reminder_enabled) VALUES ($1, $2, $3, $4, $5)',
-  [id, user_ids, deadline || null, JSON.stringify(messageTimestamps), reminder_enabled || false]
-);
-    res.json({ sent: user_ids.length });
+
+    // Update record with actual message timestamps
+    await pool.query(
+      'UPDATE survey_sends SET message_timestamps = $1 WHERE id = $2',
+      [JSON.stringify(messageTimestamps), sendId]
+    );
+
+    res.json({ sent: messageTimestamps.length });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: error.message });
@@ -371,7 +414,7 @@ receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin'
   }
 });
 
-function buildSurveyBlocks(survey, surveyId, userComments = {}) {
+function buildSurveyBlocks(survey, surveyId) {
   return [
     {
       type: 'section',
@@ -566,7 +609,7 @@ app.action('open_survey_modal', async ({ ack, body, action, client }) => {
 app.view({ callback_id: /^survey_modal_/, type: 'view_closed' }, async ({ ack, view, body }) => {
   await ack();
 
-  const meta = JSON.parse(view.private_metadata || '{}');
+  const meta = safeParseJSON(view.private_metadata);
   const { surveyId, answers: savedAnswers = {} } = meta;
   const userId = body.user.id;
 
@@ -584,7 +627,7 @@ app.view({ callback_id: /^survey_modal_/, type: 'view_closed' }, async ({ ack, v
 app.action(/^prev_page_/, async ({ action, ack, body, client }) => {
   await ack();
   const surveyId = action.action_id.replace('prev_page_', '');
-  const meta = JSON.parse(body.view.private_metadata || '{}');
+  const meta = safeParseJSON(body.view.private_metadata);
   const { page, totalPages, answers: savedAnswers, userComments } = meta;
   const prevPage = page - 1;
 
@@ -620,7 +663,7 @@ app.action(/^delete_comment_inline_/, async ({ action, ack, body, client }) => {
     [surveyId, userId, questionIndex]
   );
 
-  const meta = JSON.parse(body.view.private_metadata || '{}');
+  const meta = safeParseJSON(body.view.private_metadata);
   const { page, totalPages, answers: savedAnswers } = meta;
   const currentAnswers = { ...savedAnswers, ...readStateAnswers(body.view.state?.values) };
 
@@ -664,7 +707,7 @@ app.action(/^add_comment_/, async ({ action, ack, body, client }) => {
   const currentComment = existing.rows[0]?.comment || '';
   const hasComment = !!existing.rows[0];
 
-  const surveyMeta = JSON.parse(body.view.private_metadata || '{}');
+  const surveyMeta = safeParseJSON(body.view.private_metadata);
   const currentAnswers = { ...(surveyMeta.answers || {}), ...readStateAnswers(body.view.state?.values) };
   const commentMeta = JSON.stringify({
     surveyViewId: body.view.id,
@@ -733,7 +776,7 @@ app.view(/^comment_modal_/, async ({ ack, view, body, client }) => {
   );
 
   try {
-    const meta = JSON.parse(view.private_metadata || '{}');
+    const meta = safeParseJSON(view.private_metadata);
     const { surveyViewId, surveyMeta } = meta;
     if (surveyViewId && surveyMeta) {
       const { page, totalPages, answers: savedAnswers } = surveyMeta;
@@ -789,7 +832,7 @@ app.action(/^delete_comment_/, async ({ action, ack, body, client }) => {
   });
 
   try {
-    const meta = JSON.parse(body.view.private_metadata || '{}');
+    const meta = safeParseJSON(body.view.private_metadata);
     const { surveyViewId, surveyMeta } = meta;
     if (surveyViewId && surveyMeta) {
       const { page, totalPages, answers: savedAnswers } = surveyMeta;
@@ -864,7 +907,7 @@ app.view(/^poll_modal_/, async ({ ack, view, body, client }) => {
 });
 
 app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
-  const meta = JSON.parse(view.private_metadata || '{}');
+  const meta = safeParseJSON(view.private_metadata);
   const { page = 0, totalPages = 1, answers: savedAnswers = {}, userComments = {} } = meta;
   const surveyId = view.callback_id.replace('survey_modal_', '');
   const userId = body.user.id;
@@ -934,7 +977,7 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
     text: 'Thank you for your feedback! 🎉 Your answers have been recorded.',
   });
 
-  console.log(`Survey ${surveyId} completado por ${userId}: ${JSON.stringify(answers)}`);
+  console.log(`Survey ${surveyId} completed by ${userId}: ${JSON.stringify(currentAnswers)}`);
 });
 
 receiver.app.get("/api/groups", requireAuth, requireRole('hr_admin'), async (req, res) => {
@@ -1081,7 +1124,13 @@ Respond ONLY with valid JSON, no markdown, no explanation:
     });
 
     const text = message.content[0].text.replace(/```json\n?|\n?```/g, '').trim();
-    const result = JSON.parse(text);
+    let result;
+    try {
+      result = JSON.parse(text);
+    } catch {
+      console.error('Categorize: invalid JSON from AI:', text);
+      return res.status(500).json({ error: 'Failed to parse AI response' });
+    }
     res.json(result);
   } catch (error) {
     console.error('Categorize error:', error);
@@ -1103,46 +1152,55 @@ receiver.app.post('/api/surveys/:id/clone', requireAuth, requireRole('hr_admin',
     res.status(500).json({ error: error.message });
   }
 });
-receiver.app.post('/api/surveys/process-deadlines', requireAuth, requireRole('hr_admin'), async (req, res) => {
-  try {
-    const now = new Date();
-    const expired = await pool.query(
-      `SELECT * FROM survey_sends 
-       WHERE deadline IS NOT NULL 
-       AND deadline < $1 
-       AND message_timestamps IS NOT NULL`,
-      [now]
-    );
+// Shared function: processes all expired deadlines, deletes Slack messages for non-responders.
+async function processExpiredDeadlines() {
+  const now = new Date();
+  const expired = await pool.query(
+    `SELECT * FROM survey_sends
+     WHERE deadline IS NOT NULL
+     AND deadline < $1
+     AND message_timestamps IS NOT NULL`,
+    [now]
+  );
 
-    let deleted = 0;
-    for (const send of expired.rows) {
-      const timestamps = send.message_timestamps || [];
-      for (const { userId, ts, channel } of timestamps) {
-        // Only delete if user hasn't responded
-        const responded = await pool.query(
-          'SELECT id FROM responses WHERE survey_id = $1 AND user_id = $2 AND completed = true',
-          [send.survey_id, userId]
-        );
-        if (responded.rows.length === 0) {
-          try {
-            await app.client.chat.delete({
-              token: process.env.SLACK_BOT_TOKEN,
-              channel: channel,
-              ts: ts,
-            });
-            deleted++;
-          } catch (e) {
-            console.log(`Could not delete message for ${userId}: ${e.message}`);
-          }
+  if (expired.rows.length === 0) return { processed: 0, deleted: 0 };
+
+  // Batch fetch all responses for expired surveys — eliminates N+1 per user
+  const expiredSurveyIds = [...new Set(expired.rows.map(s => s.survey_id))];
+  const allResponded = await pool.query(
+    'SELECT DISTINCT survey_id, user_id FROM responses WHERE survey_id = ANY($1) AND completed = true',
+    [expiredSurveyIds]
+  );
+  const respondedMap = new Map();
+  for (const r of allResponded.rows) {
+    if (!respondedMap.has(r.survey_id)) respondedMap.set(r.survey_id, new Set());
+    respondedMap.get(r.survey_id).add(r.user_id);
+  }
+
+  let deleted = 0;
+  for (const send of expired.rows) {
+    const timestamps = send.message_timestamps || [];
+    const respondedUsers = respondedMap.get(send.survey_id) || new Set();
+    for (const { userId, ts, channel } of timestamps) {
+      if (!respondedUsers.has(userId)) {
+        try {
+          await app.client.chat.delete({ token: process.env.SLACK_BOT_TOKEN, channel, ts });
+          deleted++;
+        } catch (e) {
+          console.log(`Could not delete message for ${userId}: ${e.message}`);
         }
       }
-      // Clear timestamps so we don't process again
-      await pool.query(
-        'UPDATE survey_sends SET message_timestamps = NULL WHERE id = $1',
-        [send.id]
-      );
     }
-    res.json({ processed: expired.rows.length, deleted });
+    // Clear timestamps so we don't process this send again
+    await pool.query('UPDATE survey_sends SET message_timestamps = NULL WHERE id = $1', [send.id]);
+  }
+  return { processed: expired.rows.length, deleted };
+}
+
+receiver.app.post('/api/surveys/process-deadlines', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const result = await processExpiredDeadlines();
+    res.json(result);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -1173,104 +1231,99 @@ receiver.app.post('/api/surveys/:id/schedule', requireAuth, requireRole('hr_admi
   }
 });
 
-// Check deadlines every hour
 setInterval(async () => {
+  // --- Process scheduled surveys ---
   try {
     const now = new Date();
-    // Process scheduled surveys
-const scheduled = await pool.query(
-  `SELECT * FROM surveys 
-   WHERE scheduled_at IS NOT NULL 
-   AND scheduled_at <= $1 
-   AND scheduled_user_ids IS NOT NULL`,
-  [now]
-);
-for (const survey of scheduled.rows) {
-  try {
-    
-const messageTimestamps = [];
-    for (const userId of survey.scheduled_user_ids) {
-      const blocks = buildSurveyBlocks(survey, survey.id, {});
-
-      const msg = await app.client.chat.postMessage({
-        token: process.env.SLACK_BOT_TOKEN,
-        channel: userId,
-        text: survey.title,
-        blocks,
-      });
-      messageTimestamps.push({ userId, ts: msg.ts, channel: msg.channel });
-    }
-    await pool.query(
-  'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps, reminder_enabled) VALUES ($1, $2, $3, $4, $5)',
-  [survey.id, survey.scheduled_user_ids, survey.scheduled_deadline, JSON.stringify(messageTimestamps), survey.scheduled_reminder_enabled || false]
-);
-    // Clear schedule so it doesn't fire again
-    await pool.query(
-      'UPDATE surveys SET scheduled_at = NULL, scheduled_user_ids = NULL, scheduled_deadline = NULL WHERE id = $1',
-      [survey.id]
-    );
-    console.log(`Scheduled survey ${survey.id} sent to ${survey.scheduled_user_ids.length} users`);
-  } catch (e) {
-    console.error(`Error sending scheduled survey ${survey.id}:`, e.message);
-  }
-}
-    const expired = await pool.query(
-      `SELECT * FROM survey_sends 
-       WHERE deadline IS NOT NULL 
-       AND deadline < $1 
-       AND message_timestamps IS NOT NULL`,
+    const scheduled = await pool.query(
+      `SELECT * FROM surveys
+       WHERE scheduled_at IS NOT NULL
+       AND scheduled_at <= $1
+       AND scheduled_user_ids IS NOT NULL`,
       [now]
     );
-    for (const send of expired.rows) {
-      const timestamps = send.message_timestamps || [];
-      for (const { userId, ts, channel } of timestamps) {
-        const responded = await pool.query(
-          'SELECT id FROM responses WHERE survey_id = $1 AND user_id = $2 AND completed = true',
-          [send.survey_id, userId]
+    for (const survey of scheduled.rows) {
+      try {
+        // Insert send record and clear schedule BEFORE sending messages.
+        // This prevents double-sends if the interval fires again before messages finish.
+        const sendRecord = await pool.query(
+          'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps, reminder_enabled) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+          [survey.id, survey.scheduled_user_ids, survey.scheduled_deadline, JSON.stringify([]), survey.scheduled_reminder_enabled || false]
         );
-        if (responded.rows.length === 0) {
+        const sendId = sendRecord.rows[0].id;
+        await pool.query(
+          'UPDATE surveys SET scheduled_at = NULL, scheduled_user_ids = NULL, scheduled_deadline = NULL WHERE id = $1',
+          [survey.id]
+        );
+
+        const messageTimestamps = [];
+        for (const userId of survey.scheduled_user_ids) {
+          const blocks = buildSurveyBlocks(survey, survey.id);
           try {
-            await app.client.chat.delete({
+            const msg = await app.client.chat.postMessage({
               token: process.env.SLACK_BOT_TOKEN,
-              channel,
-              ts,
+              channel: userId,
+              text: survey.title,
+              blocks,
             });
+            messageTimestamps.push({ userId, ts: msg.ts, channel: msg.channel });
           } catch (e) {
-            console.log(`Could not delete message for ${userId}: ${e.message}`);
+            console.error(`Failed to send scheduled survey to ${userId}: ${e.message}`);
           }
         }
+        await pool.query(
+          'UPDATE survey_sends SET message_timestamps = $1 WHERE id = $2',
+          [JSON.stringify(messageTimestamps), sendId]
+        );
+        console.log(`Scheduled survey ${survey.id} sent to ${messageTimestamps.length}/${survey.scheduled_user_ids.length} users`);
+      } catch (e) {
+        console.error(`Error sending scheduled survey ${survey.id}:`, e.message);
       }
-      await pool.query(
-        'UPDATE survey_sends SET message_timestamps = NULL WHERE id = $1',
-        [send.id]
-      );
     }
-    console.log(`Deadline check: ${expired.rows.length} expired sends processed`);
+  } catch (e) {
+    console.error('Scheduled survey error:', e.message);
+  }
+
+  // --- Process expired deadlines (shared with /api/surveys/process-deadlines) ---
+  try {
+    const { processed, deleted } = await processExpiredDeadlines();
+    if (processed > 0) console.log(`Deadline check: ${processed} expired sends processed, ${deleted} messages deleted`);
   } catch (e) {
     console.error('Deadline check error:', e.message);
   }
-  // Send 24h reminders
+
+  // --- Send 24h reminders ---
   try {
     const now = new Date();
     const reminders = await pool.query(
-      `SELECT ss.*, s.title, s.questions 
+      `SELECT ss.*, s.title, s.questions
        FROM survey_sends ss
        JOIN surveys s ON s.id = ss.survey_id
        WHERE ss.reminder_enabled = true
-       AND ss.deadline IS NULL OR ss.deadline > $1`,
+       AND (ss.deadline IS NULL OR ss.deadline > $1)`,
       [now]
     );
+
+    if (reminders.rows.length === 0) return;
+
+    // Batch fetch responses for all reminder surveys — eliminates N+1
+    const surveyIds = [...new Set(reminders.rows.map(r => r.survey_id))];
+    const allResponded = await pool.query(
+      'SELECT DISTINCT survey_id, user_id FROM responses WHERE survey_id = ANY($1) AND completed = true',
+      [surveyIds]
+    );
+    const respondedMap = new Map();
+    for (const r of allResponded.rows) {
+      if (!respondedMap.has(r.survey_id)) respondedMap.set(r.survey_id, new Set());
+      respondedMap.get(r.survey_id).add(r.user_id);
+    }
+
     for (const send of reminders.rows) {
-      const responded = await pool.query(
-        'SELECT DISTINCT user_id FROM responses WHERE survey_id = $1 AND completed = true',
-        [send.survey_id]
-      );
-      const respondedIds = responded.rows.map(r => r.user_id);
-      const pending = send.user_ids.filter(uid => !respondedIds.includes(uid));
-      
+      const respondedIds = respondedMap.get(send.survey_id) || new Set();
+      const pending = send.user_ids.filter(uid => !respondedIds.has(uid));
+
       const lastReminder = send.last_reminder_at ? new Date(send.last_reminder_at) : new Date(send.sent_at);
       const hoursSince = (now - lastReminder) / (1000 * 60 * 60);
-      
       if (hoursSince < 24) continue;
 
       for (const uid of pending) {
@@ -1280,21 +1333,16 @@ const messageTimestamps = [];
           text += `\nDeadline: ${d}.`;
         }
         try {
-          await app.client.chat.postMessage({
-            token: process.env.SLACK_BOT_TOKEN,
-            channel: uid,
-            text,
-          });
+          await app.client.chat.postMessage({ token: process.env.SLACK_BOT_TOKEN, channel: uid, text });
         } catch (e) {
           console.log(`Could not send reminder to ${uid}: ${e.message}`);
         }
       }
-      await pool.query(
-        'UPDATE survey_sends SET last_reminder_at = $1 WHERE id = $2',
-        [now, send.id]
-      );
+      await pool.query('UPDATE survey_sends SET last_reminder_at = $1 WHERE id = $2', [now, send.id]);
     }
- } catch (e) { console.error('Reminder error:', e.message); }   
+  } catch (e) {
+    console.error('Reminder error:', e.message);
+  }
 }, 60 * 1000); // every minute
 
 receiver.app.post('/api/surveys/:id/remind', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
@@ -1310,9 +1358,9 @@ receiver.app.post('/api/surveys/:id/remind', requireAuth, requireRole('hr_admin'
       'SELECT DISTINCT user_id FROM responses WHERE survey_id = $1 AND completed = true',
       [id]
     );
-    const respondedIds = responded.rows.map(r => r.user_id);
+    const respondedIds = new Set(responded.rows.map(r => r.user_id));
     const allSent = [...new Set(sends.rows.flatMap(r => r.user_ids))];
-    const pending = allSent.filter(uid => !respondedIds.includes(uid));
+    const pending = allSent.filter(uid => !respondedIds.has(uid));
 
     for (const uid of pending) {
       await app.client.chat.postMessage({
