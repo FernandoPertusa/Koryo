@@ -120,7 +120,7 @@ export default function SurveysPage() {
   const [sendsCache, setSendsCache] = useState<Record<number, any[]>>({});
   const [closingConfirm, setClosingConfirm] = useState<number | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
-  const [showSurveyList, setShowSurveyList] = useState(false);
+  const [showSurveyList, setShowSurveyList] = useState(true);
   const [filterMode, setFilterMode] = useState<'all' | 'sent' | 'drafts'>('all');
   const [activeTab, setActiveTab] = useState<'engagement' | 'polls'>(isPollsCreator ? 'polls' : 'engagement');
   const [pollTitle, setPollTitle] = useState('');
@@ -264,6 +264,7 @@ export default function SurveysPage() {
     setActiveQuestions({});
     setCustomQuestions([]);
     alert('Survey created ✅');
+    setShowCreateForm(false);
     loadSurveys();
   };
 
@@ -298,6 +299,7 @@ export default function SurveysPage() {
     setPollTitle('');
     setPollQuestions([]);
     alert('Poll created ✅');
+    setShowCreateForm(false);
     loadSurveys();
   };
 
