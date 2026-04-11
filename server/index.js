@@ -239,7 +239,7 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
 
 receiver.app.get('/api/users', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
-    const result = await pool.query('SELECT id, slack_workspace_id, name, email, role, join_date, app_role FROM users ORDER BY name');
+    const result = await pool.query('SELECT id, slack_workspace_id, name, email, role, join_date, app_role, survey_channel FROM users ORDER BY name');
     res.json({ users: result.rows });
   } catch (error) {
     console.error(error);
@@ -350,15 +350,27 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
     }
     const survey = surveyResult.rows[0];
 
-    // Insert send record first so it's captured even if some Slack messages fail
+    // Insert send record first so it's captured even if some messages fail
     const sendRecord = await pool.query(
       'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps, reminder_enabled) VALUES ($1, $2, $3, $4, $5) RETURNING id',
       [id, user_ids, deadline || null, JSON.stringify([]), reminder_enabled || false]
     );
     const sendId = sendRecord.rows[0].id;
 
+    // Fetch channel preference for each user
+    const usersResult = await pool.query(
+      'SELECT id, name, email, survey_channel FROM users WHERE id = ANY($1)',
+      [user_ids]
+    );
+    const userMap = {};
+    for (const u of usersResult.rows) userMap[u.id] = u;
+
+    const slackUsers = user_ids.filter(uid => (userMap[uid]?.survey_channel || 'slack') === 'slack');
+    const emailUsers = user_ids.filter(uid => userMap[uid]?.survey_channel === 'email');
+
+    // --- Slack delivery ---
     const messageTimestamps = [];
-    for (const userId of user_ids) {
+    for (const userId of slackUsers) {
       const blocks = buildSurveyBlocks(survey, id);
       try {
         const msg = await app.client.chat.postMessage({
@@ -379,7 +391,58 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
       [JSON.stringify(messageTimestamps), sendId]
     );
 
-    res.json({ sent: messageTimestamps.length });
+    // --- Email delivery ---
+    let emailsSent = 0;
+    let emailWarnings = [];
+    const appUrl = process.env.APP_URL || 'https://koryo-phi.vercel.app';
+    for (const userId of emailUsers) {
+      const user = userMap[userId];
+      if (!user?.email) {
+        emailWarnings.push(`${user?.name || userId}: no email address`);
+        continue;
+      }
+      // Create a unique token for this user+send
+      const tokenResult = await pool.query(
+        'INSERT INTO email_survey_tokens (survey_id, send_id, user_id) VALUES ($1, $2, $3) RETURNING token',
+        [id, sendId, userId]
+      );
+      const token = tokenResult.rows[0].token;
+      const surveyLink = `${appUrl}/survey/${token}`;
+
+      try {
+        await mailer.sendMail({
+          from: `"Koryo" <${process.env.GMAIL_USER}>`,
+          to: user.email,
+          subject: `📝 ${survey.title}`,
+          html: `
+            <div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:32px 24px;background:#f9f9fb;border-radius:12px;">
+              <div style="text-align:center;margin-bottom:24px;">
+                <div style="display:inline-block;background:#111827;border-radius:10px;padding:10px 14px;">
+                  <span style="color:#818CF8;font-size:1.1rem;font-weight:700;letter-spacing:-0.3px;">koryo</span>
+                </div>
+              </div>
+              <h2 style="color:#111827;font-size:1.15rem;margin-bottom:8px;">${survey.title}</h2>
+              <p style="color:#6B7280;font-size:0.9rem;line-height:1.6;margin-bottom:24px;">
+                Hi ${user.name},<br/>Your opinion matters. Click the button below to answer — it only takes a moment.
+                ${deadline ? `<br/><strong>Deadline:</strong> ${new Date(deadline).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}.` : ''}
+              </p>
+              <a href="${surveyLink}" style="display:block;text-align:center;background:#4F46E5;color:white;padding:14px 24px;border-radius:10px;text-decoration:none;font-weight:600;font-size:0.95rem;margin-bottom:24px;">
+                📝 Answer survey
+              </a>
+              <p style="color:#9CA3AF;font-size:0.75rem;text-align:center;">
+                This link is personal and can only be used once. Do not share it with others.
+              </p>
+            </div>
+          `,
+        });
+        emailsSent++;
+      } catch (e) {
+        console.error(`Failed to send email to ${user.email}: ${e.message}`);
+        emailWarnings.push(`${user.name}: email delivery failed`);
+      }
+    }
+
+    res.json({ sent: messageTimestamps.length + emailsSent, slack: messageTimestamps.length, email: emailsSent, warnings: emailWarnings });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: error.message });
@@ -1066,6 +1129,17 @@ receiver.app.put('/api/users/:id/app-role', requireAuth, requireRole('hr_admin')
   }
 });
 
+receiver.app.put('/api/users/:id/survey-channel', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const { survey_channel } = req.body;
+    if (!['slack', 'email'].includes(survey_channel)) return res.status(400).json({ error: 'Invalid channel' });
+    await pool.query('UPDATE users SET survey_channel = $1 WHERE id = $2', [survey_channel, req.params.id]);
+    res.json({ updated: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 receiver.app.put('/api/groups/:id', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
     const { name, member_ids } = req.body;
@@ -1394,6 +1468,72 @@ receiver.app.post('/api/surveys/:id/remind', requireAuth, requireRole('hr_admin'
     res.status(500).json({ error: error.message });
   }
 });
+// Public: get survey data for email token (no auth required)
+receiver.app.get('/api/survey/token/:token', async (req, res) => {
+  try {
+    const { token } = req.params;
+    const tokenResult = await pool.query(
+      'SELECT * FROM email_survey_tokens WHERE token = $1',
+      [token]
+    );
+    if (tokenResult.rows.length === 0) return res.status(404).json({ error: 'Invalid link' });
+    const record = tokenResult.rows[0];
+    if (record.submitted_at) return res.status(410).json({ error: 'Already submitted' });
+
+    const surveyResult = await pool.query('SELECT id, title, questions, survey_type FROM surveys WHERE id = $1', [record.survey_id]);
+    if (surveyResult.rows.length === 0) return res.status(404).json({ error: 'Survey not found' });
+    const survey = surveyResult.rows[0];
+
+    const sendResult = await pool.query('SELECT deadline FROM survey_sends WHERE id = $1', [record.send_id]);
+    const deadline = sendResult.rows[0]?.deadline || null;
+    if (deadline && new Date(deadline) < new Date()) return res.status(410).json({ error: 'Survey closed' });
+
+    res.json({ survey: { id: survey.id, title: survey.title, questions: survey.questions, survey_type: survey.survey_type }, deadline });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Public: submit survey answers via email token (no auth required)
+receiver.app.post('/api/survey/token/:token/submit', async (req, res) => {
+  try {
+    const { token } = req.params;
+    const { answers } = req.body;
+
+    const tokenResult = await pool.query(
+      'SELECT * FROM email_survey_tokens WHERE token = $1',
+      [token]
+    );
+    if (tokenResult.rows.length === 0) return res.status(404).json({ error: 'Invalid link' });
+    const record = tokenResult.rows[0];
+    if (record.submitted_at) return res.status(410).json({ error: 'Already submitted' });
+
+    const sendResult = await pool.query('SELECT deadline FROM survey_sends WHERE id = $1', [record.send_id]);
+    const deadline = sendResult.rows[0]?.deadline || null;
+    if (deadline && new Date(deadline) < new Date()) return res.status(410).json({ error: 'Survey closed' });
+
+    // Save response
+    await pool.query(
+      `INSERT INTO responses (survey_id, user_id, answers, completed)
+       VALUES ($1, $2, $3, true)
+       ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers, completed = true`,
+      [record.survey_id, record.user_id, JSON.stringify(answers)]
+    );
+
+    // Mark token as used
+    await pool.query(
+      'UPDATE email_survey_tokens SET submitted_at = NOW() WHERE token = $1',
+      [token]
+    );
+
+    res.json({ submitted: true });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { id } = req.params;
@@ -1447,6 +1587,19 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
 
 (async () => {
   try {
+    // Ensure email survey columns/tables exist
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS survey_channel VARCHAR(10) DEFAULT 'slack'`);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS email_survey_tokens (
+        token UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        survey_id INTEGER NOT NULL REFERENCES surveys(id) ON DELETE CASCADE,
+        send_id INTEGER NOT NULL REFERENCES survey_sends(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL,
+        submitted_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+
     await app.start(process.env.PORT || 3001);
     console.log('⚡️ Koryo bot corriendo en el puerto 3001');
   } catch (error) {

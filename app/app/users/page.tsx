@@ -12,6 +12,7 @@ export default function UsersPage() {
   const [editingUser, setEditingUser] = useState<string | null>(null);
   const [editData, setEditData] = useState<{join_date: string, role: string}>({ join_date: '', role: '' });
   const [updatingAppRole, setUpdatingAppRole] = useState<string | null>(null);
+  const [updatingChannel, setUpdatingChannel] = useState<string | null>(null);
   const [editingGroup, setEditingGroup] = useState<any | null>(null);
   const [editGroupName, setEditGroupName] = useState('');
   const [editGroupMembers, setEditGroupMembers] = useState<string[]>([]);
@@ -107,6 +108,16 @@ export default function UsersPage() {
     }
   };
 
+  const updateSurveyChannel = async (userId: string, survey_channel: string) => {
+    setUpdatingChannel(userId);
+    try {
+      await api.put(`/api/users/${userId}/survey-channel`, { survey_channel });
+      await loadUsers();
+    } finally {
+      setUpdatingChannel(null);
+    }
+  };
+
   const APP_ROLE_LABELS: Record<string, string> = {
     hr_admin: 'HR Admin',
     polls_creator: 'Polls Creator',
@@ -152,6 +163,7 @@ export default function UsersPage() {
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Email</th>
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Job role</th>
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Access</th>
+                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Survey channel</th>
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Start date</th>
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Actions</th>
                   </tr>
@@ -189,6 +201,53 @@ export default function UsersPage() {
                           <option value="polls_creator">Polls Creator</option>
                           <option value="end_user">End User</option>
                         </select>
+                      </td>
+
+                      {/* Survey channel toggle */}
+                      <td className="p-2">
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => updateSurveyChannel(user.id, 'slack')}
+                            disabled={updatingChannel === user.id}
+                            title="Slack"
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: '6px 0 0 6px',
+                              border: '1px solid #d1d5db',
+                              borderRight: 'none',
+                              fontSize: '12px',
+                              fontWeight: (user.survey_channel || 'slack') === 'slack' ? 700 : 400,
+                              background: (user.survey_channel || 'slack') === 'slack' ? '#4F46E5' : '#f9fafb',
+                              color: (user.survey_channel || 'slack') === 'slack' ? 'white' : '#6b7280',
+                              cursor: 'pointer',
+                              transition: 'all .15s',
+                            }}
+                          >
+                            Slack
+                          </button>
+                          <button
+                            onClick={() => updateSurveyChannel(user.id, 'email')}
+                            disabled={updatingChannel === user.id}
+                            title={user.email ? 'Email' : 'No email address stored'}
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: '0 6px 6px 0',
+                              border: '1px solid #d1d5db',
+                              fontSize: '12px',
+                              fontWeight: user.survey_channel === 'email' ? 700 : 400,
+                              background: user.survey_channel === 'email' ? '#4F46E5' : '#f9fafb',
+                              color: user.survey_channel === 'email' ? 'white' : '#6b7280',
+                              cursor: user.email ? 'pointer' : 'not-allowed',
+                              opacity: user.email ? 1 : 0.5,
+                              transition: 'all .15s',
+                            }}
+                          >
+                            Email
+                          </button>
+                        </div>
+                        {user.survey_channel === 'email' && !user.email && (
+                          <p style={{ color: '#EF4444', fontSize: '10px', marginTop: '2px' }}>⚠ No email</p>
+                        )}
                       </td>
 
                       {editingUser === user.id ? (
