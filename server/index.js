@@ -413,26 +413,57 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
         await mailer.sendMail({
           from: `"Koryo" <${process.env.GMAIL_USER}>`,
           to: user.email,
-          subject: `📝 ${survey.title}`,
+          subject: `💜 ${survey.title} — share your feedback`,
           html: `
-            <div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:32px 24px;background:#f9f9fb;border-radius:12px;">
-              <div style="text-align:center;margin-bottom:24px;">
-                <div style="display:inline-block;background:#111827;border-radius:10px;padding:10px 14px;">
-                  <span style="color:#818CF8;font-size:1.1rem;font-weight:700;letter-spacing:-0.3px;">koryo</span>
+            <!DOCTYPE html>
+            <html>
+            <body style="margin:0;padding:0;background:#eeecfb;">
+            <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:520px;margin:0 auto;padding:40px 16px;">
+              <!-- Logo -->
+              <div style="text-align:center;margin-bottom:32px;">
+                <div style="display:inline-block;background:#111827;border-radius:12px;padding:10px 18px;">
+                  <span style="color:#818CF8;font-size:1.15rem;font-weight:700;letter-spacing:-0.5px;">koryo</span>
                 </div>
               </div>
-              <h2 style="color:#111827;font-size:1.15rem;margin-bottom:8px;">${survey.title}</h2>
-              <p style="color:#6B7280;font-size:0.9rem;line-height:1.6;margin-bottom:24px;">
-                Hi ${user.name},<br/>Your opinion matters. Click the button below to answer — it only takes a moment.
-                ${deadline ? `<br/><strong>Deadline:</strong> ${new Date(deadline).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}.` : ''}
-              </p>
-              <a href="${surveyLink}" style="display:block;text-align:center;background:#4F46E5;color:white;padding:14px 24px;border-radius:10px;text-decoration:none;font-weight:600;font-size:0.95rem;margin-bottom:24px;">
-                📝 Answer survey
-              </a>
-              <p style="color:#9CA3AF;font-size:0.75rem;text-align:center;">
-                This link is personal and can only be used once. Do not share it with others.
+
+              <!-- Card -->
+              <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
+                <!-- Top accent bar -->
+                <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
+
+                <div style="padding:36px 32px 32px;">
+                  <p style="color:#818CF8;font-size:0.78rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;margin:0 0 10px;">New survey for you</p>
+                  <h1 style="color:#111827;font-size:1.3rem;font-weight:700;margin:0 0 16px;line-height:1.3;">${survey.title}</h1>
+
+                  <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
+                    Hi <strong>${user.name}</strong>,
+                  </p>
+                  <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
+                    Your opinion matters to us. This survey only takes a moment — and your feedback makes a real difference.
+                    ${deadline ? `<br/><span style="color:#4F46E5;font-weight:600;">Deadline: ${new Date(deadline).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>` : ''}
+                  </p>
+
+                  <a href="${surveyLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:15px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;letter-spacing:0.01em;">
+                    📝 &nbsp;Answer survey
+                  </a>
+
+                  <div style="margin-top:28px;padding-top:20px;border-top:1px solid #F3F4F6;display:flex;align-items:center;gap:8px;">
+                    <div style="width:28px;height:28px;background:#F5F3FF;border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                      <span style="font-size:13px;">🔒</span>
+                    </div>
+                    <p style="color:#9CA3AF;font-size:0.75rem;margin:0;line-height:1.5;">
+                      This link is personal and single-use. Do not share it with others. Your responses are confidential.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:24px;">
+                Sent by Koryo · Employee Experience
               </p>
             </div>
+            </body>
+            </html>
           `,
         });
         emailsSent++;
@@ -1513,13 +1544,22 @@ receiver.app.post('/api/survey/token/:token/submit', async (req, res) => {
     const deadline = sendResult.rows[0]?.deadline || null;
     if (deadline && new Date(deadline) < new Date()) return res.status(410).json({ error: 'Survey closed' });
 
-    // Save response
-    await pool.query(
-      `INSERT INTO responses (survey_id, user_id, answers, completed)
-       VALUES ($1, $2, $3, true)
-       ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers, completed = true`,
-      [record.survey_id, record.user_id, JSON.stringify(answers)]
+    // Save response (avoid ON CONFLICT to not depend on unique constraint existence)
+    const existing = await pool.query(
+      'SELECT id FROM responses WHERE survey_id = $1 AND user_id = $2',
+      [record.survey_id, record.user_id]
     );
+    if (existing.rows.length > 0) {
+      await pool.query(
+        'UPDATE responses SET answers = $1, completed = true WHERE survey_id = $2 AND user_id = $3',
+        [JSON.stringify(answers), record.survey_id, record.user_id]
+      );
+    } else {
+      await pool.query(
+        'INSERT INTO responses (survey_id, user_id, answers, completed) VALUES ($1, $2, $3, true)',
+        [record.survey_id, record.user_id, JSON.stringify(answers)]
+      );
+    }
 
     // Mark token as used
     await pool.query(

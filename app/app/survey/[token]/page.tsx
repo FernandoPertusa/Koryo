@@ -271,7 +271,10 @@ export default function PublicSurveyPage() {
 const styles: Record<string, React.CSSProperties> = {
   page: {
     minHeight: '100vh',
-    background: '#f3f4f6',
+    backgroundColor: '#eeecfb',
+    backgroundImage: 'radial-gradient(#4F46E5 0.5px, #eeecfb 0.5px)',
+    backgroundSize: '10px 10px',
+    backgroundAttachment: 'fixed',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
