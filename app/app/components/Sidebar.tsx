@@ -117,7 +117,7 @@
     ];
 
     return (
-      <aside style={{ width: '220px', minHeight: '100vh', backgroundColor: dark ? '#0F172A' : '#111827', color: 'white', display: 'flex', flexDirection: 'column', padding: '2rem 1rem', flexShrink: 0, position: 'relative' }}>
+      <aside className="sidebar-desktop" style={{ width: '220px', minHeight: '100vh', backgroundColor: dark ? '#0F172A' : '#111827', color: 'white', flexDirection: 'column', padding: '2rem 1rem', flexShrink: 0, position: 'relative' }}>
         <div style={{ marginBottom: '2.5rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <svg width="32" height="32" viewBox="0 0 36 36" fill="none">

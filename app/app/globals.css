@@ -375,3 +375,90 @@ html[data-theme="dark"][data-pattern="diagonal"] .bg-gray-50,
 html[data-theme="dark"][data-pattern="grid"] .bg-gray-50 {
   background-color: rgba(15, 23, 42, 0.7) !important;
 }
+
+/* ─── Responsive: mobile bottom nav ─── */
+
+/* Sidebar: visible only on desktop */
+.sidebar-desktop {
+  display: flex !important;
+}
+
+/* Bottom nav: visible only on mobile */
+.bottom-nav-mobile {
+  display: none !important;
+}
+
+/* Main content: no bottom padding on desktop */
+.main-content-shell {
+  padding-bottom: 0;
+}
+
+@media (max-width: 767px) {
+  /* Hide sidebar on mobile */
+  .sidebar-desktop {
+    display: none !important;
+  }
+
+  /* Show bottom nav on mobile */
+  .bottom-nav-mobile {
+    display: flex !important;
+  }
+
+  /* Push main content up so bottom nav doesn't overlap */
+  .main-content-shell {
+    padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Page containers: reduce horizontal padding on mobile */
+  .page-container {
+    padding: 16px !important;
+  }
+
+  /* Stat cards: single column on mobile */
+  .stat-cards-row {
+    grid-template-columns: 1fr !important;
+    gap: 10px !important;
+  }
+
+  /* Tables: horizontal scroll on mobile */
+  .table-scroll-mobile {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Survey/results panels: reduce inner padding */
+  .panel-padding-mobile {
+    padding: 16px !important;
+  }
+}
+
+/* Bottom nav settings sheet backdrop */
+.bottom-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: 49;
+  animation: fadeIn 0.2s ease;
+}
+
+/* Bottom nav settings sheet */
+.bottom-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  border-radius: 20px 20px 0 0;
+  animation: slideUp 0.25s cubic-bezier(0.32, 0.72, 0, 1);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes slideUp {
+  from { transform: translateY(100%); }
+  to   { transform: translateY(0); }
+}

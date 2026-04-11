@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 import Sidebar from './Sidebar';
+import BottomNav from './BottomNav';
 
 export default function AuthShell({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -27,10 +28,20 @@ export default function AuthShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
+      {/* Sidebar: hidden on mobile via CSS class */}
       <Sidebar />
-      <main id="main-content" style={{ flex: 1, overflowY: 'auto', height: '100%' }}>
+
+      {/* Main content: extra bottom padding on mobile so bottom nav doesn't overlap */}
+      <main
+        id="main-content"
+        className="main-content-shell"
+        style={{ flex: 1, overflowY: 'auto', height: '100%' }}
+      >
         {children}
       </main>
+
+      {/* Bottom nav: only visible on mobile via CSS class */}
+      <BottomNav />
     </div>
   );
 }
