@@ -1943,7 +1943,6 @@ receiver.app.post('/api/stripe/checkout', requireAuth, requireRole('hr_admin'), 
       sessionParams.customer = workspace.stripe_customer_id;
     } else {
       sessionParams.customer_email = req.user.email || undefined;
-      sessionParams.customer_creation = 'always';
     }
 
     const session = await stripe.checkout.sessions.create(sessionParams);
