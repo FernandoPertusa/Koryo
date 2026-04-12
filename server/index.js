@@ -309,12 +309,12 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
           const hash  = email ? await bcrypt.hash(email, 10) : null;
           await pool.query(`
             INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id)
-            VALUES ($1, $2, $3, $4, $5, 'hr_admin', $2)
+            VALUES ($1, $2, $3, $4, $5, 'hr_admin', $6)
             ON CONFLICT (id) DO UPDATE SET
               name         = EXCLUDED.name,
-              workspace_id = $2,
+              workspace_id = EXCLUDED.workspace_id,
               app_role     = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
-          `, [userId, teamId, u.real_name, email, hash]);
+          `, [userId, teamId, u.real_name, email, hash, teamId]);
         }
       } catch (e) {
         console.error('Could not fetch installer user info:', e.message);
