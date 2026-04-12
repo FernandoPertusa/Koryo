@@ -381,6 +381,27 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
   }
 });
 
+// Trial status for current workspace
+receiver.app.get('/api/workspace/trial', requireAuth, async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.json({ plan: 'unknown', daysLeft: null });
+    const result = await masterPool.query(
+      'SELECT plan, trial_ends_at FROM workspaces WHERE slack_team_id = $1',
+      [workspaceId]
+    );
+    if (!result.rows[0]) return res.json({ plan: 'unknown', daysLeft: null });
+    const { plan, trial_ends_at } = result.rows[0];
+    const daysLeft = trial_ends_at
+      ? Math.max(0, Math.ceil((new Date(trial_ends_at) - new Date()) / (1000 * 60 * 60 * 24)))
+      : null;
+    const expired = daysLeft !== null && daysLeft <= 0;
+    res.json({ plan, daysLeft, expired, trial_ends_at });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // "Add to Slack" install URL helper
 receiver.app.get('/api/slack/install-url', (req, res) => {
   const scopes = [

@@ -4,6 +4,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 import Sidebar from './Sidebar';
 import BottomNav from './BottomNav';
+import TrialBanner from './TrialBanner';
 
 export default function AuthShell({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -35,8 +36,9 @@ export default function AuthShell({ children }: { children: React.ReactNode }) {
       <main
         id="main-content"
         className="main-content-shell"
-        style={{ flex: 1, overflowY: 'auto', height: '100%' }}
+        style={{ flex: 1, overflowY: 'auto', height: '100%', display: 'flex', flexDirection: 'column' }}
       >
+        <TrialBanner />
         {children}
       </main>
 
