@@ -19,7 +19,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.redirect(`${origin}/login?error=slack_provision_failed`);
     }
 
-    return NextResponse.redirect(`${origin}/login?installed=1&team=${encodeURIComponent(data.team?.name || '')}`);
+    return NextResponse.redirect(`${origin}/install-success?team=${encodeURIComponent(data.team?.name || '')}`);
   } catch (err) {
     console.error('OAuth callback error:', err);
     return NextResponse.redirect(`${origin}/login?error=slack_oauth_failed`);

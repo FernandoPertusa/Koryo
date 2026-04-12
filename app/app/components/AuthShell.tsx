@@ -9,7 +9,7 @@ export default function AuthShell({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
-  const isPublicPage = pathname === '/login' || pathname === '/reset-password' || pathname.startsWith('/survey/');
+  const isPublicPage = pathname === '/login' || pathname === '/reset-password' || pathname.startsWith('/survey/') || pathname === '/install-success';
 
   useEffect(() => {
     if (loading) return;
