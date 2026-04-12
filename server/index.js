@@ -6,6 +6,51 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const crypto = require('crypto');
+const masterPool = require('./db-master');
+
+// Encryption key derived from JWT_SECRET — no extra env var needed
+const ENCRYPTION_KEY = crypto.scryptSync(
+  process.env.JWT_SECRET || 'koryo-dev-secret',
+  'koryo-enc-salt-v1',
+  32
+);
+
+function encrypt(text) {
+  const iv = crypto.randomBytes(16);
+  const cipher = crypto.createCipheriv('aes-256-cbc', ENCRYPTION_KEY, iv);
+  const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+  return iv.toString('hex') + ':' + encrypted.toString('hex');
+}
+
+function decrypt(text) {
+  try {
+    const [ivHex, encHex] = text.split(':');
+    if (!ivHex || !encHex) return text; // not encrypted (legacy), return as-is
+    const decipher = crypto.createDecipheriv('aes-256-cbc', ENCRYPTION_KEY, Buffer.from(ivHex, 'hex'));
+    const decrypted = Buffer.concat([decipher.update(Buffer.from(encHex, 'hex')), decipher.final()]);
+    return decrypted.toString('utf8');
+  } catch {
+    return text; // fallback for unencrypted legacy tokens
+  }
+}
+
+// Bot token cache for setInterval (avoids master DB lookup on every tick)
+const botTokenCache = new Map();
+async function getBotToken(workspaceId) {
+  if (!workspaceId) return process.env.SLACK_BOT_TOKEN;
+  if (botTokenCache.has(workspaceId)) return botTokenCache.get(workspaceId);
+  try {
+    const res = await masterPool.query(
+      'SELECT bot_token FROM workspaces WHERE slack_team_id = $1', [workspaceId]
+    );
+    const token = res.rows[0] ? decrypt(res.rows[0].bot_token) : process.env.SLACK_BOT_TOKEN;
+    botTokenCache.set(workspaceId, token);
+    setTimeout(() => botTokenCache.delete(workspaceId), 300_000); // cache 5 min
+    return token;
+  } catch {
+    return process.env.SLACK_BOT_TOKEN;
+  }
+}
 
 const mailer = nodemailer.createTransport({
   service: 'gmail',
@@ -27,7 +72,7 @@ function safeParseJSON(str, fallback = {}) {
 
 function createToken(user) {
   return jwt.sign(
-    { id: user.id, email: user.email, app_role: user.app_role },
+    { id: user.id, email: user.email, app_role: user.app_role, slack_team_id: user.slack_workspace_id },
     JWT_SECRET,
     { expiresIn: '7d' }
   );
@@ -38,6 +83,7 @@ function requireAuth(req, res, next) {
   if (!auth || !auth.startsWith('Bearer ')) return res.status(401).json({ error: 'Unauthorized' });
   try {
     req.user = jwt.verify(auth.slice(7), JWT_SECRET);
+    req.workspaceId = req.user.slack_team_id || null;
     next();
   } catch {
     res.status(401).json({ error: 'Invalid or expired token' });
@@ -198,9 +244,107 @@ receiver.app.post('/api/auth/reset-password', async (req, res) => {
   }
 });
 
+// ─── Multi-tenant: provision a new workspace ────────────────────────────────
+async function provisionWorkspace({ teamId, teamName, botToken }) {
+  await masterPool.query(`
+    INSERT INTO workspaces (slack_team_id, team_name, bot_token, plan, trial_ends_at)
+    VALUES ($1, $2, $3, 'trial', NOW() + INTERVAL '14 days')
+    ON CONFLICT (slack_team_id) DO UPDATE SET
+      team_name = EXCLUDED.team_name,
+      bot_token  = EXCLUDED.bot_token
+  `, [teamId, teamName, encrypt(botToken)]);
+  botTokenCache.delete(teamId); // invalidate cache after token change
+}
+
+// OAuth install callback — called by Next.js /api/slack/oauth/callback
+receiver.app.get('/api/slack/oauth', async (req, res) => {
+  try {
+    const { code } = req.query;
+    if (!code) return res.status(400).json({ error: 'Missing code' });
+
+    const params = new URLSearchParams({
+      client_id:     process.env.SLACK_CLIENT_ID,
+      client_secret: process.env.SLACK_CLIENT_SECRET,
+      code,
+      redirect_uri: `${process.env.APP_URL}/api/slack/oauth/callback`,
+    });
+
+    const slackRes = await fetch('https://slack.com/api/oauth.v2.access', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+    });
+    const data = await slackRes.json();
+
+    if (!data.ok) {
+      console.error('Slack OAuth error:', data.error);
+      return res.status(400).json({ error: data.error });
+    }
+
+    const teamId   = data.team.id;
+    const teamName = data.team.name;
+    const botToken = data.access_token;
+
+    // Register workspace in master DB
+    await provisionWorkspace({ teamId, teamName, botToken });
+
+    // Ensure workspace_id column exists (idempotent — already done at startup for existing DBs)
+    const tables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
+    for (const t of tables) {
+      await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
+    }
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
+
+    // Find or create the installer as hr_admin
+    if (data.authed_user?.id) {
+      const userId = data.authed_user.id;
+      try {
+        const userRes = await fetch(`https://slack.com/api/users.info?user=${userId}`, {
+          headers: { Authorization: `Bearer ${botToken}` },
+        });
+        const userInfo = await userRes.json();
+        if (userInfo.ok) {
+          const u = userInfo.user;
+          const email = u.profile?.email || null;
+          const hash  = email ? await bcrypt.hash(email, 10) : null;
+          await pool.query(`
+            INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id)
+            VALUES ($1, $2, $3, $4, $5, 'hr_admin', $2)
+            ON CONFLICT (id) DO UPDATE SET
+              name         = EXCLUDED.name,
+              workspace_id = $2,
+              app_role     = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
+          `, [userId, teamId, u.real_name, email, hash]);
+        }
+      } catch (e) {
+        console.error('Could not fetch installer user info:', e.message);
+      }
+    }
+
+    res.json({ success: true, team: { id: teamId, name: teamName } });
+  } catch (error) {
+    console.error('OAuth provision error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// "Add to Slack" install URL helper
+receiver.app.get('/api/slack/install-url', (req, res) => {
+  const scopes = [
+    'chat:write', 'users:read', 'users:read.email',
+    'im:history', 'mpim:history',
+  ].join(',');
+  const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${scopes}&redirect_uri=${encodeURIComponent(`${process.env.APP_URL}/api/slack/oauth/callback`)}`;
+  res.json({ url });
+});
+
 receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
-    const result = await app.client.users.list({ token: process.env.SLACK_BOT_TOKEN });
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+
+    const botToken = await getBotToken(workspaceId);
+    const result = await app.client.users.list({ token: botToken });
     const users = result.members.filter(u => !u.is_bot && !u.deleted);
 
     if (users.length === 0) return res.json({ synced: 0 });
@@ -210,7 +354,7 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
     for (const user of users) {
       const email = user.profile?.email || null;
       const hash = email ? await bcrypt.hash(email, 10) : null;
-      userData.push([user.id, user.team_id, user.real_name, email, hash]);
+      userData.push([user.id, user.team_id, user.real_name, email, hash, user.team_id]);
     }
 
     // Batch INSERT in chunks of 1000 to stay within PostgreSQL parameter limits
@@ -218,13 +362,14 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
     for (let i = 0; i < userData.length; i += CHUNK_SIZE) {
       const chunk = userData.slice(i, i + CHUNK_SIZE);
       const placeholders = chunk.map((_, j) => {
-        const base = j * 5;
-        return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5})`;
+        const base = j * 6;
+        return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6})`;
       }).join(', ');
       await pool.query(
-        `INSERT INTO users (id, slack_workspace_id, name, email, password_hash)
+        `INSERT INTO users (id, slack_workspace_id, name, email, password_hash, workspace_id)
          VALUES ${placeholders}
          ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email,
+           workspace_id = EXCLUDED.workspace_id,
            password_hash = COALESCE(users.password_hash, EXCLUDED.password_hash)`,
         chunk.flat()
       );
@@ -239,7 +384,12 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
 
 receiver.app.get('/api/users', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
-    const result = await pool.query('SELECT id, slack_workspace_id, name, email, role, join_date, app_role, survey_channel FROM users ORDER BY name');
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    const result = await pool.query(
+      'SELECT id, slack_workspace_id, name, email, role, join_date, app_role, survey_channel FROM users WHERE workspace_id = $1 ORDER BY name',
+      [workspaceId]
+    );
     res.json({ users: result.rows });
   } catch (error) {
     console.error(error);
@@ -249,25 +399,10 @@ receiver.app.get('/api/users', requireAuth, requireRole('hr_admin'), async (req,
 
 receiver.app.get('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { search } = req.query;
-    let query = `
-      SELECT s.*,
-        (SELECT COUNT(*)::int FROM survey_sends WHERE survey_id = s.id) AS send_count,
-        ls.deadline AS last_deadline,
-        ls.reminder_enabled AS last_reminder_enabled,
-        ls.sent_at AS last_sent_at,
-        ls.user_ids AS last_user_ids
-      FROM surveys s
-      LEFT JOIN LATERAL (
-        SELECT deadline, reminder_enabled, sent_at, user_ids
-        FROM survey_sends
-        WHERE survey_id = s.id
-        ORDER BY sent_at DESC
-        LIMIT 1
-      ) ls ON true
-      ORDER BY s.created_at DESC
-    `;
-    let params = [];
+    let query, params;
     if (search) {
       query = `
         SELECT s.*,
@@ -279,15 +414,29 @@ receiver.app.get('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cre
         FROM surveys s
         LEFT JOIN LATERAL (
           SELECT deadline, reminder_enabled, sent_at, user_ids
-          FROM survey_sends
-          WHERE survey_id = s.id
-          ORDER BY sent_at DESC
-          LIMIT 1
+          FROM survey_sends WHERE survey_id = s.id ORDER BY sent_at DESC LIMIT 1
         ) ls ON true
-        WHERE LOWER(s.title) LIKE $1 OR s.id::text = $1
+        WHERE s.workspace_id = $1 AND (LOWER(s.title) LIKE $2 OR s.id::text = $2)
         ORDER BY s.created_at DESC
       `;
-      params = [`%${search.toLowerCase()}%`];
+      params = [workspaceId, `%${search.toLowerCase()}%`];
+    } else {
+      query = `
+        SELECT s.*,
+          (SELECT COUNT(*)::int FROM survey_sends WHERE survey_id = s.id) AS send_count,
+          ls.deadline AS last_deadline,
+          ls.reminder_enabled AS last_reminder_enabled,
+          ls.sent_at AS last_sent_at,
+          ls.user_ids AS last_user_ids
+        FROM surveys s
+        LEFT JOIN LATERAL (
+          SELECT deadline, reminder_enabled, sent_at, user_ids
+          FROM survey_sends WHERE survey_id = s.id ORDER BY sent_at DESC LIMIT 1
+        ) ls ON true
+        WHERE s.workspace_id = $1
+        ORDER BY s.created_at DESC
+      `;
+      params = [workspaceId];
     }
     const result = await pool.query(query, params);
     res.json({ surveys: result.rows });
@@ -299,7 +448,8 @@ receiver.app.get('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cre
 
 receiver.app.get('/api/surveys/with-stats', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
-    // Single query using LATERAL JOINs — eliminates N+1 (was 2N+1 queries)
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const result = await pool.query(`
       SELECT s.*,
         ls.sent_at AS last_sent_at,
@@ -307,19 +457,16 @@ receiver.app.get('/api/surveys/with-stats', requireAuth, requireRole('hr_admin',
         COALESCE(r.response_count, 0) AS response_count
       FROM surveys s
       LEFT JOIN LATERAL (
-        SELECT sent_at, user_ids
-        FROM survey_sends
-        WHERE survey_id = s.id
-        ORDER BY sent_at DESC
-        LIMIT 1
+        SELECT sent_at, user_ids FROM survey_sends
+        WHERE survey_id = s.id ORDER BY sent_at DESC LIMIT 1
       ) ls ON true
       LEFT JOIN LATERAL (
         SELECT COUNT(DISTINCT user_id)::int AS response_count
-        FROM responses
-        WHERE survey_id = s.id AND completed = true
+        FROM responses WHERE survey_id = s.id AND completed = true
       ) r ON true
+      WHERE s.workspace_id = $1
       ORDER BY s.created_at DESC
-    `);
+    `, [workspaceId]);
     res.json({ surveys: result.rows });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -328,10 +475,12 @@ receiver.app.get('/api/surveys/with-stats', requireAuth, requireRole('hr_admin',
 
 receiver.app.post('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { title, questions, survey_type } = req.body;
     const result = await pool.query(
-      'INSERT INTO surveys (title, questions, survey_type) VALUES ($1, $2, $3) RETURNING id',
-      [title, JSON.stringify(questions), survey_type || 'engagement']
+      'INSERT INTO surveys (title, questions, survey_type, workspace_id) VALUES ($1, $2, $3, $4) RETURNING id',
+      [title, JSON.stringify(questions), survey_type || 'engagement', workspaceId]
     );
     res.json({ id: result.rows[0].id });
   } catch (error) {
@@ -342,9 +491,11 @@ receiver.app.post('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cr
 
 receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { id } = req.params;
     const { user_ids, deadline, reminder_enabled } = req.body;
-    const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [id]);
+    const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [id, workspaceId]);
     if (surveyResult.rows.length === 0) {
       return res.status(404).json({ error: 'Survey not found' });
     }
@@ -352,8 +503,8 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
 
     // Insert send record first so it's captured even if some messages fail
     const sendRecord = await pool.query(
-      'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps, reminder_enabled) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-      [id, user_ids, deadline || null, JSON.stringify([]), reminder_enabled || false]
+      'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps, reminder_enabled, workspace_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+      [id, user_ids, deadline || null, JSON.stringify([]), reminder_enabled || false, workspaceId]
     );
     const sendId = sendRecord.rows[0].id;
 
@@ -369,12 +520,13 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
     const emailUsers = user_ids.filter(uid => userMap[uid]?.survey_channel === 'email');
 
     // --- Slack delivery ---
+    const botToken = await getBotToken(workspaceId);
     const messageTimestamps = [];
     for (const userId of slackUsers) {
       const blocks = buildSurveyBlocks(survey, id);
       try {
         const msg = await app.client.chat.postMessage({
-          token: process.env.SLACK_BOT_TOKEN,
+          token: botToken,
           channel: userId,
           text: survey.title,
           blocks,
@@ -482,8 +634,10 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
 
 receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { id } = req.params;
-    const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [id]);
+    const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [id, workspaceId]);
     if (surveyResult.rows.length === 0) {
       return res.status(404).json({ error: 'Survey not found' });
     }
@@ -660,8 +814,16 @@ function readStateAnswers(stateValues) {
 }
 
 const app = new App({
-  token: process.env.SLACK_BOT_TOKEN,
   signingSecret: process.env.SLACK_SIGNING_SECRET,
+  authorize: async ({ teamId }) => {
+    try {
+      const res = await masterPool.query(
+        'SELECT bot_token FROM workspaces WHERE slack_team_id = $1', [teamId]
+      );
+      if (res.rows[0]) return { botToken: decrypt(res.rows[0].bot_token) };
+    } catch { /* table may not exist on first boot */ }
+    return { botToken: process.env.SLACK_BOT_TOKEN };
+  },
   receiver,
 });
 
@@ -673,7 +835,8 @@ app.action('open_survey_modal', async ({ ack, body, action, client }) => {
   await ack();
   const surveyId = action.value;
   const userId = body.user.id;
-  const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
+  const workspaceId = body.team?.id;
+  const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [surveyId, workspaceId]);
   if (surveyResult.rows.length === 0) return;
   const survey = surveyResult.rows[0];
 
@@ -726,6 +889,7 @@ app.view({ callback_id: /^survey_modal_/, type: 'view_closed' }, async ({ ack, v
   const meta = safeParseJSON(view.private_metadata);
   const { surveyId, answers: savedAnswers = {} } = meta;
   const userId = body.user.id;
+  const workspaceId = body.team?.id;
 
   // Merge saved answers (from private_metadata) with any current-page state values
   const currentAnswers = { ...savedAnswers, ...readStateAnswers(view.state?.values) };
@@ -733,19 +897,22 @@ app.view({ callback_id: /^survey_modal_/, type: 'view_closed' }, async ({ ack, v
   if (Object.keys(currentAnswers).length === 0) return;
 
   await pool.query(
-    `INSERT INTO responses (survey_id, user_id, answers, completed) VALUES ($1, $2, $3, false) ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
-    [surveyId, userId, JSON.stringify(currentAnswers)]
+    `INSERT INTO responses (survey_id, user_id, answers, completed, workspace_id)
+     VALUES ($1, $2, $3, false, $4)
+     ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
+    [surveyId, userId, JSON.stringify(currentAnswers), workspaceId]
   );
 });
 
 app.action(/^prev_page_/, async ({ action, ack, body, client }) => {
   await ack();
   const surveyId = action.action_id.replace('prev_page_', '');
+  const workspaceId = body.team?.id;
   const meta = safeParseJSON(body.view.private_metadata);
   const { page, totalPages, answers: savedAnswers, userComments } = meta;
   const prevPage = page - 1;
 
-  const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
+  const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [surveyId, workspaceId]);
   const survey = surveyResult.rows[0];
   const blocks = buildPageBlocks(survey, surveyId, prevPage, totalPages, savedAnswers, userComments || {});
   const newMeta = JSON.stringify({ page: prevPage, surveyId, totalPages, answers: savedAnswers, userComments: userComments || {} });
@@ -771,17 +938,18 @@ app.action(/^delete_comment_inline_/, async ({ action, ack, body, client }) => {
   const surveyId = parts[0];
   const questionIndex = parseInt(parts[1]);
   const userId = body.user.id;
+  const workspaceId = body.team?.id;
 
   await pool.query(
-    'DELETE FROM response_comments WHERE survey_id = $1 AND user_id = $2 AND question_index = $3',
-    [surveyId, userId, questionIndex]
+    'DELETE FROM response_comments WHERE survey_id = $1 AND user_id = $2 AND question_index = $3 AND workspace_id = $4',
+    [surveyId, userId, questionIndex, workspaceId]
   );
 
   const meta = safeParseJSON(body.view.private_metadata);
   const { page, totalPages, answers: savedAnswers } = meta;
   const currentAnswers = { ...savedAnswers, ...readStateAnswers(body.view.state?.values) };
 
-  const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
+  const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [surveyId, workspaceId]);
   const survey = surveyResult.rows[0];
   const commentsResult = await pool.query(
     'SELECT question_index FROM response_comments WHERE survey_id = $1 AND user_id = $2',
@@ -813,10 +981,11 @@ app.action(/^add_comment_/, async ({ action, ack, body, client }) => {
   const questionIndex = parseInt(action.action_id.replace('add_comment_', ''));
   const surveyId = action.value;
   const userId = body.user.id;
+  const workspaceId = body.team?.id;
 
   const existing = await pool.query(
-    'SELECT comment FROM response_comments WHERE survey_id = $1 AND user_id = $2 AND question_index = $3',
-    [surveyId, userId, questionIndex]
+    'SELECT comment FROM response_comments WHERE survey_id = $1 AND user_id = $2 AND question_index = $3 AND workspace_id = $4',
+    [surveyId, userId, questionIndex, workspaceId]
   );
   const currentComment = existing.rows[0]?.comment || '';
   const hasComment = !!existing.rows[0];
@@ -879,14 +1048,15 @@ app.view(/^comment_modal_/, async ({ ack, view, body, client }) => {
   const surveyId = parts[0];
   const questionIndex = parseInt(parts[1]);
   const userId = body.user.id;
+  const workspaceId = body.team?.id;
   const commentText = view.state.values.comment_block.comment_input.value;
 
   await pool.query(
-    `INSERT INTO response_comments (survey_id, user_id, question_index, comment)
-     VALUES ($1, $2, $3, $4)
+    `INSERT INTO response_comments (survey_id, user_id, question_index, comment, workspace_id)
+     VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (survey_id, user_id, question_index)
      DO UPDATE SET comment = $4`,
-    [surveyId, userId, questionIndex, commentText]
+    [surveyId, userId, questionIndex, commentText, workspaceId]
   );
 
   try {
@@ -894,11 +1064,11 @@ app.view(/^comment_modal_/, async ({ ack, view, body, client }) => {
     const { surveyViewId, surveyMeta } = meta;
     if (surveyViewId && surveyMeta) {
       const { page, totalPages, answers: savedAnswers } = surveyMeta;
-      const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
+      const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [surveyId, workspaceId]);
       const survey = surveyResult.rows[0];
       const commentsResult = await pool.query(
-        'SELECT question_index FROM response_comments WHERE survey_id = $1 AND user_id = $2',
-        [surveyId, userId]
+        'SELECT question_index FROM response_comments WHERE survey_id = $1 AND user_id = $2 AND workspace_id = $3',
+        [surveyId, userId, workspaceId]
       );
       const userComments = {};
       commentsResult.rows.forEach(r => { userComments[r.question_index] = true; });
@@ -929,10 +1099,11 @@ app.action(/^delete_comment_/, async ({ action, ack, body, client }) => {
   const surveyId = parts[0];
   const questionIndex = parseInt(parts[1]);
   const userId = body.user.id;
+  const workspaceId = body.team?.id;
 
   await pool.query(
-    'DELETE FROM response_comments WHERE survey_id = $1 AND user_id = $2 AND question_index = $3',
-    [surveyId, userId, questionIndex]
+    'DELETE FROM response_comments WHERE survey_id = $1 AND user_id = $2 AND question_index = $3 AND workspace_id = $4',
+    [surveyId, userId, questionIndex, workspaceId]
   );
 
   await client.views.update({
@@ -950,11 +1121,11 @@ app.action(/^delete_comment_/, async ({ action, ack, body, client }) => {
     const { surveyViewId, surveyMeta } = meta;
     if (surveyViewId && surveyMeta) {
       const { page, totalPages, answers: savedAnswers } = surveyMeta;
-      const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
+      const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [surveyId, workspaceId]);
       const survey = surveyResult.rows[0];
       const commentsResult = await pool.query(
-        'SELECT question_index FROM response_comments WHERE survey_id = $1 AND user_id = $2',
-        [surveyId, userId]
+        'SELECT question_index FROM response_comments WHERE survey_id = $1 AND user_id = $2 AND workspace_id = $3',
+        [surveyId, userId, workspaceId]
       );
       const userComments = {};
       commentsResult.rows.forEach(r => { userComments[r.question_index] = true; });
@@ -983,6 +1154,7 @@ app.view(/^poll_modal_/, async ({ ack, view, body, client }) => {
   await ack();
   const surveyId = view.callback_id.replace('poll_modal_', '');
   const userId = body.user.id;
+  const workspaceId = body.team?.id;
 
   const answers = {};
   for (const [, blockValues] of Object.entries(view.state.values)) {
@@ -996,8 +1168,8 @@ app.view(/^poll_modal_/, async ({ ack, view, body, client }) => {
   }
 
   await pool.query(
-    `INSERT INTO responses (survey_id, user_id, answers) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-    [surveyId, userId, JSON.stringify(answers)]
+    `INSERT INTO responses (survey_id, user_id, answers, workspace_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+    [surveyId, userId, JSON.stringify(answers), workspaceId]
   );
 
   try {
@@ -1025,22 +1197,23 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
   const { page = 0, totalPages = 1, answers: savedAnswers = {}, userComments = {} } = meta;
   const surveyId = view.callback_id.replace('survey_modal_', '');
   const userId = body.user.id;
+  const workspaceId = body.team?.id;
 
   const currentAnswers = { ...savedAnswers, ...readStateAnswers(view.state.values) };
   const nextPage = page + 1;
 
   if (nextPage < totalPages) {
-    const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1', [surveyId]);
+    const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [surveyId, workspaceId]);
     const survey = surveyResult.rows[0];
     const blocks = buildPageBlocks(survey, surveyId, nextPage, totalPages, currentAnswers, userComments);
     const newMeta = JSON.stringify({ page: nextPage, surveyId, totalPages, answers: currentAnswers, userComments });
 
     // Save partial answers so they're not lost if the user closes the modal
     await pool.query(
-      `INSERT INTO responses (survey_id, user_id, answers, completed)
-       VALUES ($1, $2, $3, false)
+      `INSERT INTO responses (survey_id, user_id, answers, completed, workspace_id)
+       VALUES ($1, $2, $3, false, $4)
        ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
-      [surveyId, userId, JSON.stringify(currentAnswers)]
+      [surveyId, userId, JSON.stringify(currentAnswers), workspaceId]
     );
 
     await ack({
@@ -1062,10 +1235,10 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
   await ack();
 
   await pool.query(
-    `INSERT INTO responses (survey_id, user_id, answers, completed)
-     VALUES ($1, $2, $3, true)
+    `INSERT INTO responses (survey_id, user_id, answers, completed, workspace_id)
+     VALUES ($1, $2, $3, true, $4)
      ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers, completed = true`,
-    [surveyId, userId, JSON.stringify(currentAnswers)]
+    [surveyId, userId, JSON.stringify(currentAnswers), workspaceId]
   );
 
   // Borrar el mensaje DM original
@@ -1096,7 +1269,9 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
 
 receiver.app.get("/api/groups", requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
-    const result = await pool.query("SELECT * FROM groups ORDER BY name");
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    const result = await pool.query("SELECT * FROM groups WHERE workspace_id = $1 ORDER BY name", [workspaceId]);
     res.json({ groups: result.rows });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -1105,10 +1280,12 @@ receiver.app.get("/api/groups", requireAuth, requireRole('hr_admin'), async (req
 
 receiver.app.post("/api/groups", requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { name, member_ids } = req.body;
     const result = await pool.query(
-      "INSERT INTO groups (name, member_ids) VALUES ($1, $2) RETURNING *",
-      [name, member_ids]
+      "INSERT INTO groups (name, member_ids, workspace_id) VALUES ($1, $2, $3) RETURNING *",
+      [name, member_ids, workspaceId]
     );
     res.json(result.rows[0]);
   } catch (error) {
@@ -1118,7 +1295,9 @@ receiver.app.post("/api/groups", requireAuth, requireRole('hr_admin'), async (re
 
 receiver.app.delete('/api/surveys/:id', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
-    await pool.query('DELETE FROM surveys WHERE id = $1', [req.params.id]);
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    await pool.query('DELETE FROM surveys WHERE id = $1 AND workspace_id = $2', [req.params.id, workspaceId]);
     res.json({ deleted: true });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -1127,7 +1306,9 @@ receiver.app.delete('/api/surveys/:id', requireAuth, requireRole('hr_admin', 'po
 
 receiver.app.delete("/api/groups/:id", requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
-    await pool.query("DELETE FROM groups WHERE id = $1", [req.params.id]);
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    await pool.query("DELETE FROM groups WHERE id = $1 AND workspace_id = $2", [req.params.id, workspaceId]);
     res.json({ deleted: true });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -1136,11 +1317,13 @@ receiver.app.delete("/api/groups/:id", requireAuth, requireRole('hr_admin'), asy
 
 receiver.app.put('/api/users/:id', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { id } = req.params;
     const { join_date, role } = req.body;
     await pool.query(
-      'UPDATE users SET join_date = $1, role = $2 WHERE id = $3',
-      [join_date || null, role || null, id]
+      'UPDATE users SET join_date = $1, role = $2 WHERE id = $3 AND workspace_id = $4',
+      [join_date || null, role || null, id, workspaceId]
     );
     res.json({ updated: true });
   } catch (error) {
@@ -1150,10 +1333,12 @@ receiver.app.put('/api/users/:id', requireAuth, requireRole('hr_admin'), async (
 
 receiver.app.put('/api/users/:id/app-role', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { app_role } = req.body;
     const valid = ['hr_admin', 'polls_creator', 'end_user'];
     if (!valid.includes(app_role)) return res.status(400).json({ error: 'Invalid role' });
-    await pool.query('UPDATE users SET app_role = $1 WHERE id = $2', [app_role, req.params.id]);
+    await pool.query('UPDATE users SET app_role = $1 WHERE id = $2 AND workspace_id = $3', [app_role, req.params.id, workspaceId]);
     res.json({ updated: true });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -1162,9 +1347,11 @@ receiver.app.put('/api/users/:id/app-role', requireAuth, requireRole('hr_admin')
 
 receiver.app.put('/api/users/:id/survey-channel', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { survey_channel } = req.body;
     if (!['slack', 'email'].includes(survey_channel)) return res.status(400).json({ error: 'Invalid channel' });
-    await pool.query('UPDATE users SET survey_channel = $1 WHERE id = $2', [survey_channel, req.params.id]);
+    await pool.query('UPDATE users SET survey_channel = $1 WHERE id = $2 AND workspace_id = $3', [survey_channel, req.params.id, workspaceId]);
     res.json({ updated: true });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -1173,10 +1360,12 @@ receiver.app.put('/api/users/:id/survey-channel', requireAuth, requireRole('hr_a
 
 receiver.app.put('/api/groups/:id', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { name, member_ids } = req.body;
     const result = await pool.query(
-      'UPDATE groups SET name = $1, member_ids = $2 WHERE id = $3 RETURNING *',
-      [name, member_ids, req.params.id]
+      'UPDATE groups SET name = $1, member_ids = $2 WHERE id = $3 AND workspace_id = $4 RETURNING *',
+      [name, member_ids, req.params.id, workspaceId]
     );
     res.json(result.rows[0]);
   } catch (error) {
@@ -1186,9 +1375,11 @@ receiver.app.put('/api/groups/:id', requireAuth, requireRole('hr_admin'), async 
 
 receiver.app.get('/api/surveys/:id/sends', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const result = await pool.query(
-      'SELECT * FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC',
-      [req.params.id]
+      'SELECT * FROM survey_sends WHERE survey_id = $1 AND workspace_id = $2 ORDER BY sent_at DESC',
+      [req.params.id, workspaceId]
     );
     res.json({ sends: result.rows });
   } catch (error) {
@@ -1265,12 +1456,14 @@ Respond ONLY with valid JSON, no markdown, no explanation:
 
 receiver.app.post('/api/surveys/:id/clone', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
-    const original = await pool.query('SELECT * FROM surveys WHERE id = $1', [req.params.id]);
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    const original = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [req.params.id, workspaceId]);
     if (original.rows.length === 0) return res.status(404).json({ error: 'Survey not found' });
     const s = original.rows[0];
     const clone = await pool.query(
-      'INSERT INTO surveys (title, questions) VALUES ($1, $2) RETURNING *',
-      [req.body.title || `Copy of ${s.title}`, JSON.stringify(s.questions)]
+      'INSERT INTO surveys (title, questions, survey_type, workspace_id) VALUES ($1, $2, $3, $4) RETURNING *',
+      [req.body.title || `Copy of ${s.title}`, JSON.stringify(s.questions), s.survey_type || 'engagement', workspaceId]
     );
     res.json({ survey: clone.rows[0] });
   } catch (error) {
@@ -1306,10 +1499,11 @@ async function processExpiredDeadlines() {
   for (const send of expired.rows) {
     const timestamps = send.message_timestamps || [];
     const respondedUsers = respondedMap.get(send.survey_id) || new Set();
+    const botToken = await getBotToken(send.workspace_id);
     for (const { userId, ts, channel } of timestamps) {
       if (!respondedUsers.has(userId)) {
         try {
-          await app.client.chat.delete({ token: process.env.SLACK_BOT_TOKEN, channel, ts });
+          await app.client.chat.delete({ token: botToken, channel, ts });
           deleted++;
         } catch (e) {
           console.log(`Could not delete message for ${userId}: ${e.message}`);
@@ -1333,9 +1527,11 @@ receiver.app.post('/api/surveys/process-deadlines', requireAuth, requireRole('hr
 
 receiver.app.delete('/api/surveys/:id/schedule', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     await pool.query(
-      'UPDATE surveys SET scheduled_at = NULL, scheduled_user_ids = NULL, scheduled_deadline = NULL WHERE id = $1',
-      [req.params.id]
+      'UPDATE surveys SET scheduled_at = NULL, scheduled_user_ids = NULL, scheduled_deadline = NULL WHERE id = $1 AND workspace_id = $2',
+      [req.params.id, workspaceId]
     );
     res.json({ cancelled: true });
   } catch (error) {
@@ -1345,10 +1541,12 @@ receiver.app.delete('/api/surveys/:id/schedule', requireAuth, requireRole('hr_ad
 
 receiver.app.post('/api/surveys/:id/schedule', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { scheduled_at, user_ids, deadline } = req.body;
     await pool.query(
-      'UPDATE surveys SET scheduled_at = $1, scheduled_user_ids = $2, scheduled_deadline = $3 WHERE id = $4',
-      [scheduled_at, user_ids, deadline || null, req.params.id]
+      'UPDATE surveys SET scheduled_at = $1, scheduled_user_ids = $2, scheduled_deadline = $3 WHERE id = $4 AND workspace_id = $5',
+      [scheduled_at, user_ids, deadline || null, req.params.id, workspaceId]
     );
     res.json({ scheduled: true });
   } catch (error) {
@@ -1382,11 +1580,12 @@ setInterval(async () => {
         );
 
         const messageTimestamps = [];
+        const scheduledBotToken = await getBotToken(survey.workspace_id);
         for (const userId of survey.scheduled_user_ids) {
           const blocks = buildSurveyBlocks(survey, survey.id);
           try {
             const msg = await app.client.chat.postMessage({
-              token: process.env.SLACK_BOT_TOKEN,
+              token: scheduledBotToken,
               channel: userId,
               text: survey.title,
               blocks,
@@ -1451,6 +1650,7 @@ setInterval(async () => {
       const hoursSince = (now - lastReminder) / (1000 * 60 * 60);
       if (hoursSince < 24) continue;
 
+      const reminderBotToken = await getBotToken(send.workspace_id);
       for (const uid of pending) {
         let text = `Reminder: you haven't completed *"${send.title}"* yet.\nShare your feedback — it only takes a moment.`;
         if (send.deadline) {
@@ -1458,7 +1658,7 @@ setInterval(async () => {
           text += `\nDeadline: ${d}.`;
         }
         try {
-          await app.client.chat.postMessage({ token: process.env.SLACK_BOT_TOKEN, channel: uid, text });
+          await app.client.chat.postMessage({ token: reminderBotToken, channel: uid, text });
         } catch (e) {
           console.log(`Could not send reminder to ${uid}: ${e.message}`);
         }
@@ -1472,12 +1672,14 @@ setInterval(async () => {
 
 receiver.app.post('/api/surveys/:id/remind', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { message } = req.body;
     const { id } = req.params;
 
     const sends = await pool.query(
-      'SELECT user_ids FROM survey_sends WHERE survey_id = $1',
-      [id]
+      'SELECT user_ids FROM survey_sends WHERE survey_id = $1 AND workspace_id = $2',
+      [id, workspaceId]
     );
     const responded = await pool.query(
       'SELECT DISTINCT user_id FROM responses WHERE survey_id = $1 AND completed = true',
@@ -1487,9 +1689,10 @@ receiver.app.post('/api/surveys/:id/remind', requireAuth, requireRole('hr_admin'
     const allSent = [...new Set(sends.rows.flatMap(r => r.user_ids))];
     const pending = allSent.filter(uid => !respondedIds.has(uid));
 
+    const botToken = await getBotToken(workspaceId);
     for (const uid of pending) {
       await app.client.chat.postMessage({
-        token: process.env.SLACK_BOT_TOKEN,
+        token: botToken,
         channel: uid,
         text: message,
       });
@@ -1576,14 +1779,16 @@ receiver.app.post('/api/survey/token/:token/submit', async (req, res) => {
 
 receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { id } = req.params;
     const now = new Date();
 
     // Find sends that are still open (no deadline, or deadline in the future)
     const toClose = await pool.query(
       `SELECT id, message_timestamps FROM survey_sends
-       WHERE survey_id = $1 AND (deadline IS NULL OR deadline > $2)`,
-      [id, now]
+       WHERE survey_id = $1 AND workspace_id = $2 AND (deadline IS NULL OR deadline > $3)`,
+      [id, workspaceId, now]
     );
 
     if (toClose.rows.length === 0) {
@@ -1592,8 +1797,8 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
 
     // Set deadline = now so scheduler and reminders treat it as expired
     await pool.query(
-      `UPDATE survey_sends SET deadline = $1 WHERE survey_id = $2 AND (deadline IS NULL OR deadline > $1)`,
-      [now, id]
+      `UPDATE survey_sends SET deadline = $1 WHERE survey_id = $2 AND workspace_id = $3 AND (deadline IS NULL OR deadline > $1)`,
+      [now, id, workspaceId]
     );
 
     // Immediately delete Slack messages for non-responders
@@ -1603,13 +1808,14 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
     );
     const respondedIds = new Set(responded.rows.map(r => r.user_id));
 
+    const botToken = await getBotToken(workspaceId);
     let deleted = 0;
     for (const send of toClose.rows) {
       const timestamps = send.message_timestamps || [];
       for (const { userId, ts, channel } of timestamps) {
         if (!respondedIds.has(userId)) {
           try {
-            await app.client.chat.delete({ token: process.env.SLACK_BOT_TOKEN, channel, ts });
+            await app.client.chat.delete({ token: botToken, channel, ts });
             deleted++;
           } catch (e) {
             console.log(`Could not delete message for ${userId}: ${e.message}`);
@@ -1627,7 +1833,27 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
 
 (async () => {
   try {
-    // Ensure email survey columns/tables exist
+    // ── Master DB: workspace registry ───────────────────────────────────────
+    await masterPool.query(`
+      CREATE TABLE IF NOT EXISTS workspaces (
+        id               SERIAL PRIMARY KEY,
+        slack_team_id    VARCHAR(20) UNIQUE NOT NULL,
+        team_name        TEXT,
+        bot_token        TEXT NOT NULL,
+        plan             VARCHAR(20) DEFAULT 'trial',
+        trial_ends_at    TIMESTAMPTZ,
+        created_at       TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+
+    // ── Client DB: workspace_id isolation columns ────────────────────────────
+    const clientTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
+    for (const t of clientTables) {
+      await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
+    }
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
+
+    // ── Email survey columns/tables ──────────────────────────────────────────
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS survey_channel VARCHAR(10) DEFAULT 'slack'`);
     await pool.query(`
       CREATE TABLE IF NOT EXISTS email_survey_tokens (
