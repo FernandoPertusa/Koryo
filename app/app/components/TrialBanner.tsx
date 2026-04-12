@@ -102,21 +102,12 @@ export default function TrialBanner() {
     <div style={{
       background: '#F5F3FF', borderBottom: '1px solid #DDD6FE',
       padding: '8px 24px', flexShrink: 0,
-      display: 'flex', alignItems: 'center', gap: 8,
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
     }}>
       <p style={{ color: '#6D28D9', fontSize: '0.78rem', margin: 0 }}>
         Free trial — <strong>{status.daysLeft} days</strong> remaining.
-        <button onClick={async () => {
-          const res = await api.post('/api/stripe/checkout');
-          window.location.href = res.data.url;
-        }} style={{
-          color: '#4F46E5', marginLeft: 8, fontWeight: 600,
-          background: 'none', border: 'none', cursor: 'pointer',
-          fontSize: '0.78rem', fontFamily: 'inherit', padding: 0,
-        }}>
-          View plans →
-        </button>
       </p>
+      <UpgradeButton style={{ fontSize: '0.75rem', padding: '4px 12px' }} />
     </div>
   );
 }
