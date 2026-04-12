@@ -306,15 +306,68 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
         if (userInfo.ok) {
           const u = userInfo.user;
           const email = u.profile?.email || null;
-          const hash  = email ? await bcrypt.hash(email, 10) : null;
+
+          // Insert without password — user will set it via welcome email
           await pool.query(`
             INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id)
-            VALUES ($1, $2, $3, $4, $5, 'hr_admin', $6)
+            VALUES ($1, $2, $3, $4, NULL, 'hr_admin', $5)
             ON CONFLICT (id) DO UPDATE SET
               name         = EXCLUDED.name,
               workspace_id = EXCLUDED.workspace_id,
               app_role     = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
-          `, [userId, teamId, u.real_name, email, hash, teamId]);
+          `, [userId, teamId, u.real_name, email, teamId]);
+
+          // Send welcome email with set-password link if we have an email
+          if (email) {
+            const resetToken = crypto.randomBytes(32).toString('hex');
+            const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000); // 72 hours
+            await pool.query(
+              'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
+              [resetToken, userId, expiresAt]
+            );
+            const appUrl = process.env.APP_URL || 'https://koryo-blush.vercel.app';
+            const setPasswordLink = `${appUrl}/reset-password?token=${resetToken}`;
+            await mailer.sendMail({
+              from: `"Koryo" <${process.env.GMAIL_USER}>`,
+              to: email,
+              subject: `Welcome to Koryo — set your password to get started`,
+              html: `
+                <!DOCTYPE html>
+                <html>
+                <body style="margin:0;padding:0;background:#eeecfb;">
+                <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:520px;margin:0 auto;padding:40px 16px;">
+                  <div style="text-align:center;margin-bottom:32px;">
+                    <div style="display:inline-block;background:#111827;border-radius:12px;padding:10px 18px;">
+                      <span style="color:#818CF8;font-size:1.15rem;font-weight:700;letter-spacing:-0.5px;">koryo</span>
+                    </div>
+                  </div>
+                  <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
+                    <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
+                    <div style="padding:36px 32px 32px;">
+                      <p style="color:#818CF8;font-size:0.78rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;margin:0 0 10px;">Your account is ready</p>
+                      <h1 style="color:#111827;font-size:1.3rem;font-weight:700;margin:0 0 16px;line-height:1.3;">Welcome to Koryo, ${u.real_name}!</h1>
+                      <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
+                        Koryo has been installed in your Slack workspace <strong>${teamName}</strong>.<br/>
+                        Set your password to access the dashboard and start sending surveys.
+                      </p>
+                      <a href="${setPasswordLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:15px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;">
+                        Set my password
+                      </a>
+                      <p style="color:#9CA3AF;font-size:0.75rem;text-align:center;margin-top:20px;">
+                        This link expires in 72 hours. If you didn't install Koryo, you can ignore this email.
+                      </p>
+                    </div>
+                  </div>
+                  <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:24px;">
+                    Sent by Koryo · Employee Experience
+                  </p>
+                </div>
+                </body>
+                </html>
+              `,
+            });
+            console.log(`Welcome email sent to ${email} for workspace ${teamName}`);
+          }
         }
       } catch (e) {
         console.error('Could not fetch installer user info:', e.message);

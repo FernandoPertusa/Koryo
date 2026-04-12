@@ -15,7 +15,8 @@ function OAuthBanners() {
       {installedTeam && (
         <div style={{ background: 'rgba(79,70,229,0.12)', border: '1px solid rgba(79,70,229,0.3)', borderRadius: '10px', padding: '11px 14px', marginBottom: '20px', textAlign: 'center' }}>
           <span style={{ fontSize: '0.82rem', color: '#3730A3', fontWeight: 600 }}>
-            Koryo installed for {installedTeam}! Sign in to get started.
+            Koryo installed for {installedTeam}!<br/>
+            <span style={{ fontWeight: 400 }}>Check your email to set your password and get started.</span>
           </span>
         </div>
       )}
