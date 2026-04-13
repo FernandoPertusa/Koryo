@@ -845,8 +845,8 @@ receiver.app.get('/api/surveys/:id/pdf', requireAuth, requireRole('hr_admin', 'p
     const filename = `Koryo_${safeTitle}_${dateStr}.pdf`;
 
     // ── Build PDF ─────────────────────────────────────────────────────────────
-    // No bufferPages — track page number manually, draw footer before each new page
-    const doc = new PDFDocument({ margin: 50, size: 'A4' });
+    // bufferPages: true lets us add footers with total page count after all content is drawn
+    const doc = new PDFDocument({ margin: 50, size: 'A4', bufferPages: true });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     doc.pipe(res);
@@ -857,18 +857,9 @@ receiver.app.get('/api/surveys/:id/pdf', requireAuth, requireRole('hr_admin', 'p
     const GRAY_MED = [107, 114, 128];
     const GRAY_LIGHT = [243, 244, 246];
     const genDate = new Date().toLocaleDateString('en-GB');
-    let pageNum = 1;
 
-    function drawFooter() {
-      doc.save()
-        .fillColor([209, 213, 219]).fontSize(7).font('Helvetica')
-        .text(`Koryo · Confidential · Generated ${genDate} · Page ${pageNum}`, 50, 818, { width: W, align: 'center', lineBreak: false })
-        .restore();
-    }
-
+    // nextPage just adds a page; footers are drawn all at once at the end
     function nextPage() {
-      drawFooter();
-      pageNum++;
       doc.addPage();
     }
 
@@ -1006,8 +997,19 @@ receiver.app.get('/api/surveys/:id/pdf', requireAuth, requireRole('hr_admin', 'p
       }
     }
 
-    // Draw footer on last page and close
-    drawFooter();
+    // Draw footers on all pages now that we know the total count
+    // y=762 keeps us safely within the content area (bottom margin boundary = 841-50=791)
+    const range = doc.bufferedPageRange();
+    const totalPages = range.count;
+    for (let i = 0; i < totalPages; i++) {
+      doc.switchToPage(range.start + i);
+      doc.fillColor([209, 213, 219]).fontSize(7).font('Helvetica')
+        .text(
+          `Koryo · Confidential · Generated ${genDate} · Page ${i + 1} of ${totalPages}`,
+          50, 762, { width: W, align: 'center', lineBreak: false }
+        );
+    }
+
     doc.end();
 
   } catch (error) {
