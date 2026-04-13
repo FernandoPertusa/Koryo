@@ -89,6 +89,8 @@ export default function SurveysPage() {
   const { user, isAIEnabled } = useAuth();
   const isPollsCreator = user?.app_role === 'polls_creator';
   const [suggestingAI, setSuggestingAI] = useState(false);
+  const [editingQuestion, setEditingQuestion] = useState<number | null>(null);
+  const [editingText, setEditingText] = useState('');
   const [title, setTitle] = useState('');
   const [activeQuestions, setActiveQuestions] = useState<Record<string, boolean>>({});
   const [customQuestion, setCustomQuestion] = useState('');
@@ -245,8 +247,16 @@ export default function SurveysPage() {
         ...customQuestions.map(q => q.text),
       ];
       const res = await api.post('/api/ai/suggest-questions', { topic: title, existingQuestions: existing });
-      const suggested = res.data.questions as string[];
-      setCustomQuestions(prev => [...prev, ...suggested.map(text => ({ text, active: true, category: 'Custom', sub: 'Custom' }))]);
+      const suggested = res.data.questions as { text: string; category: string; sub: string }[];
+      setCustomQuestions(prev => [
+        ...prev,
+        ...suggested.map(q => ({
+          text: typeof q === 'string' ? q : q.text,
+          active: true,
+          category: typeof q === 'string' ? 'Custom' : (q.category || 'Custom'),
+          sub: typeof q === 'string' ? 'Custom' : (q.sub || 'Custom'),
+        })),
+      ]);
     } catch (e: any) {
       if (e?.response?.status === 403) alert('AI features require Standard + AI plan. Upgrade in Settings.');
       else alert('Something went wrong. Try again.');
@@ -561,8 +571,39 @@ export default function SurveysPage() {
               <div key={i} className="border rounded-lg p-3 mb-2">
                 <div className="flex items-center gap-3 mb-2">
                   <Toggle checked={q.active} onChange={() => toggleCustomQuestion(i)} />
-                  <span className={`flex-1 text-sm ${q.active ? 'text-gray-700' : 'text-gray-400 line-through'}`}>{q.text}</span>
-                  <button onClick={() => removeCustomQuestion(i)} className="text-red-400 hover:text-red-600 text-xs">✕</button>
+                  {editingQuestion === i ? (
+                    <input
+                      className="flex-1 border rounded p-1 text-sm text-gray-800 bg-white"
+                      value={editingText}
+                      onChange={e => setEditingText(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, text: editingText.trim() || item.text } : item));
+                          setEditingQuestion(null);
+                        }
+                        if (e.key === 'Escape') setEditingQuestion(null);
+                      }}
+                      autoFocus
+                    />
+                  ) : (
+                    <span className={`flex-1 text-sm ${q.active ? 'text-gray-700' : 'text-gray-400 line-through'}`}>{q.text}</span>
+                  )}
+                  {editingQuestion === i ? (
+                    <button
+                      onClick={() => {
+                        setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, text: editingText.trim() || item.text } : item));
+                        setEditingQuestion(null);
+                      }}
+                      className="text-green-600 hover:text-green-700 text-xs font-semibold"
+                    >Save</button>
+                  ) : (
+                    <button
+                      onClick={() => { setEditingQuestion(i); setEditingText(q.text); }}
+                      className="text-gray-400 hover:text-gray-600 text-xs"
+                      title="Edit question"
+                    >✎</button>
+                  )}
+                  <button onClick={() => { removeCustomQuestion(i); if (editingQuestion === i) setEditingQuestion(null); }} className="text-red-400 hover:text-red-600 text-xs">✕</button>
                 </div>
                 <div className="flex gap-2 mt-2">
                   <select value={q.category} onChange={e => { const cat = e.target.value; setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, category: cat, sub: '' } : item)); }} className="flex-1 border rounded p-1 text-xs text-gray-700 bg-white">

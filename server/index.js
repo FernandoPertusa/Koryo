@@ -1548,13 +1548,18 @@ Rules:
 - Questions should be clear, unbiased, and use a 1-10 scale
 - Focus on actionable insights
 - Each question max 15 words
+- Assign each question to one of these categories and subcategories:
+  Engagement: Engagement, Belief, Loyalty, Accomplishment, Autonomy, Flexibility, Freedom of Opinion, Team, Growth, Learning, Management Support, Caring, Openness, Meaningful Work, Mission, Strategy, Peer Relationships, Recognition, Reward, Workload
+  Diversity & Inclusion: Diversity and Inclusion, Equality, Inclusiveness, Belonging, Feeling valued, Non-discrimination, Fair opportunities
+  Health & Wellbeing: Health and Wellbeing, Balance, Mental Wellbeing, Role-related stress, Taking sick days, Social Wellbeing
+  Transformation & Change: Transformation and Change, Belief in Change, Communicating Change, Rationale for Change, Individual Input
 
 Respond ONLY with valid JSON, no markdown:
-{"questions": ["question 1", "question 2", "question 3", "question 4", "question 5"]}`;
+{"questions": [{"text": "question text", "category": "category name", "sub": "subcategory name"}, ...]}`;
 
     const message = await anthropic.messages.create({
       model: 'claude-haiku-4-5-20251001',
-      max_tokens: 400,
+      max_tokens: 600,
       messages: [{ role: 'user', content: prompt }],
     });
 
@@ -1573,30 +1578,38 @@ receiver.app.get('/api/ai/trends', requireAuth, requireRole('hr_admin', 'polls_c
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
 
-    // Get last 2 engagement surveys with responses
+    // Get last 2 engagement surveys with completed responses
     const surveysResult = await pool.query(
-      `SELECT s.id, s.title, ss.sent_at
+      `SELECT DISTINCT ON (s.id) s.id, s.title, ss.sent_at
        FROM surveys s
        JOIN survey_sends ss ON ss.survey_id = s.id
        WHERE s.workspace_id = $1 AND s.survey_type = 'engagement'
-       AND EXISTS (SELECT 1 FROM responses r WHERE r.survey_send_id = ss.id AND r.workspace_id = $1)
-       ORDER BY ss.sent_at DESC LIMIT 2`,
+       AND EXISTS (
+         SELECT 1 FROM responses r
+         WHERE r.survey_id = s.id AND r.completed = true AND r.workspace_id = $1
+       )
+       ORDER BY s.id, ss.sent_at DESC`,
       [workspaceId]
     );
 
     if (surveysResult.rows.length < 2) {
-      return res.json({ alerts: [], message: 'Need at least 2 surveys to detect trends' });
+      return res.json({
+        alerts: [],
+        message: 'Need at least 2 sent engagement surveys with responses to detect trends',
+        surveysFound: surveysResult.rows.length,
+      });
     }
 
-    const [latest, previous] = surveysResult.rows;
+    // Sort by sent_at desc and take the two most recent
+    const sorted = surveysResult.rows.sort((a, b) => new Date(b.sent_at) - new Date(a.sent_at));
+    const [latest, previous] = sorted;
 
     // Get category scores for each survey
     async function getCategoryScores(surveyId) {
       const r = await pool.query(
         `SELECT r.answers, s.questions FROM responses r
-         JOIN survey_sends ss ON ss.id = r.survey_send_id
-         JOIN surveys s ON s.id = $1
-         WHERE ss.survey_id = $1 AND r.workspace_id = $2`,
+         JOIN surveys s ON s.id = r.survey_id
+         WHERE r.survey_id = $1 AND r.completed = true AND r.workspace_id = $2`,
         [surveyId, workspaceId]
       );
       if (!r.rows.length) return {};

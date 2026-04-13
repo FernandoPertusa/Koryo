@@ -508,7 +508,14 @@ export default function ResultsPage() {
 
             {trends && !trends._upgrade && (
               <div style={{ marginTop: 16 }}>
-                {trends.alerts?.length === 0 ? (
+                {trends.message ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 8 }}>
+                    <span style={{ fontSize: '1rem' }}>⚠️</span>
+                    <p style={{ fontSize: '0.82rem', color: '#92400E', margin: 0 }}>
+                      {trends.message}{trends.surveysFound !== undefined ? ` (${trends.surveysFound} found)` : ''}
+                    </p>
+                  </div>
+                ) : trends.alerts?.length === 0 ? (
                   <p style={{ fontSize: '0.82rem', color: '#6B7280', padding: '12px', background: '#F9FAFB', borderRadius: 8 }}>
                     ✅ No significant changes detected between <strong>{trends.previousSurvey}</strong> and <strong>{trends.latestSurvey}</strong>.
                   </p>
