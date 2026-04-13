@@ -89,7 +89,7 @@ export default function SettingsPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 page-container p-6">
+    <div className="page-container p-6" style={{ minHeight: '100%' }}>
       <div className="max-w-2xl mx-auto">
 
         {/* Header */}

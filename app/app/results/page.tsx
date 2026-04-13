@@ -449,7 +449,7 @@ export default function ResultsPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 page-container p-8">
+    <div className="page-container p-8" style={{ minHeight: '100%' }}>
       <div className="max-w-3xl mx-auto">
         <div className="flex items-center gap-3 mb-6">
           <div style={{ width: '42px', height: '42px', borderRadius: '10px', backgroundColor: 'rgba(96,165,250,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#60A5FA', flexShrink: 0 }}>

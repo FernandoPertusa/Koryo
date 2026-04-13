@@ -125,7 +125,7 @@ export default function UsersPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 page-container p-6">
+    <div className="page-container p-6" style={{ minHeight: '100%' }}>
       <div className="max-w-4xl mx-auto">
         <div className="flex items-center gap-3 mb-6">
           <div style={{ width: '42px', height: '42px', borderRadius: '10px', backgroundColor: 'rgba(129,140,248,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#818CF8', flexShrink: 0 }}>

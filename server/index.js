@@ -1264,7 +1264,9 @@ app.view(/^poll_modal_/, async ({ ack, view, body, client }) => {
   }
 
   await pool.query(
-    `INSERT INTO responses (survey_id, user_id, answers, workspace_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+    `INSERT INTO responses (survey_id, user_id, answers, workspace_id, completed)
+     VALUES ($1, $2, $3, $4, true)
+     ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers, completed = true`,
     [surveyId, userId, JSON.stringify(answers), workspaceId]
   );
 
@@ -1518,7 +1520,8 @@ Respond with this exact JSON:
 
     let result;
     try {
-      result = JSON.parse(message.content[0].text);
+      const clean = message.content[0].text.replace(/```json\n?|\n?```/g, '').trim();
+      result = JSON.parse(clean);
     } catch {
       // fallback: treat whole text as bullets
       result = { bullets: message.content[0].text.split('\n').filter(l => l.trim()), sentiment: 'neutral', sentimentScore: 50 };
@@ -1555,7 +1558,8 @@ Respond ONLY with valid JSON, no markdown:
       messages: [{ role: 'user', content: prompt }],
     });
 
-    const result = JSON.parse(message.content[0].text);
+    const clean = message.content[0].text.replace(/```json\n?|\n?```/g, '').trim();
+    const result = JSON.parse(clean);
     res.json({ questions: result.questions });
   } catch (error) {
     console.error('AI suggest questions error:', error);

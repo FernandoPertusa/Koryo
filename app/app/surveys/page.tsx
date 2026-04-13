@@ -358,7 +358,7 @@ export default function SurveysPage() {
     : filteredSurveys;
 
   return (
-    <div className="min-h-screen bg-gray-50 page-container p-6">
+    <div className="page-container p-6" style={{ minHeight: '100%' }}>
       <div className="max-w-3xl mx-auto">
         <div className="flex items-center justify-between mb-6" style={{ flexWrap: 'wrap', gap: '12px' }}>
           <div className="flex items-center gap-3">
