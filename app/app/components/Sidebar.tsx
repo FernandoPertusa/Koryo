@@ -43,18 +43,8 @@
     const [showPwFields, setShowPwFields] = useState(false);
 
     useEffect(() => {
-      const savedPattern = localStorage.getItem('koryo-pattern') || 'radial-lines';
-      const savedDark = localStorage.getItem('koryo-dark') === 'true';
-      setPatternId(savedPattern);
-      setDark(savedDark);
+      setDark(localStorage.getItem('koryo-dark') === 'true');
     }, []);
-
-    useEffect(() => {
-      document.documentElement.setAttribute('data-pattern', patternId);
-      localStorage.setItem('koryo-pattern', patternId);
-      const main = document.getElementById('main-content') as HTMLElement;
-      if (main) { main.style.background = ''; main.style.backgroundColor = ''; main.style.backgroundImage = ''; main.style.backgroundSize = ''; }
-    }, [patternId]);
 
     useEffect(() => {
       document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
