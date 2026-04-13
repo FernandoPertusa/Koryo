@@ -791,27 +791,25 @@ receiver.app.get('/api/surveys/:id/pdf', requireAuth, requireRole('hr_admin', 'p
     const survey = surveyResult.rows[0];
 
     const responsesResult = await pool.query(
-      'SELECT answers FROM responses WHERE survey_id = $1 AND completed = true',
-      [id]
+      'SELECT answers FROM responses WHERE survey_id = $1 AND completed = true', [id]
     );
     const sendsResult = await pool.query(
-      'SELECT user_ids, sent_at FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC LIMIT 1',
-      [id]
+      'SELECT user_ids, sent_at FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC LIMIT 1', [id]
     );
     const commentsResult = await pool.query(
-      `SELECT question_index, array_agg(comment) as comments
-       FROM response_comments WHERE survey_id = $1 GROUP BY question_index`,
-      [id]
+      `SELECT question_index, array_agg(comment ORDER BY question_index) as comments
+       FROM response_comments WHERE survey_id = $1 GROUP BY question_index ORDER BY question_index`, [id]
     );
 
     const responses = responsesResult.rows;
     const sentTo = sendsResult.rows[0]?.user_ids?.length || 0;
-    const sentAt = sendsResult.rows[0]?.sent_at ? new Date(sendsResult.rows[0].sent_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '—';
+    const sentAt = sendsResult.rows[0]?.sent_at
+      ? new Date(sendsResult.rows[0].sent_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
+      : '—';
     const responseRate = sentTo > 0 ? Math.round((responses.length / sentTo) * 100) : 0;
     const commentsByQ = {};
-    commentsResult.rows.forEach(r => { commentsByQ[r.question_index] = r.comments; });
+    commentsResult.rows.forEach(r => { commentsByQ[r.question_index] = r.comments.filter(Boolean); });
 
-    // Build category/question structure
     function avg(arr) { return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0; }
 
     const questions = survey.questions || [];
@@ -835,150 +833,183 @@ receiver.app.get('/api/surveys/:id/pdf', requireAuth, requireRole('hr_admin', 'p
       responses.map(r => Number((r.answers || {})[`answer_${i}`])).filter(v => v > 0)
     ));
 
-    // Colour helpers
     function scoreColor(s) {
-      if (s >= 8) return [16, 185, 129];   // green
-      if (s >= 6) return [245, 158, 11];   // amber
-      return [239, 68, 68];                // red
-    }
-    function scoreLabel(s) {
-      if (s >= 8) return 'Good';
-      if (s >= 6) return 'Fair';
-      return 'Needs attention';
+      if (s >= 8) return [16, 185, 129];
+      if (s >= 6) return [245, 158, 11];
+      return [239, 68, 68];
     }
 
-    // ── Build PDF ────────────────────────────────────────────────────────────
-    const doc = new PDFDocument({ margin: 50, size: 'A4', bufferPages: true });
+    // ── Filename ─────────────────────────────────────────────────────────────
+    const dateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '-');
+    const safeTitle = survey.title.replace(/[^a-z0-9]/gi, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+    const filename = `Koryo_${safeTitle}_${dateStr}.pdf`;
+
+    // ── Build PDF ─────────────────────────────────────────────────────────────
+    // No bufferPages — track page number manually, draw footer before each new page
+    const doc = new PDFDocument({ margin: 50, size: 'A4' });
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="koryo-${survey.title.replace(/[^a-z0-9]/gi, '-').toLowerCase()}.pdf"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     doc.pipe(res);
 
-    const W = 595 - 100; // usable width
+    const W = 495; // 595 - 2*50
     const INDIGO = [79, 70, 229];
     const GRAY_DARK = [31, 41, 55];
     const GRAY_MED = [107, 114, 128];
     const GRAY_LIGHT = [243, 244, 246];
+    const genDate = new Date().toLocaleDateString('en-GB');
+    let pageNum = 1;
 
-    // ── HEADER BLOCK ─────────────────────────────────────────────────────────
+    function drawFooter() {
+      doc.save()
+        .fillColor([209, 213, 219]).fontSize(7).font('Helvetica')
+        .text(`Koryo · Confidential · Generated ${genDate} · Page ${pageNum}`, 50, 818, { width: W, align: 'center', lineBreak: false })
+        .restore();
+    }
+
+    function nextPage() {
+      drawFooter();
+      pageNum++;
+      doc.addPage();
+    }
+
+    // ── PAGE 1: HEADER ────────────────────────────────────────────────────────
     doc.rect(0, 0, 595, 130).fill([248, 247, 255]);
     doc.rect(0, 0, 4, 130).fill(INDIGO);
-
     doc.fillColor(INDIGO).fontSize(9).font('Helvetica-Bold')
-      .text('KORYO · SURVEY RESULTS', 50, 30, { characterSpacing: 1.5 });
-
+      .text('KORYO · SURVEY RESULTS', 50, 30, { characterSpacing: 1.5, lineBreak: false });
     doc.fillColor(GRAY_DARK).fontSize(20).font('Helvetica-Bold')
-      .text(survey.title, 50, 50, { width: W - 120 });
-
+      .text(survey.title, 50, 50, { width: W - 80, lineBreak: false });
     doc.fillColor(GRAY_MED).fontSize(9).font('Helvetica')
-      .text(`Sent ${sentAt}`, 50, 95);
+      .text(`Sent ${sentAt}`, 50, 95, { lineBreak: false });
 
-    // Global score circle (top right)
+    // Score circle
     const cx = 530, cy = 65, r = 30;
     const [cr, cg, cb] = scoreColor(globalAvg);
     doc.circle(cx, cy, r).lineWidth(3).strokeColor([cr, cg, cb]).stroke();
-    doc.fillColor(GRAY_DARK).fontSize(18).font('Helvetica-Bold');
-    const scoreStr = globalAvg > 0 ? globalAvg.toFixed(1) : '—';
-    doc.text(scoreStr, cx - 20, cy - 12, { width: 40, align: 'center' });
+    doc.fillColor(GRAY_DARK).fontSize(18).font('Helvetica-Bold')
+      .text(globalAvg > 0 ? globalAvg.toFixed(1) : '—', cx - 20, cy - 12, { width: 40, align: 'center', lineBreak: false });
     doc.fillColor(GRAY_MED).fontSize(7).font('Helvetica')
-      .text('/ 10', cx - 20, cy + 10, { width: 40, align: 'center' });
+      .text('/ 10', cx - 20, cy + 10, { width: 40, align: 'center', lineBreak: false });
 
     // ── STATS ROW ─────────────────────────────────────────────────────────────
     let y = 148;
     const statBoxW = (W - 20) / 3;
-    const stats = [
+    [
       { label: 'Response rate', value: `${responseRate}%` },
-      { label: 'Responded', value: `${responses.length} / ${sentTo}` },
-      { label: 'Questions', value: `${questions.length}` },
-    ];
-    stats.forEach((s, i) => {
+      { label: 'Responded',     value: `${responses.length} / ${sentTo}` },
+      { label: 'Questions',     value: `${questions.length}` },
+    ].forEach((s, i) => {
       const x = 50 + i * (statBoxW + 10);
       doc.roundedRect(x, y, statBoxW, 44, 6).fill(GRAY_LIGHT);
-      doc.fillColor(GRAY_MED).fontSize(7.5).font('Helvetica').text(s.label.toUpperCase(), x + 10, y + 10, { characterSpacing: 0.5 });
-      doc.fillColor(GRAY_DARK).fontSize(16).font('Helvetica-Bold').text(s.value, x + 10, y + 22);
+      doc.fillColor(GRAY_MED).fontSize(7.5).font('Helvetica')
+        .text(s.label.toUpperCase(), x + 10, y + 10, { characterSpacing: 0.5, lineBreak: false });
+      doc.fillColor(GRAY_DARK).fontSize(16).font('Helvetica-Bold')
+        .text(s.value, x + 10, y + 22, { lineBreak: false });
     });
-
     y += 64;
 
     // ── CATEGORY SCORES ───────────────────────────────────────────────────────
-    doc.fillColor(GRAY_DARK).fontSize(11).font('Helvetica-Bold').text('Results by category', 50, y);
-    doc.fillColor(GRAY_MED).fontSize(8).font('Helvetica').text('Sorted lowest to highest · scores out of 10', 50, y + 14);
+    doc.fillColor(GRAY_DARK).fontSize(11).font('Helvetica-Bold')
+      .text('Results by category', 50, y, { lineBreak: false });
+    doc.fillColor(GRAY_MED).fontSize(8).font('Helvetica')
+      .text('Sorted lowest to highest · scores out of 10', 50, y + 14, { lineBreak: false });
     y += 34;
+
+    const barMaxW = 80;
 
     for (const [cat, subs] of sortedCategories) {
       const allScores = Object.values(subs).flatMap(qs => qs.flatMap(q => q.scores));
       const catAvg = avg(allScores);
       const [r2, g2, b2] = scoreColor(catAvg);
 
-      if (y > 720) { doc.addPage(); y = 50; }
+      if (y > 710) { nextPage(); y = 50; }
 
       // Category header bar
       doc.roundedRect(50, y, W, 28, 5).fill([r2, g2, b2]);
       doc.fillColor('white').fontSize(9).font('Helvetica-Bold')
-        .text(cat.toUpperCase(), 62, y + 9, { characterSpacing: 0.8, width: W - 80 });
+        .text(cat.toUpperCase(), 62, y + 9, { characterSpacing: 0.8, width: W - 80, lineBreak: false });
       doc.fillColor('white').fontSize(11).font('Helvetica-Bold')
-        .text(catAvg > 0 ? catAvg.toFixed(1) : '—', 50, y + 7, { width: W - 10, align: 'right' });
+        .text(catAvg > 0 ? catAvg.toFixed(1) : '—', 50, y + 7, { width: W - 10, align: 'right', lineBreak: false });
       y += 34;
 
-      // Questions within category
       for (const [sub, qs] of Object.entries(subs)) {
-        // Subcategory label
         doc.fillColor(GRAY_MED).fontSize(7.5).font('Helvetica-Bold')
-          .text(sub.toUpperCase(), 62, y, { characterSpacing: 0.5 });
+          .text(sub.toUpperCase(), 62, y, { characterSpacing: 0.5, lineBreak: false });
         y += 13;
 
         for (const q of qs) {
-          if (y > 730) { doc.addPage(); y = 50; }
+          if (y > 720) { nextPage(); y = 50; }
           const qAvg = avg(q.scores);
           const [qr, qg, qb] = scoreColor(qAvg);
 
-          // Question row background (alternating)
           doc.rect(50, y, W, 22).fill([250, 250, 252]);
 
-          // Score bar
-          const barMaxW = 80;
-          const barW = qAvg > 0 ? (qAvg / 10) * barMaxW : 0;
-          doc.rect(50 + W - barMaxW - 48, y + 7, barMaxW, 8).roundedRect(50 + W - barMaxW - 48, y + 7, barMaxW, 8, 3).fill([229, 231, 235]);
-          if (barW > 0) doc.roundedRect(50 + W - barMaxW - 48, y + 7, barW, 8, 3).fill([qr, qg, qb]);
+          // Bar track + fill
+          const barX = 50 + W - barMaxW - 48;
+          doc.roundedRect(barX, y + 7, barMaxW, 8, 3).fill([229, 231, 235]);
+          const barW2 = qAvg > 0 ? (qAvg / 10) * barMaxW : 0;
+          if (barW2 > 0) doc.roundedRect(barX, y + 7, barW2, 8, 3).fill([qr, qg, qb]);
 
-          // Score text
           doc.fillColor([qr, qg, qb]).fontSize(9).font('Helvetica-Bold')
-            .text(qAvg > 0 ? qAvg.toFixed(1) : '—', 50 + W - 40, y + 6, { width: 40, align: 'right' });
-
-          // Question text
+            .text(qAvg > 0 ? qAvg.toFixed(1) : '—', 50 + W - 40, y + 6, { width: 40, align: 'right', lineBreak: false });
           doc.fillColor(GRAY_DARK).fontSize(8).font('Helvetica')
             .text(q.text, 62, y + 7, { width: W - barMaxW - 70, ellipsis: true, lineBreak: false });
 
-          // Comments
-          const comments = commentsByQ[q.index];
-          if (comments?.length) {
-            y += 22;
-            for (const c of comments) {
-              if (!c) continue;
-              if (y > 730) { doc.addPage(); y = 50; }
-              doc.rect(62, y, W - 12, 16).fill([238, 242, 255]);
-              doc.fillColor([99, 102, 241]).fontSize(7).font('Helvetica-Oblique')
-                .text(`💬 ${c}`, 68, y + 4, { width: W - 24, lineBreak: false, ellipsis: true });
-              y += 18;
-            }
-          } else {
-            y += 22;
-          }
+          y += 22;
         }
         y += 4;
       }
       y += 8;
     }
 
-    // ── FOOTER on each page ───────────────────────────────────────────────────
-    const totalPages2 = doc.bufferedPageRange().count;
-    for (let p = 0; p < totalPages2; p++) {
-      doc.switchToPage(p);
-      doc.fillColor([209, 213, 219]).fontSize(7).font('Helvetica')
-        .text(`Koryo · Confidential · Generated ${new Date().toLocaleDateString('en-GB')} · Page ${p + 1} of ${totalPages2}`,
-          50, 820, { width: W, align: 'center' });
+    // ── COMMENTS SECTION (only if there are any) ──────────────────────────────
+    const commentEntries = questions
+      .map((q, i) => ({ text: q.text, comments: commentsByQ[i] || [] }))
+      .filter(e => e.comments.length > 0);
+
+    if (commentEntries.length > 0) {
+      // Start comments on a new page
+      nextPage();
+      y = 50;
+
+      // Section header
+      doc.rect(0, y, 595, 36).fill([248, 247, 255]);
+      doc.rect(0, y, 4, 36).fill(INDIGO);
+      doc.fillColor(INDIGO).fontSize(9).font('Helvetica-Bold')
+        .text('EMPLOYEE COMMENTS', 50, y + 13, { characterSpacing: 1.5, lineBreak: false });
+      y += 50;
+
+      for (const entry of commentEntries) {
+        if (y > 720) { nextPage(); y = 50; }
+
+        // Question label
+        doc.roundedRect(50, y, W, 24, 4).fill([238, 242, 255]);
+        doc.fillColor(INDIGO).fontSize(8).font('Helvetica-Bold')
+          .text(entry.text, 60, y + 8, { width: W - 20, lineBreak: false, ellipsis: true });
+        y += 28;
+
+        for (const comment of entry.comments) {
+          if (y > 720) { nextPage(); y = 50; }
+
+          // Measure comment height (approx 11px per line, ~85 chars per line at font size 8.5)
+          const charsPerLine = 80;
+          const lines = Math.ceil(comment.length / charsPerLine);
+          const commentH = Math.max(28, lines * 13 + 14);
+
+          doc.rect(50, y, W, commentH).fill([252, 252, 254]);
+          doc.rect(50, y, 3, commentH).fill([199, 210, 254]);
+          doc.fillColor(GRAY_DARK).fontSize(8.5).font('Helvetica')
+            .text(comment, 62, y + 8, { width: W - 20, lineBreak: true });
+          y += commentH + 4;
+        }
+        y += 10;
+      }
     }
 
+    // Draw footer on last page and close
+    drawFooter();
     doc.end();
+
   } catch (error) {
     console.error('PDF error:', error);
     if (!res.headersSent) res.status(500).json({ error: error.message });
