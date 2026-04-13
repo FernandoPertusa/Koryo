@@ -5,6 +5,7 @@ import api from '../lib/api';
 
 type TrialStatus = {
   plan: string;
+  planTier: string | null;
   daysLeft: number | null;
   expired: boolean;
 };
@@ -112,15 +113,31 @@ export default function SettingsPage() {
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 20 }}>
                   <div>
-                    <p style={{ fontSize: '0.8rem', color: '#9CA3AF', marginBottom: 4 }}>Current plan</p>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <p style={{ fontSize: '0.8rem', color: '#9CA3AF', marginBottom: 6 }}>Current plan</p>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <PlanBadge plan={trial.plan} />
+                      {trial.plan === 'active' && trial.planTier && (
+                        <span style={{
+                          display: 'inline-flex', alignItems: 'center', gap: 4,
+                          padding: '2px 10px', borderRadius: 99, fontSize: '0.75rem', fontWeight: 700,
+                          background: trial.planTier === 'ai' ? '#EEF2FF' : '#F3F4F6',
+                          color: trial.planTier === 'ai' ? '#4F46E5' : '#374151',
+                          border: trial.planTier === 'ai' ? '1px solid #C7D2FE' : '1px solid #E5E7EB',
+                        }}>
+                          {trial.planTier === 'ai' ? '✦ Standard + AI' : 'Standard'}
+                        </span>
+                      )}
                       {trial.plan === 'trial' && trial.daysLeft !== null && (
                         <span style={{ fontSize: '0.8rem', color: '#6B7280' }}>
                           {trial.daysLeft} day{trial.daysLeft !== 1 ? 's' : ''} remaining
                         </span>
                       )}
                     </div>
+                    {trial.plan === 'active' && trial.planTier === 'standard' && (
+                      <p style={{ fontSize: '0.75rem', color: '#6B7280', marginTop: 8 }}>
+                        Upgrade to <strong>Standard + AI</strong> to unlock AI question suggestions, sentiment analysis, and trend predictions.
+                      </p>
+                    )}
                   </div>
 
                   <div style={{ display: 'flex', gap: 8 }}>

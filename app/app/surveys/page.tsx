@@ -86,8 +86,9 @@ const rateColor = (rate: number) => {
 };
 
 export default function SurveysPage() {
-  const { user } = useAuth();
+  const { user, isAIEnabled } = useAuth();
   const isPollsCreator = user?.app_role === 'polls_creator';
+  const [suggestingAI, setSuggestingAI] = useState(false);
   const [title, setTitle] = useState('');
   const [activeQuestions, setActiveQuestions] = useState<Record<string, boolean>>({});
   const [customQuestion, setCustomQuestion] = useState('');
@@ -233,6 +234,25 @@ export default function SurveysPage() {
     if (!customQuestion.trim()) return;
     setCustomQuestions(prev => [...prev, { text: customQuestion.trim(), active: true, category: '', sub: '' }]);
     setCustomQuestion('');
+  };
+
+  const suggestQuestionsWithAI = async () => {
+    if (!title.trim()) { alert('Add a survey title first so AI knows the topic'); return; }
+    setSuggestingAI(true);
+    try {
+      const existing = [
+        ...Object.keys(activeQuestions).filter(k => activeQuestions[k]),
+        ...customQuestions.map(q => q.text),
+      ];
+      const res = await api.post('/api/ai/suggest-questions', { topic: title, existingQuestions: existing });
+      const suggested = res.data.questions as string[];
+      setCustomQuestions(prev => [...prev, ...suggested.map(text => ({ text, active: true, category: 'Custom', sub: 'Custom' }))]);
+    } catch (e: any) {
+      if (e?.response?.status === 403) alert('AI features require Standard + AI plan. Upgrade in Settings.');
+      else alert('Something went wrong. Try again.');
+    } finally {
+      setSuggestingAI(false);
+    }
   };
 
   const toggleCustomQuestion = (i: number) => {
@@ -518,6 +538,24 @@ export default function SurveysPage() {
                 onKeyDown={e => e.key === 'Enter' && addCustomQuestion()}
               />
               <button onClick={addCustomQuestion} className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-blue-700">+ Add</button>
+              {isAIEnabled ? (
+                <button
+                  onClick={suggestQuestionsWithAI}
+                  disabled={suggestingAI}
+                  style={{ background: suggestingAI ? '#C7D2FE' : '#4F46E5', color: 'white', padding: '8px 14px', borderRadius: 8, border: 'none', fontSize: '0.8rem', fontWeight: 600, cursor: suggestingAI ? 'not-allowed' : 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' }}
+                  title="AI will suggest 5 questions based on your survey title"
+                >
+                  {suggestingAI ? '✦ Thinking...' : '✦ AI Suggest'}
+                </button>
+              ) : (
+                <button
+                  onClick={() => alert('AI features are available on Standard + AI plan. Upgrade in Settings → Billing.')}
+                  style={{ background: '#F3F4F6', color: '#9CA3AF', padding: '8px 14px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' }}
+                  title="Upgrade to Standard + AI to unlock"
+                >
+                  🔒 AI Suggest
+                </button>
+              )}
             </div>
             {customQuestions.map((q, i) => (
               <div key={i} className="border rounded-lg p-3 mb-2">

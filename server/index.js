@@ -99,6 +99,26 @@ function requireRole(...roles) {
   };
 }
 
+async function requireAITier(req, res, next) {
+  try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(403).json({ error: 'AI features require Standard + AI plan', upgrade: true });
+    const result = await masterPool.query(
+      'SELECT plan, plan_tier FROM workspaces WHERE slack_team_id = $1',
+      [workspaceId]
+    );
+    const ws = result.rows[0];
+    // Allow AI features on trial or active+ai
+    if (!ws) return res.status(403).json({ error: 'Workspace not found', upgrade: true });
+    const isAI = ws.plan_tier === 'ai';
+    const isTrial = ws.plan === 'trial';
+    if (!isAI && !isTrial) return res.status(403).json({ error: 'AI features require Standard + AI plan', upgrade: true });
+    next();
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+}
+
 
 
 const { App, ExpressReceiver } = require('@slack/bolt');
@@ -387,18 +407,18 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
 receiver.app.get('/api/workspace/trial', requireAuth, async (req, res) => {
   try {
     const workspaceId = req.workspaceId;
-    if (!workspaceId) return res.json({ plan: 'unknown', daysLeft: null });
+    if (!workspaceId) return res.json({ plan: 'unknown', daysLeft: null, planTier: null });
     const result = await masterPool.query(
-      'SELECT plan, trial_ends_at FROM workspaces WHERE slack_team_id = $1',
+      'SELECT plan, plan_tier, trial_ends_at FROM workspaces WHERE slack_team_id = $1',
       [workspaceId]
     );
-    if (!result.rows[0]) return res.json({ plan: 'unknown', daysLeft: null });
-    const { plan, trial_ends_at } = result.rows[0];
+    if (!result.rows[0]) return res.json({ plan: 'unknown', daysLeft: null, planTier: null });
+    const { plan, plan_tier, trial_ends_at } = result.rows[0];
     const daysLeft = trial_ends_at
       ? Math.max(0, Math.ceil((new Date(trial_ends_at) - new Date()) / (1000 * 60 * 60 * 24)))
       : null;
     const expired = daysLeft !== null && daysLeft <= 0;
-    res.json({ plan, daysLeft, expired, trial_ends_at });
+    res.json({ plan, planTier: plan_tier || 'standard', daysLeft, expired, trial_ends_at });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -1463,14 +1483,19 @@ receiver.app.get('/api/surveys/:id/sends', requireAuth, requireRole('hr_admin', 
   }
 });
 
-receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), requireAITier, async (req, res) => {
   try {
     const { title, questions, scores, responseRate, responded, sentTo } = req.body;
 
-    const prompt = `You are an HR analyst. Analyze this employee survey and give exactly 3 short bullet points (max 20 words each) in English. Be direct and actionable.
+    const avgScore = Object.values(scores).length
+      ? Object.values(scores).reduce((a, b) => a + parseFloat(b), 0) / Object.values(scores).length
+      : 0;
+
+    const prompt = `You are an HR analyst. Analyze this employee survey. Respond ONLY with valid JSON, no markdown, no explanation.
 
 Survey: "${title}"
 Response rate: ${responseRate}% (${responded} of ${sentTo} people responded)
+Average score: ${avgScore.toFixed(1)}/10
 
 Scores by category (out of 10):
 ${Object.entries(scores).map(([cat, score]) => `- ${cat}: ${score}`).join('\n')}
@@ -1478,17 +1503,154 @@ ${Object.entries(scores).map(([cat, score]) => `- ${cat}: ${score}`).join('\n')}
 Lowest scoring questions:
 ${questions.slice(0, 3).map(q => `- ${q.text}: ${q.score}/10`).join('\n')}
 
-Respond with exactly 3 bullet points starting with •`;
+Respond with this exact JSON:
+{
+  "bullets": ["bullet 1 (max 20 words, actionable)", "bullet 2", "bullet 3"],
+  "sentiment": "positive" | "neutral" | "negative",
+  "sentimentScore": <number 0-100>
+}`;
 
     const message = await anthropic.messages.create({
       model: 'claude-haiku-4-5-20251001',
-      max_tokens: 300,
+      max_tokens: 400,
       messages: [{ role: 'user', content: prompt }],
     });
 
-    res.json({ analysis: message.content[0].text });
+    let result;
+    try {
+      result = JSON.parse(message.content[0].text);
+    } catch {
+      // fallback: treat whole text as bullets
+      result = { bullets: message.content[0].text.split('\n').filter(l => l.trim()), sentiment: 'neutral', sentimentScore: 50 };
+    }
+
+    const analysis = result.bullets.map(b => `• ${b.replace(/^[•\-\*]\s*/, '')}`).join('\n');
+    res.json({ analysis, sentiment: result.sentiment, sentimentScore: result.sentimentScore });
   } catch (error) {
     console.error('AI analysis error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ─── AI: suggest questions ────────────────────────────────────────────────────
+receiver.app.post('/api/ai/suggest-questions', requireAuth, requireRole('hr_admin', 'polls_creator'), requireAITier, async (req, res) => {
+  try {
+    const { topic, existingQuestions } = req.body;
+    if (!topic) return res.status(400).json({ error: 'Topic is required' });
+
+    const prompt = `You are an HR survey expert. Suggest 5 employee survey questions for the topic: "${topic}".
+${existingQuestions?.length ? `Avoid repeating these existing questions:\n${existingQuestions.map(q => `- ${q}`).join('\n')}` : ''}
+
+Rules:
+- Questions should be clear, unbiased, and use a 1-10 scale
+- Focus on actionable insights
+- Each question max 15 words
+
+Respond ONLY with valid JSON, no markdown:
+{"questions": ["question 1", "question 2", "question 3", "question 4", "question 5"]}`;
+
+    const message = await anthropic.messages.create({
+      model: 'claude-haiku-4-5-20251001',
+      max_tokens: 400,
+      messages: [{ role: 'user', content: prompt }],
+    });
+
+    const result = JSON.parse(message.content[0].text);
+    res.json({ questions: result.questions });
+  } catch (error) {
+    console.error('AI suggest questions error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ─── AI: trend analysis ───────────────────────────────────────────────────────
+receiver.app.get('/api/ai/trends', requireAuth, requireRole('hr_admin', 'polls_creator'), requireAITier, async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+
+    // Get last 2 engagement surveys with responses
+    const surveysResult = await pool.query(
+      `SELECT s.id, s.title, ss.sent_at
+       FROM surveys s
+       JOIN survey_sends ss ON ss.survey_id = s.id
+       WHERE s.workspace_id = $1 AND s.survey_type = 'engagement'
+       AND EXISTS (SELECT 1 FROM responses r WHERE r.survey_send_id = ss.id AND r.workspace_id = $1)
+       ORDER BY ss.sent_at DESC LIMIT 2`,
+      [workspaceId]
+    );
+
+    if (surveysResult.rows.length < 2) {
+      return res.json({ alerts: [], message: 'Need at least 2 surveys to detect trends' });
+    }
+
+    const [latest, previous] = surveysResult.rows;
+
+    // Get category scores for each survey
+    async function getCategoryScores(surveyId) {
+      const r = await pool.query(
+        `SELECT r.answers, s.questions FROM responses r
+         JOIN survey_sends ss ON ss.id = r.survey_send_id
+         JOIN surveys s ON s.id = $1
+         WHERE ss.survey_id = $1 AND r.workspace_id = $2`,
+        [surveyId, workspaceId]
+      );
+      if (!r.rows.length) return {};
+      const questions = r.rows[0].questions || [];
+      const catScores = {};
+      r.rows.forEach(row => {
+        Object.entries(row.answers).forEach(([key, val]) => {
+          const idx = parseInt(key.replace('answer_', ''));
+          const cat = questions[idx]?.category || 'Other';
+          if (!catScores[cat]) catScores[cat] = [];
+          catScores[cat].push(Number(val));
+        });
+      });
+      const result = {};
+      Object.entries(catScores).forEach(([cat, vals]) => {
+        result[cat] = vals.reduce((a, b) => a + b, 0) / vals.length;
+      });
+      return result;
+    }
+
+    const [latestScores, previousScores] = await Promise.all([
+      getCategoryScores(latest.id),
+      getCategoryScores(previous.id),
+    ]);
+
+    const alerts = [];
+    Object.entries(latestScores).forEach(([cat, score]) => {
+      const prev = previousScores[cat];
+      if (prev === undefined) return;
+      const delta = score - prev;
+      if (delta <= -1) {
+        alerts.push({
+          category: cat,
+          current: parseFloat(score.toFixed(1)),
+          previous: parseFloat(prev.toFixed(1)),
+          delta: parseFloat(delta.toFixed(1)),
+          severity: delta <= -2 ? 'high' : 'medium',
+        });
+      } else if (delta >= 1) {
+        alerts.push({
+          category: cat,
+          current: parseFloat(score.toFixed(1)),
+          previous: parseFloat(prev.toFixed(1)),
+          delta: parseFloat(delta.toFixed(1)),
+          severity: 'positive',
+        });
+      }
+    });
+
+    alerts.sort((a, b) => a.delta - b.delta);
+
+    res.json({
+      alerts,
+      latestSurvey: latest.title,
+      previousSurvey: previous.title,
+    });
+  } catch (error) {
+    console.error('AI trends error:', error);
     res.status(500).json({ error: error.message });
   }
 });
@@ -1913,6 +2075,12 @@ receiver.app.post('/api/stripe/checkout', requireAuth, requireRole('hr_admin'), 
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
 
+    const tier = req.body.tier === 'ai' ? 'ai' : 'standard';
+    const priceId = tier === 'ai'
+      ? process.env.STRIPE_AI_PRICE_ID
+      : process.env.STRIPE_STANDARD_PRICE_ID;
+    if (!priceId) return res.status(500).json({ error: 'Price not configured' });
+
     const wsResult = await masterPool.query(
       'SELECT team_name, stripe_customer_id FROM workspaces WHERE slack_team_id = $1',
       [workspaceId]
@@ -1920,7 +2088,6 @@ receiver.app.post('/api/stripe/checkout', requireAuth, requireRole('hr_admin'), 
     const workspace = wsResult.rows[0];
     if (!workspace) return res.status(404).json({ error: 'Workspace not found' });
 
-    // Count active users to set the subscription quantity
     const usersResult = await pool.query(
       'SELECT COUNT(*)::int AS count FROM users WHERE workspace_id = $1',
       [workspaceId]
@@ -1931,14 +2098,13 @@ receiver.app.post('/api/stripe/checkout', requireAuth, requireRole('hr_admin'), 
 
     const sessionParams = {
       mode: 'subscription',
-      line_items: [{ price: process.env.STRIPE_PRICE_ID, quantity }],
+      line_items: [{ price: priceId, quantity }],
       success_url: `${appUrl}/?upgraded=1`,
       cancel_url: `${appUrl}/?upgraded=0`,
-      metadata: { workspace_id: workspaceId },
-      subscription_data: { metadata: { workspace_id: workspaceId } },
+      metadata: { workspace_id: workspaceId, plan_tier: tier },
+      subscription_data: { metadata: { workspace_id: workspaceId, plan_tier: tier } },
     };
 
-    // Reuse existing Stripe customer if available
     if (workspace.stripe_customer_id) {
       sessionParams.customer = workspace.stripe_customer_id;
     } else {
@@ -1994,12 +2160,13 @@ receiver.router.post('/api/stripe/webhook',
       if (event.type === 'checkout.session.completed') {
         const session = event.data.object;
         const workspaceId = session.metadata?.workspace_id;
+        const planTier = session.metadata?.plan_tier || 'standard';
         if (workspaceId && session.customer) {
           await masterPool.query(
-            `UPDATE workspaces SET plan = 'active', stripe_customer_id = $1, trial_ends_at = NULL WHERE slack_team_id = $2`,
-            [session.customer, workspaceId]
+            `UPDATE workspaces SET plan = 'active', plan_tier = $1, stripe_customer_id = $2, trial_ends_at = NULL WHERE slack_team_id = $3`,
+            [planTier, session.customer, workspaceId]
           );
-          console.log(`Workspace ${workspaceId} upgraded to active plan`);
+          console.log(`Workspace ${workspaceId} upgraded to active plan (tier: ${planTier})`);
         }
       }
 
@@ -2049,6 +2216,7 @@ receiver.router.post('/api/stripe/webhook',
       )
     `);
     await masterPool.query(`ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS stripe_customer_id TEXT`);
+    await masterPool.query(`ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS plan_tier VARCHAR(20) DEFAULT 'standard'`);
 
     // ── Client DB: workspace_id isolation columns ────────────────────────────
     const clientTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];

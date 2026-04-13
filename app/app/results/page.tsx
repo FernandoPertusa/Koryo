@@ -34,7 +34,7 @@ function calculateNPS(responses: any[], npsIndex: number) {
 }
 
 export default function ResultsPage() {
-  const { user } = useAuth();
+  const { user, isAIEnabled } = useAuth();
   const isPollsCreator = user?.app_role === 'polls_creator';
   const [search, setSearch] = useState('');
   const [allSurveys, setAllSurveys] = useState<any[]>([]);
@@ -44,6 +44,9 @@ export default function ResultsPage() {
   const [loading, setLoading] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysis, setAnalysis] = useState<string | null>(null);
+  const [sentiment, setSentiment] = useState<{ label: string; score: number } | null>(null);
+  const [trends, setTrends] = useState<any>(null);
+  const [loadingTrends, setLoadingTrends] = useState(false);
   const [openCategories, setOpenCategories] = useState<Record<string, boolean>>({});
   const [allExpanded, setAllExpanded] = useState(false);
   const [surveyScores, setSurveyScores] = useState<Record<number, number>>({});
@@ -82,9 +85,11 @@ export default function ResultsPage() {
     }
   }, [activeTab, data]);
 
-  // Reset scoreView when survey changes
+  // Reset scoreView and AI state when survey changes
   useEffect(() => {
     setScoreView('score');
+    setAnalysis(null);
+    setSentiment(null);
   }, [selectedSurvey]);
 
   // Reset selection when switching tabs
@@ -394,17 +399,38 @@ export default function ResultsPage() {
 
   const analyzeWithAI = async () => {
     if (!data) return;
-    setAnalyzing(true); setAnalysis(null);
-    const scores: Record<string, string> = {};
-    sortedCategories.forEach(([cat, subs]) => {
-      scores[cat] = avg(Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores))).toFixed(1);
-    });
-    const questionScores = data.questions.map((q: any, i: number) => {
-      const vals = data.responses.map((r: any) => Number(r.answers[`answer_${i}`])).filter(Boolean);
-      return { text: q.text, score: vals.length ? avg(vals).toFixed(1) : '0' };
-    }).sort((a: any, b: any) => parseFloat(a.score) - parseFloat(b.score));
-    const res = await api.post('/api/analyze', { title: data.title, questions: questionScores, scores, responseRate, responded: data.responded, sentTo: data.sent_to });
-    setAnalysis(res.data.analysis); setAnalyzing(false);
+    setAnalyzing(true); setAnalysis(null); setSentiment(null);
+    try {
+      const scores: Record<string, string> = {};
+      sortedCategories.forEach(([cat, subs]) => {
+        scores[cat] = avg(Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores))).toFixed(1);
+      });
+      const questionScores = data.questions.map((q: any, i: number) => {
+        const vals = data.responses.map((r: any) => Number(r.answers[`answer_${i}`])).filter(Boolean);
+        return { text: q.text, score: vals.length ? avg(vals).toFixed(1) : '0' };
+      }).sort((a: any, b: any) => parseFloat(a.score) - parseFloat(b.score));
+      const res = await api.post('/api/analyze', { title: data.title, questions: questionScores, scores, responseRate, responded: data.responded, sentTo: data.sent_to });
+      setAnalysis(res.data.analysis);
+      if (res.data.sentiment) setSentiment({ label: res.data.sentiment, score: res.data.sentimentScore ?? 50 });
+    } catch (e: any) {
+      if (e?.response?.status === 403) setAnalysis('_upgrade_');
+      else setAnalysis('Something went wrong. Try again.');
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const loadTrends = async () => {
+    setLoadingTrends(true);
+    try {
+      const res = await api.get('/api/ai/trends');
+      setTrends(res.data);
+    } catch (e: any) {
+      if (e?.response?.status === 403) setTrends({ _upgrade: true });
+      else setTrends(null);
+    } finally {
+      setLoadingTrends(false);
+    }
   };
 
   const exportCSV = () => {
@@ -451,6 +477,69 @@ export default function ResultsPage() {
             </button>
           </div>
         </div>
+
+        {/* AI TREND ALERTS — engagement only */}
+        {activeResultsTab === 'engagement' && timelineAll.length >= 2 && (
+          <div className="bg-white rounded-xl shadow p-5 mb-6">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <p className="font-semibold text-gray-800">✦ Trend predictions</p>
+                <p className="text-xs text-gray-400 mt-0.5">AI-detected changes between your last two surveys</p>
+              </div>
+              {isAIEnabled ? (
+                !trends && (
+                  <button
+                    onClick={loadTrends}
+                    disabled={loadingTrends}
+                    style={{ padding: '6px 14px', borderRadius: 8, border: 'none', background: loadingTrends ? '#C7D2FE' : '#4F46E5', color: 'white', fontSize: '0.78rem', fontWeight: 600, cursor: loadingTrends ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}
+                  >
+                    {loadingTrends ? '✦ Analyzing...' : '✦ Detect trends'}
+                  </button>
+                )
+              ) : (
+                <button
+                  onClick={() => alert('Trend predictions are available on Standard + AI plan. Upgrade in Settings → Billing.')}
+                  style={{ padding: '6px 14px', borderRadius: 8, border: '1px solid #E5E7EB', background: '#F3F4F6', color: '#9CA3AF', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}
+                >
+                  🔒 Detect trends
+                </button>
+              )}
+            </div>
+
+            {trends && !trends._upgrade && (
+              <div style={{ marginTop: 16 }}>
+                {trends.alerts?.length === 0 ? (
+                  <p style={{ fontSize: '0.82rem', color: '#6B7280', padding: '12px', background: '#F9FAFB', borderRadius: 8 }}>
+                    ✅ No significant changes detected between <strong>{trends.previousSurvey}</strong> and <strong>{trends.latestSurvey}</strong>.
+                  </p>
+                ) : (
+                  <div>
+                    <p style={{ fontSize: '0.72rem', color: '#9CA3AF', marginBottom: 10 }}>
+                      Comparing <strong>{trends.previousSurvey}</strong> → <strong>{trends.latestSurvey}</strong>
+                    </p>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {trends.alerts?.map((alert: any, i: number) => (
+                        <div key={i} style={{
+                          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                          padding: '10px 14px', borderRadius: 8, flexWrap: 'wrap', gap: 8,
+                          background: alert.severity === 'positive' ? '#F0FDF4' : alert.severity === 'high' ? '#FEF2F2' : '#FFFBEB',
+                          border: `1px solid ${alert.severity === 'positive' ? '#BBF7D0' : alert.severity === 'high' ? '#FECACA' : '#FDE68A'}`,
+                        }}>
+                          <span style={{ fontSize: '0.82rem', fontWeight: 600, color: alert.severity === 'positive' ? '#15803D' : alert.severity === 'high' ? '#B91C1C' : '#92400E' }}>
+                            {alert.severity === 'positive' ? '↑' : '↓'} {alert.category}
+                          </span>
+                          <span style={{ fontSize: '0.78rem', color: '#6B7280' }}>
+                            {alert.previous} → {alert.current} ({alert.delta > 0 ? '+' : ''}{alert.delta})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* TIMELINE — engagement only */}
         {activeResultsTab === 'engagement' && timelineAll.length >= 2 && (
@@ -743,18 +832,40 @@ export default function ResultsPage() {
 
                         {/* ACTIONS */}
                         <div className="flex gap-2 mb-5">
-                          {analyzing ? (
-                            <button className="btn-analyzing flex-1" disabled><span>✦ Analyzing...</span></button>
+                          {isAIEnabled ? (
+                            analyzing ? (
+                              <button className="btn-analyzing flex-1" disabled><span>✦ Analyzing...</span></button>
+                            ) : (
+                              <button onClick={analyzeWithAI} disabled={data.responses.length === 0} className="glow-on-hover flex-1">✦ Analyze with AI</button>
+                            )
                           ) : (
-                            <button onClick={analyzeWithAI} disabled={data.responses.length === 0} className="glow-on-hover flex-1">✦ Analyze with AI</button>
+                            <button
+                              onClick={() => alert('AI features are available on Standard + AI plan ($3/user/mo). Upgrade in Settings → Billing.')}
+                              style={{ flex: 1, padding: '6px 12px', background: '#F3F4F6', color: '#9CA3AF', border: '1px solid #E5E7EB', borderRadius: 8, fontSize: '0.82rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}
+                            >
+                              🔒 Analyze with AI
+                            </button>
                           )}
                           <button onClick={exportCSV} className="bg-white border text-gray-600 px-3 py-1.5 rounded-lg text-sm hover:bg-gray-100">Export CSV</button>
                         </div>
 
                         {/* AI ANALYSIS */}
-                        {analysis && (
+                        {analysis && analysis !== '_upgrade_' && (
                           <div className="mb-5 bg-indigo-50 border border-indigo-100 rounded-lg p-4">
-                            <p className="text-xs font-semibold text-indigo-400 uppercase tracking-wide mb-2">AI Summary</p>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+                              <p className="text-xs font-semibold text-indigo-400 uppercase tracking-wide" style={{ margin: 0 }}>✦ AI Summary</p>
+                              {sentiment && (
+                                <span style={{
+                                  display: 'inline-flex', alignItems: 'center', gap: 5,
+                                  padding: '3px 10px', borderRadius: 99, fontSize: '0.72rem', fontWeight: 700,
+                                  background: sentiment.label === 'positive' ? '#DCFCE7' : sentiment.label === 'negative' ? '#FEE2E2' : '#FEF9C3',
+                                  color: sentiment.label === 'positive' ? '#15803D' : sentiment.label === 'negative' ? '#B91C1C' : '#A16207',
+                                }}>
+                                  {sentiment.label === 'positive' ? '😊' : sentiment.label === 'negative' ? '😟' : '😐'}
+                                  {' '}{sentiment.label.charAt(0).toUpperCase() + sentiment.label.slice(1)} sentiment · {sentiment.score}%
+                                </span>
+                              )}
+                            </div>
                             {analysis.split('\n').filter((line: string) => line.trim()).map((line: string, i: number) => (
                               <p key={i} className="text-sm text-gray-700 mb-1">{line}</p>
                             ))}
