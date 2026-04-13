@@ -960,11 +960,12 @@ app.action('open_survey_modal', async ({ ack, body, action, client }) => {
   commentsResult.rows.forEach(r => { userComments[r.question_index] = true; });
 
   // Load any previously saved partial answers so the user doesn't lose progress
+  // Note: pg returns JSONB columns as JS objects already — no JSON.parse needed
   const prevResponse = await pool.query(
     'SELECT answers FROM responses WHERE survey_id = $1 AND user_id = $2 AND completed = false',
     [surveyId, userId]
   );
-  const savedAnswers = prevResponse.rows.length > 0 ? safeParseJSON(prevResponse.rows[0].answers) : {};
+  const savedAnswers = prevResponse.rows[0]?.answers || {};
 
   const totalPages = Math.ceil(survey.questions.length / QUESTIONS_PER_PAGE);
   const isLastPage = totalPages <= 1;
