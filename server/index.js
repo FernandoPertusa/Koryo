@@ -778,6 +778,213 @@ receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin'
   }
 });
 
+// ─── PDF export ───────────────────────────────────────────────────────────────
+receiver.app.get('/api/surveys/:id/pdf', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+  try {
+    const PDFDocument = require('pdfkit');
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    const { id } = req.params;
+
+    const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [id, workspaceId]);
+    if (surveyResult.rows.length === 0) return res.status(404).json({ error: 'Survey not found' });
+    const survey = surveyResult.rows[0];
+
+    const responsesResult = await pool.query(
+      'SELECT answers FROM responses WHERE survey_id = $1 AND completed = true',
+      [id]
+    );
+    const sendsResult = await pool.query(
+      'SELECT user_ids, sent_at FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC LIMIT 1',
+      [id]
+    );
+    const commentsResult = await pool.query(
+      `SELECT question_index, array_agg(comment) as comments
+       FROM response_comments WHERE survey_id = $1 GROUP BY question_index`,
+      [id]
+    );
+
+    const responses = responsesResult.rows;
+    const sentTo = sendsResult.rows[0]?.user_ids?.length || 0;
+    const sentAt = sendsResult.rows[0]?.sent_at ? new Date(sendsResult.rows[0].sent_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '—';
+    const responseRate = sentTo > 0 ? Math.round((responses.length / sentTo) * 100) : 0;
+    const commentsByQ = {};
+    commentsResult.rows.forEach(r => { commentsByQ[r.question_index] = r.comments; });
+
+    // Build category/question structure
+    function avg(arr) { return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0; }
+
+    const questions = survey.questions || [];
+    const categoryMap = {};
+    questions.forEach((q, i) => {
+      const cat = q.category || 'Other';
+      const sub = q.sub || 'General';
+      const scores = responses.map(r => Number((r.answers || {})[`answer_${i}`])).filter(v => v > 0);
+      if (!categoryMap[cat]) categoryMap[cat] = {};
+      if (!categoryMap[cat][sub]) categoryMap[cat][sub] = [];
+      categoryMap[cat][sub].push({ text: q.text, scores, index: i });
+    });
+
+    const sortedCategories = Object.entries(categoryMap).sort((a, b) => {
+      const avgA = avg(Object.values(a[1]).flatMap(qs => qs.flatMap(q => q.scores)));
+      const avgB = avg(Object.values(b[1]).flatMap(qs => qs.flatMap(q => q.scores)));
+      return avgA - avgB;
+    });
+
+    const globalAvg = avg(questions.flatMap((_, i) =>
+      responses.map(r => Number((r.answers || {})[`answer_${i}`])).filter(v => v > 0)
+    ));
+
+    // Colour helpers
+    function scoreColor(s) {
+      if (s >= 8) return [16, 185, 129];   // green
+      if (s >= 6) return [245, 158, 11];   // amber
+      return [239, 68, 68];                // red
+    }
+    function scoreLabel(s) {
+      if (s >= 8) return 'Good';
+      if (s >= 6) return 'Fair';
+      return 'Needs attention';
+    }
+
+    // ── Build PDF ────────────────────────────────────────────────────────────
+    const doc = new PDFDocument({ margin: 50, size: 'A4', bufferPages: true });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="koryo-${survey.title.replace(/[^a-z0-9]/gi, '-').toLowerCase()}.pdf"`);
+    doc.pipe(res);
+
+    const W = 595 - 100; // usable width
+    const INDIGO = [79, 70, 229];
+    const GRAY_DARK = [31, 41, 55];
+    const GRAY_MED = [107, 114, 128];
+    const GRAY_LIGHT = [243, 244, 246];
+
+    // ── HEADER BLOCK ─────────────────────────────────────────────────────────
+    doc.rect(0, 0, 595, 130).fill([248, 247, 255]);
+    doc.rect(0, 0, 4, 130).fill(INDIGO);
+
+    doc.fillColor(INDIGO).fontSize(9).font('Helvetica-Bold')
+      .text('KORYO · SURVEY RESULTS', 50, 30, { characterSpacing: 1.5 });
+
+    doc.fillColor(GRAY_DARK).fontSize(20).font('Helvetica-Bold')
+      .text(survey.title, 50, 50, { width: W - 120 });
+
+    doc.fillColor(GRAY_MED).fontSize(9).font('Helvetica')
+      .text(`Sent ${sentAt}`, 50, 95);
+
+    // Global score circle (top right)
+    const cx = 530, cy = 65, r = 30;
+    const [cr, cg, cb] = scoreColor(globalAvg);
+    doc.circle(cx, cy, r).lineWidth(3).strokeColor([cr, cg, cb]).stroke();
+    doc.fillColor(GRAY_DARK).fontSize(18).font('Helvetica-Bold');
+    const scoreStr = globalAvg > 0 ? globalAvg.toFixed(1) : '—';
+    doc.text(scoreStr, cx - 20, cy - 12, { width: 40, align: 'center' });
+    doc.fillColor(GRAY_MED).fontSize(7).font('Helvetica')
+      .text('/ 10', cx - 20, cy + 10, { width: 40, align: 'center' });
+
+    // ── STATS ROW ─────────────────────────────────────────────────────────────
+    let y = 148;
+    const statBoxW = (W - 20) / 3;
+    const stats = [
+      { label: 'Response rate', value: `${responseRate}%` },
+      { label: 'Responded', value: `${responses.length} / ${sentTo}` },
+      { label: 'Questions', value: `${questions.length}` },
+    ];
+    stats.forEach((s, i) => {
+      const x = 50 + i * (statBoxW + 10);
+      doc.roundedRect(x, y, statBoxW, 44, 6).fill(GRAY_LIGHT);
+      doc.fillColor(GRAY_MED).fontSize(7.5).font('Helvetica').text(s.label.toUpperCase(), x + 10, y + 10, { characterSpacing: 0.5 });
+      doc.fillColor(GRAY_DARK).fontSize(16).font('Helvetica-Bold').text(s.value, x + 10, y + 22);
+    });
+
+    y += 64;
+
+    // ── CATEGORY SCORES ───────────────────────────────────────────────────────
+    doc.fillColor(GRAY_DARK).fontSize(11).font('Helvetica-Bold').text('Results by category', 50, y);
+    doc.fillColor(GRAY_MED).fontSize(8).font('Helvetica').text('Sorted lowest to highest · scores out of 10', 50, y + 14);
+    y += 34;
+
+    for (const [cat, subs] of sortedCategories) {
+      const allScores = Object.values(subs).flatMap(qs => qs.flatMap(q => q.scores));
+      const catAvg = avg(allScores);
+      const [r2, g2, b2] = scoreColor(catAvg);
+
+      if (y > 720) { doc.addPage(); y = 50; }
+
+      // Category header bar
+      doc.roundedRect(50, y, W, 28, 5).fill([r2, g2, b2]);
+      doc.fillColor('white').fontSize(9).font('Helvetica-Bold')
+        .text(cat.toUpperCase(), 62, y + 9, { characterSpacing: 0.8, width: W - 80 });
+      doc.fillColor('white').fontSize(11).font('Helvetica-Bold')
+        .text(catAvg > 0 ? catAvg.toFixed(1) : '—', 50, y + 7, { width: W - 10, align: 'right' });
+      y += 34;
+
+      // Questions within category
+      for (const [sub, qs] of Object.entries(subs)) {
+        // Subcategory label
+        doc.fillColor(GRAY_MED).fontSize(7.5).font('Helvetica-Bold')
+          .text(sub.toUpperCase(), 62, y, { characterSpacing: 0.5 });
+        y += 13;
+
+        for (const q of qs) {
+          if (y > 730) { doc.addPage(); y = 50; }
+          const qAvg = avg(q.scores);
+          const [qr, qg, qb] = scoreColor(qAvg);
+
+          // Question row background (alternating)
+          doc.rect(50, y, W, 22).fill([250, 250, 252]);
+
+          // Score bar
+          const barMaxW = 80;
+          const barW = qAvg > 0 ? (qAvg / 10) * barMaxW : 0;
+          doc.rect(50 + W - barMaxW - 48, y + 7, barMaxW, 8).roundedRect(50 + W - barMaxW - 48, y + 7, barMaxW, 8, 3).fill([229, 231, 235]);
+          if (barW > 0) doc.roundedRect(50 + W - barMaxW - 48, y + 7, barW, 8, 3).fill([qr, qg, qb]);
+
+          // Score text
+          doc.fillColor([qr, qg, qb]).fontSize(9).font('Helvetica-Bold')
+            .text(qAvg > 0 ? qAvg.toFixed(1) : '—', 50 + W - 40, y + 6, { width: 40, align: 'right' });
+
+          // Question text
+          doc.fillColor(GRAY_DARK).fontSize(8).font('Helvetica')
+            .text(q.text, 62, y + 7, { width: W - barMaxW - 70, ellipsis: true, lineBreak: false });
+
+          // Comments
+          const comments = commentsByQ[q.index];
+          if (comments?.length) {
+            y += 22;
+            for (const c of comments) {
+              if (!c) continue;
+              if (y > 730) { doc.addPage(); y = 50; }
+              doc.rect(62, y, W - 12, 16).fill([238, 242, 255]);
+              doc.fillColor([99, 102, 241]).fontSize(7).font('Helvetica-Oblique')
+                .text(`💬 ${c}`, 68, y + 4, { width: W - 24, lineBreak: false, ellipsis: true });
+              y += 18;
+            }
+          } else {
+            y += 22;
+          }
+        }
+        y += 4;
+      }
+      y += 8;
+    }
+
+    // ── FOOTER on each page ───────────────────────────────────────────────────
+    const totalPages2 = doc.bufferedPageRange().count;
+    for (let p = 0; p < totalPages2; p++) {
+      doc.switchToPage(p);
+      doc.fillColor([209, 213, 219]).fontSize(7).font('Helvetica')
+        .text(`Koryo · Confidential · Generated ${new Date().toLocaleDateString('en-GB')} · Page ${p + 1} of ${totalPages2}`,
+          50, 820, { width: W, align: 'center' });
+    }
+
+    doc.end();
+  } catch (error) {
+    console.error('PDF error:', error);
+    if (!res.headersSent) res.status(500).json({ error: error.message });
+  }
+});
+
 function buildSurveyBlocks(survey, surveyId) {
   return [
     {

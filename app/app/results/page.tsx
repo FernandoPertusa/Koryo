@@ -448,6 +448,23 @@ export default function ResultsPage() {
     a.href = url; a.download = `results-${data.title}-${new Date().toISOString().split('T')[0]}.csv`; a.click();
   };
 
+  const exportPDF = async () => {
+    if (!selectedSurvey) return;
+    const token = localStorage.getItem('token');
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || '';
+    const res = await fetch(`${apiUrl}/api/surveys/${selectedSurvey.id}/pdf`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) { alert('Failed to generate PDF'); return; }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `koryo-${data.title.replace(/[^a-z0-9]/gi, '-').toLowerCase()}.pdf`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="page-container p-8" style={{ minHeight: '100%' }}>
       <div className="max-w-3xl mx-auto">
@@ -854,6 +871,7 @@ export default function ResultsPage() {
                             </button>
                           )}
                           <button onClick={exportCSV} className="bg-white border text-gray-600 px-3 py-1.5 rounded-lg text-sm hover:bg-gray-100">Export CSV</button>
+                          <button onClick={exportPDF} className="bg-white border text-gray-600 px-3 py-1.5 rounded-lg text-sm hover:bg-gray-100">Export PDF</button>
                         </div>
 
                         {/* AI ANALYSIS */}
