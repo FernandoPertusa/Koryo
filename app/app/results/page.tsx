@@ -449,20 +449,18 @@ export default function ResultsPage() {
   };
 
   const exportPDF = async () => {
-    if (!selectedSurvey) return;
-    const token = localStorage.getItem('token');
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || '';
-    const res = await fetch(`${apiUrl}/api/surveys/${selectedSurvey.id}/pdf`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) { alert('Failed to generate PDF'); return; }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `koryo-${data.title.replace(/[^a-z0-9]/gi, '-').toLowerCase()}.pdf`;
-    a.click();
-    URL.revokeObjectURL(url);
+    if (!selectedSurvey || !data) return;
+    try {
+      const res = await api.get(`/api/surveys/${selectedSurvey.id}/pdf`, { responseType: 'blob' });
+      const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `koryo-${data.title.replace(/[^a-z0-9]/gi, '-').toLowerCase()}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      alert('Failed to generate PDF');
+    }
   };
 
   return (
