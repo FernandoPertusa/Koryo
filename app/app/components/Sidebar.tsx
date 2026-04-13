@@ -35,8 +35,6 @@
     const router = useRouter();
     const { user, logout } = useAuth();
     const [dark, setDark] = useState(false);
-    const [showSettings, setShowSettings] = useState(false);
-    const [patternId, setPatternId] = useState('none');
     const [showChangePw, setShowChangePw] = useState(false);
     const [pwForm, setPwForm] = useState({ current: '', next: '', confirm: '' });
     const [pwError, setPwError] = useState('');
@@ -78,10 +76,13 @@
         href: '/results', label: 'Results', roles: ['hr_admin', 'polls_creator'],
         icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
       },
+      {
+        href: '/settings', label: 'Settings', roles: ['hr_admin', 'polls_creator', 'end_user'],
+        icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      },
     ];
     const links = allLinks.filter(l => !user || l.roles.includes(user.app_role));
 
-    const settingsIcon = <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07M8.46 8.46a5 5 0 0 0 0 7.07"/></svg>;
 
     const handleChangePw = async (e: React.FormEvent) => {
       e.preventDefault();
@@ -146,24 +147,6 @@
             </Link>
           ))}
 
-          <button onClick={() => setShowSettings(!showSettings)} className="nav-link" style={{ border: 'none', cursor: 'pointer', textAlign: 'left' }}>
-            {settingsIcon}
-            Settings
-          </button>
-
-          {showSettings && (
-            <div style={{ background: '#1F2937', borderRadius: '10px', padding: '12px', marginTop: '4px', border: '1px solid #374151' }}>
-              <p style={{ fontSize: '0.7rem', color: '#9CA3AF', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Background</p>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
-                {PATTERNS.map(p => (
-                  <button key={p.id} onClick={() => { setPatternId(p.id); setShowSettings(false); }}
-                    style={{ height: '36px', borderRadius: '6px', border: patternId === p.id ? '2px solid #4F46E5' : '1px solid #374151', cursor: 'pointer', fontSize: '0.7rem', color: patternId === p.id ? '#818CF8' : '#9CA3AF', background: p.id === 'none' ? '#111827' : (() => { const s = p.light as any; return s.background || s.backgroundColor || '#111827'; })(), fontWeight: patternId === p.id ? 600 : 400, transition: 'all 0.2s' }}>
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </nav>
 
         <div style={{ marginTop: 'auto', paddingTop: '1.5rem' }}>
