@@ -1,5 +1,7 @@
 'use client';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { Suspense } from 'react';
 
 const cards = [
   {
@@ -46,26 +48,57 @@ const cards = [
     accentBg: 'rgba(96, 165, 250, 0.08)',
   },
   {
-    href: '#',
+    href: '/settings',
     title: 'Settings',
-    description: 'Customize your workspace theme, background pattern and toggle between light and dark mode from the sidebar.',
+    description: 'Manage your billing, customize your workspace theme, background pattern and toggle between light and dark mode.',
     icon: (
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
         <circle cx="12" cy="12" r="3"/>
-        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l-.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
       </svg>
     ),
     accent: '#9CA3AF',
     accentBg: 'rgba(156, 163, 175, 0.08)',
-    disabled: true,
   },
 ];
+
+function UpgradeBanner() {
+  const params = useSearchParams();
+  const upgraded = params.get('upgraded');
+  if (upgraded !== '1') return null;
+
+  return (
+    <div style={{
+      background: 'linear-gradient(90deg, #ECFDF5, #D1FAE5)',
+      border: '1px solid #6EE7B7',
+      borderRadius: 12,
+      padding: '14px 20px',
+      marginBottom: 28,
+      display: 'flex',
+      alignItems: 'center',
+      gap: 10,
+      maxWidth: 580,
+      width: '100%',
+    }}>
+      <span style={{ fontSize: 20 }}>🎉</span>
+      <div>
+        <p style={{ fontWeight: 700, color: '#065F46', fontSize: '0.9rem', margin: 0 }}>Subscription activated!</p>
+        <p style={{ color: '#047857', fontSize: '0.78rem', margin: 0 }}>Welcome to Koryo. Your workspace now has full access.</p>
+      </div>
+    </div>
+  );
+}
 
 export default function Home() {
   const slackInstallUrl = `${process.env.NEXT_PUBLIC_API_URL}/slack/install`;
 
   return (
     <div className="bg-gray-50 min-h-screen flex flex-col items-center justify-center px-6 py-12">
+
+      {/* Upgrade success banner */}
+      <Suspense fallback={null}>
+        <UpgradeBanner />
+      </Suspense>
 
       {/* Header */}
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', marginBottom: '52px' }}>
@@ -94,71 +127,58 @@ export default function Home() {
         maxWidth: '580px',
         marginBottom: '32px',
       }}>
-        {cards.map((card) => {
-          const Wrapper = card.disabled ? 'div' : Link;
-          const wrapperProps = card.disabled ? {} : { href: card.href };
+        {cards.map((card) => (
+          <Link
+            key={card.title}
+            href={card.href}
+            className="bg-white"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+              padding: '20px',
+              borderRadius: '14px',
+              border: '1px solid rgba(0,0,0,0.07)',
+              textDecoration: 'none',
+              cursor: 'pointer',
+              transition: 'transform 0.15s, box-shadow 0.15s',
+            }}
+            onMouseEnter={(e) => {
+              (e.currentTarget as HTMLElement).style.transform = 'translateY(-2px)';
+              (e.currentTarget as HTMLElement).style.boxShadow = '0 8px 24px rgba(0,0,0,0.08)';
+            }}
+            onMouseLeave={(e) => {
+              (e.currentTarget as HTMLElement).style.transform = '';
+              (e.currentTarget as HTMLElement).style.boxShadow = '';
+            }}
+          >
+            <div style={{
+              width: '42px',
+              height: '42px',
+              borderRadius: '10px',
+              backgroundColor: card.accentBg,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: card.accent,
+            }}>
+              {card.icon}
+            </div>
 
-          return (
-            <Wrapper
-              key={card.title}
-              {...(wrapperProps as any)}
-              className="bg-white"
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '12px',
-                padding: '20px',
-                borderRadius: '14px',
-                border: '1px solid rgba(0,0,0,0.07)',
-                textDecoration: 'none',
-                cursor: card.disabled ? 'default' : 'pointer',
-                opacity: card.disabled ? 0.55 : 1,
-                transition: 'transform 0.15s, box-shadow 0.15s',
-              }}
-              onMouseEnter={(e: React.MouseEvent<HTMLElement>) => {
-                if (!card.disabled) {
-                  (e.currentTarget as HTMLElement).style.transform = 'translateY(-2px)';
-                  (e.currentTarget as HTMLElement).style.boxShadow = `0 8px 24px rgba(0,0,0,0.08)`;
-                }
-              }}
-              onMouseLeave={(e: React.MouseEvent<HTMLElement>) => {
-                (e.currentTarget as HTMLElement).style.transform = '';
-                (e.currentTarget as HTMLElement).style.boxShadow = '';
-              }}
-            >
-              {/* Icon */}
-              <div style={{
-                width: '42px',
-                height: '42px',
-                borderRadius: '10px',
-                backgroundColor: card.accentBg,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: card.accent,
-              }}>
-                {card.icon}
-              </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+              <p className="text-gray-900" style={{ fontSize: '0.95rem', fontWeight: 600, margin: 0 }}>
+                {card.title}
+              </p>
+              <p className="text-gray-500" style={{ fontSize: '0.78rem', margin: 0, lineHeight: 1.55 }}>
+                {card.description}
+              </p>
+            </div>
 
-              {/* Text */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                <p className="text-gray-900" style={{ fontSize: '0.95rem', fontWeight: 600, margin: 0 }}>
-                  {card.title}
-                </p>
-                <p className="text-gray-500" style={{ fontSize: '0.78rem', margin: 0, lineHeight: 1.55 }}>
-                  {card.description}
-                </p>
-              </div>
-
-              {/* Arrow */}
-              {!card.disabled && (
-                <div style={{ marginTop: 'auto', color: card.accent, fontSize: '1rem', opacity: 0.6 }}>
-                  →
-                </div>
-              )}
-            </Wrapper>
-          );
-        })}
+            <div style={{ marginTop: 'auto', color: card.accent, fontSize: '1rem', opacity: 0.6 }}>
+              →
+            </div>
+          </Link>
+        ))}
       </div>
 
       {/* Add to Slack button */}
