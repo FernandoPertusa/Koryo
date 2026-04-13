@@ -863,10 +863,17 @@ app.action('open_survey_modal', async ({ ack, body, action, client }) => {
   const userComments = {};
   commentsResult.rows.forEach(r => { userComments[r.question_index] = true; });
 
+  // Load any previously saved partial answers so the user doesn't lose progress
+  const prevResponse = await pool.query(
+    'SELECT answers FROM responses WHERE survey_id = $1 AND user_id = $2 AND completed = false',
+    [surveyId, userId]
+  );
+  const savedAnswers = prevResponse.rows.length > 0 ? safeParseJSON(prevResponse.rows[0].answers) : {};
+
   const totalPages = Math.ceil(survey.questions.length / QUESTIONS_PER_PAGE);
   const isLastPage = totalPages <= 1;
-  const blocks = buildPageBlocks(survey, surveyId, 0, totalPages, {}, userComments);
-  const privateMeta = JSON.stringify({ page: 0, surveyId, totalPages, answers: {}, userComments });
+  const blocks = buildPageBlocks(survey, surveyId, 0, totalPages, savedAnswers, userComments);
+  const privateMeta = JSON.stringify({ page: 0, surveyId, totalPages, answers: savedAnswers, userComments });
 
   await client.views.open({
     trigger_id: body.trigger_id,
