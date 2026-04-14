@@ -318,8 +318,57 @@ export default function UsersPage() {
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Survey channel</th>
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Start date</th>
                     {customFields.map(f => (
-                      <th key={f.id} className="text-left p-3 text-gray-600 font-medium text-sm">{f.field_label}</th>
+                      <th key={f.id} className="text-left p-3 text-gray-600 font-medium text-sm">
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          {f.field_label}
+                          <button
+                            onClick={() => deleteCustomField(f.id)}
+                            title="Remove field"
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#D1D5DB', fontSize: '14px', lineHeight: 1, padding: '0 2px' }}
+                            onMouseEnter={e => (e.currentTarget.style.color = '#EF4444')}
+                            onMouseLeave={e => (e.currentTarget.style.color = '#D1D5DB')}
+                          >×</button>
+                        </span>
+                      </th>
                     ))}
+                    {customFields.length < 3 && (
+                      <th className="p-3">
+                        {showAddField ? (
+                          <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                            <input
+                              autoFocus
+                              className="border rounded p-1 text-xs text-gray-800 bg-white"
+                              style={{ width: '110px' }}
+                              placeholder='Field name...'
+                              value={newFieldLabel}
+                              onChange={e => setNewFieldLabel(e.target.value)}
+                              onKeyDown={e => { if (e.key === 'Enter') addCustomField(); if (e.key === 'Escape') { setShowAddField(false); setNewFieldLabel(''); } }}
+                            />
+                            <button
+                              onClick={addCustomField}
+                              disabled={addingField || !newFieldLabel.trim()}
+                              style={{ background: '#4F46E5', border: 'none', borderRadius: '4px', color: 'white', fontSize: '11px', padding: '2px 7px', cursor: 'pointer', fontFamily: 'inherit' }}
+                            >
+                              {addingField ? '...' : 'Add'}
+                            </button>
+                            <button
+                              onClick={() => { setShowAddField(false); setNewFieldLabel(''); }}
+                              style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#9CA3AF', fontSize: '14px', lineHeight: 1 }}
+                            >×</button>
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => setShowAddField(true)}
+                            title="Add custom field"
+                            style={{ display: 'flex', alignItems: 'center', gap: '3px', background: 'none', border: '1.5px dashed #D1D5DB', borderRadius: '6px', color: '#9CA3AF', fontSize: '11px', fontWeight: 500, padding: '2px 8px', cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' }}
+                            onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.borderColor = '#4F46E5'; (e.currentTarget as HTMLButtonElement).style.color = '#4F46E5'; }}
+                            onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.borderColor = '#D1D5DB'; (e.currentTarget as HTMLButtonElement).style.color = '#9CA3AF'; }}
+                          >
+                            + Add field
+                          </button>
+                        )}
+                      </th>
+                    )}
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Actions</th>
                   </tr>
                 </thead>
@@ -479,62 +528,6 @@ export default function UsersPage() {
 
           {users.length === 0 && (
             <p className="text-gray-400 text-sm">No users yet. Click "Sync from Slack" to import them.</p>
-          )}
-        </div>
-
-        {/* CUSTOM FIELDS */}
-        <div className="bg-white rounded-xl shadow p-6 mb-6">
-          <div className="flex justify-between items-center mb-4">
-            <div>
-              <h2 className="font-semibold text-gray-700 text-lg">Custom fields</h2>
-              <p className="text-xs text-gray-400 mt-0.5">Add up to 3 extra columns to the members table</p>
-            </div>
-            {customFields.length < 3 && (
-              <button
-                onClick={() => setShowAddField(v => !v)}
-                className="btn-liquid"
-              >
-                + Add field
-              </button>
-            )}
-          </div>
-
-          {showAddField && (
-            <div className="border rounded-xl p-4 mb-4 bg-gray-50 flex gap-2 items-center">
-              <input
-                className="flex-1 border rounded-lg p-2 text-gray-800 text-sm"
-                placeholder='Field name (e.g. "Employee ID")'
-                value={newFieldLabel}
-                onChange={e => setNewFieldLabel(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') addCustomField(); if (e.key === 'Escape') setShowAddField(false); }}
-                autoFocus
-              />
-              <button onClick={addCustomField} disabled={addingField || !newFieldLabel.trim()} className="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-indigo-700 disabled:opacity-50">
-                {addingField ? 'Adding...' : 'Add'}
-              </button>
-              <button onClick={() => { setShowAddField(false); setNewFieldLabel(''); }} className="bg-gray-200 text-gray-700 px-3 py-2 rounded-lg text-sm">
-                Cancel
-              </button>
-            </div>
-          )}
-
-          {customFields.length === 0 ? (
-            <p className="text-gray-400 text-sm">No custom fields yet. Add up to 3.</p>
-          ) : (
-            <div className="space-y-2">
-              {customFields.map(f => (
-                <div key={f.id} className="flex items-center justify-between border rounded-lg px-4 py-3 bg-gray-50">
-                  <div>
-                    <span className="font-medium text-gray-800 text-sm">{f.field_label}</span>
-                    <span className="text-xs text-gray-400 ml-2">({f.field_key})</span>
-                  </div>
-                  <button onClick={() => deleteCustomField(f.id)} className="text-red-400 hover:text-red-600 text-sm">Delete</button>
-                </div>
-              ))}
-              {customFields.length === 3 && (
-                <p className="text-xs text-gray-400 mt-2">Maximum of 3 custom fields reached.</p>
-              )}
-            </div>
           )}
         </div>
 
