@@ -1,8 +1,19 @@
 'use client';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import api from '../lib/api';
 
 type CustomField = { id: number; field_key: string; field_label: string };
+type ColId = 'name' | 'email' | 'role' | 'app_role' | 'survey_channel' | 'join_date' | string;
+
+const STATIC_COLS: ColId[] = ['name', 'email', 'role', 'app_role', 'survey_channel', 'join_date'];
+const COL_LABELS: Record<string, string> = {
+  name: 'Name', email: 'Email', role: 'Job role',
+  app_role: 'Access', survey_channel: 'Survey channel', join_date: 'Start date',
+};
+const APP_ROLE_LABELS: Record<string, string> = {
+  hr_admin: 'HR Admin', polls_creator: 'Polls Creator', end_user: 'End User',
+};
+const LS_KEY = 'koryo_users_col_order';
 
 export default function UsersPage() {
   const [users, setUsers] = useState<any[]>([]);
@@ -40,6 +51,14 @@ export default function UsersPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const importMenuRef = useRef<HTMLDivElement>(null);
 
+  // Table interactivity
+  const [colOrder, setColOrder] = useState<ColId[]>(STATIC_COLS);
+  const [filterText, setFilterText] = useState('');
+  const [sortCol, setSortCol] = useState<ColId | null>(null);
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [dragCol, setDragCol] = useState<ColId | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<ColId | null>(null);
+
   useEffect(() => {
     loadUsers();
     loadGroups();
@@ -56,6 +75,25 @@ export default function UsersPage() {
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, []);
+
+  // Sync column order with custom fields + localStorage
+  useEffect(() => {
+    const stored = localStorage.getItem(LS_KEY);
+    let order: ColId[] = stored ? JSON.parse(stored) : [...STATIC_COLS];
+    const cfIds = customFields.map(f => `cf_${f.id}`);
+    // Add new custom field cols at end
+    for (const cfId of cfIds) {
+      if (!order.includes(cfId)) order = [...order, cfId];
+    }
+    // Remove deleted custom field cols
+    order = order.filter(id => !id.startsWith('cf_') || cfIds.includes(id));
+    setColOrder(order);
+  }, [customFields]);
+
+  const saveColOrder = (newOrder: ColId[]) => {
+    setColOrder(newOrder);
+    localStorage.setItem(LS_KEY, JSON.stringify(newOrder));
+  };
 
   const loadUsers = async () => {
     const res = await api.get('/api/users');
@@ -240,10 +278,260 @@ export default function UsersPage() {
     }
   };
 
-  const APP_ROLE_LABELS: Record<string, string> = {
-    hr_admin: 'HR Admin',
-    polls_creator: 'Polls Creator',
-    end_user: 'End User',
+  // ── Sort ────────────────────────────────────────────────────────────────────
+  const handleSort = (col: ColId) => {
+    if (sortCol === col) {
+      if (sortDir === 'asc') setSortDir('desc');
+      else { setSortCol(null); setSortDir('asc'); }
+    } else {
+      setSortCol(col);
+      setSortDir('asc');
+    }
+  };
+
+  // ── Drag-and-drop column reorder ─────────────────────────────────────────
+  const handleDragStart = (e: React.DragEvent, col: ColId) => {
+    setDragCol(col);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+  const handleDragOver = (e: React.DragEvent, col: ColId) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    setDragOverCol(col);
+  };
+  const handleDrop = (e: React.DragEvent, col: ColId) => {
+    e.preventDefault();
+    if (!dragCol || dragCol === col) { setDragCol(null); setDragOverCol(null); return; }
+    const newOrder = [...colOrder];
+    const fromIdx = newOrder.indexOf(dragCol);
+    const toIdx = newOrder.indexOf(col);
+    newOrder.splice(fromIdx, 1);
+    newOrder.splice(toIdx, 0, dragCol);
+    saveColOrder(newOrder);
+    setDragCol(null);
+    setDragOverCol(null);
+  };
+  const handleDragEnd = () => { setDragCol(null); setDragOverCol(null); };
+
+  // ── Filter + sort ─────────────────────────────────────────────────────────
+  const displayedUsers = useMemo(() => {
+    let list = [...users];
+    if (filterText) {
+      const q = filterText.toLowerCase();
+      list = list.filter(u =>
+        (u.name || '').toLowerCase().includes(q) ||
+        (u.email || '').toLowerCase().includes(q) ||
+        (u.role || '').toLowerCase().includes(q)
+      );
+    }
+    if (sortCol) {
+      list.sort((a, b) => {
+        let va = '', vb = '';
+        if (sortCol.startsWith('cf_')) {
+          const cfId = parseInt(sortCol.slice(3));
+          const cf = customFields.find(f => f.id === cfId);
+          va = cf ? (a.custom_data?.[cf.field_key] || '') : '';
+          vb = cf ? (b.custom_data?.[cf.field_key] || '') : '';
+        } else if (sortCol === 'app_role') {
+          va = APP_ROLE_LABELS[a.app_role || 'end_user'];
+          vb = APP_ROLE_LABELS[b.app_role || 'end_user'];
+        } else if (sortCol === 'join_date') {
+          va = a.join_date || '';
+          vb = b.join_date || '';
+        } else {
+          va = (a[sortCol as keyof typeof a] as string) || '';
+          vb = (b[sortCol as keyof typeof b] as string) || '';
+        }
+        const cmp = va.localeCompare(vb, undefined, { numeric: true, sensitivity: 'base' });
+        return sortDir === 'asc' ? cmp : -cmp;
+      });
+    }
+    return list;
+  }, [users, filterText, sortCol, sortDir, customFields]);
+
+  // ── Column header renderer ───────────────────────────────────────────────
+  const SortArrow = ({ col }: { col: ColId }) => {
+    if (col === 'survey_channel') return null;
+    if (sortCol !== col) return <span style={{ color: '#D1D5DB', fontSize: '11px', marginLeft: '3px' }}>↕</span>;
+    return <span style={{ color: '#4F46E5', fontSize: '11px', marginLeft: '3px' }}>{sortDir === 'asc' ? '↑' : '↓'}</span>;
+  };
+
+  const thStyle = (col: ColId): React.CSSProperties => ({
+    textAlign: 'left', padding: '10px 12px', fontSize: '0.8125rem', fontWeight: 500,
+    color: sortCol === col ? '#4F46E5' : '#6B7280',
+    cursor: col === 'survey_channel' ? 'grab' : 'pointer',
+    userSelect: 'none',
+    borderBottom: dragOverCol === col ? '2px solid #4F46E5' : '2px solid transparent',
+    background: dragCol === col ? 'rgba(79,70,229,0.04)' : undefined,
+    whiteSpace: 'nowrap',
+    transition: 'color 0.1s',
+  });
+
+  const renderTh = (col: ColId) => {
+    const isCf = col.startsWith('cf_');
+    const cfId = isCf ? parseInt(col.slice(3)) : null;
+    const cf = cfId !== null ? customFields.find(f => f.id === cfId) : null;
+    const label = isCf ? (cf?.field_label || '') : COL_LABELS[col];
+
+    return (
+      <th
+        key={col}
+        draggable
+        onDragStart={e => handleDragStart(e, col)}
+        onDragOver={e => handleDragOver(e, col)}
+        onDrop={e => handleDrop(e, col)}
+        onDragEnd={handleDragEnd}
+        onClick={() => col !== 'survey_channel' && handleSort(col)}
+        style={thStyle(col)}
+      >
+        <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+          <span style={{ color: '#D1D5DB', fontSize: '10px', cursor: 'grab', marginRight: '1px' }} title="Drag to reorder">⠿</span>
+          {label}
+          <SortArrow col={col} />
+          {isCf && cf && (
+            <button
+              onClick={e => { e.stopPropagation(); deleteCustomField(cf.id); }}
+              title="Remove field"
+              style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#D1D5DB', fontSize: '13px', lineHeight: 1, padding: '0 1px', marginLeft: '2px' }}
+              onMouseEnter={e => (e.currentTarget.style.color = '#EF4444')}
+              onMouseLeave={e => (e.currentTarget.style.color = '#D1D5DB')}
+            >×</button>
+          )}
+        </span>
+      </th>
+    );
+  };
+
+  // ── Cell renderer ────────────────────────────────────────────────────────
+  const renderTd = (col: ColId, user: any, isImported: boolean, isEditing: boolean) => {
+    if (col === 'name') return (
+      <td key={col} className="p-3 text-gray-800 font-medium" style={{ whiteSpace: 'nowrap' }}>
+        {user.name}
+        {isImported && (
+          <span style={{ marginLeft: '6px', fontSize: '10px', padding: '1px 5px', borderRadius: '4px', background: '#EEF2FF', color: '#4F46E5', fontWeight: 500 }}>created</span>
+        )}
+      </td>
+    );
+
+    if (col === 'email') return (
+      <td key={col} className="p-3 text-gray-500 text-sm">{user.email || '—'}</td>
+    );
+
+    if (col === 'role') return isEditing ? (
+      <td key={col} className="p-2">
+        <input
+          type="text"
+          className="border rounded p-1 text-sm w-full text-gray-800 bg-white"
+          value={editData.role}
+          onChange={e => setEditData(d => ({ ...d, role: e.target.value }))}
+          placeholder="Job title..."
+          style={{ minWidth: '100px' }}
+        />
+      </td>
+    ) : (
+      <td key={col} className="p-3 text-gray-500 text-sm">{user.role || '—'}</td>
+    );
+
+    if (col === 'app_role') return isEditing ? (
+      <td key={col} className="p-2">
+        <select
+          value={editData.app_role}
+          onChange={e => setEditData(d => ({ ...d, app_role: e.target.value }))}
+          className="border rounded p-1 text-sm text-gray-800 bg-white"
+          style={{ minWidth: '130px' }}
+        >
+          <option value="hr_admin">HR Admin</option>
+          <option value="polls_creator">Polls Creator</option>
+          <option value="end_user">End User</option>
+        </select>
+      </td>
+    ) : (
+      <td key={col} className="p-3 text-gray-500 text-sm">{APP_ROLE_LABELS[user.app_role || 'end_user']}</td>
+    );
+
+    if (col === 'survey_channel') return (
+      <td key={col} className="p-2">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+          <button
+            onClick={() => !isImported && updateSurveyChannel(user.id, 'slack')}
+            disabled={updatingChannel === user.id || isImported}
+            title={isImported ? 'Manually created users can only receive via email' : 'Send via Slack'}
+            style={{
+              padding: '5px 7px', borderRadius: '7px 0 0 7px',
+              border: '1px solid #e5e7eb', borderRight: 'none', background: '#f9fafb',
+              cursor: isImported ? 'not-allowed' : 'pointer',
+              opacity: isImported ? 0.35 : 1, display: 'flex', alignItems: 'center',
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 54 54" xmlns="http://www.w3.org/2000/svg" style={{ opacity: (user.survey_channel || 'slack') === 'slack' ? 1 : 0.3 }}>
+              <path d="M19.712.133a5.381 5.381 0 0 0-5.376 5.387 5.381 5.381 0 0 0 5.376 5.386h5.376V5.52A5.381 5.381 0 0 0 19.712.133m0 14.365H5.376A5.381 5.381 0 0 0 0 19.884a5.381 5.381 0 0 0 5.376 5.387h14.336a5.381 5.381 0 0 0 5.376-5.387 5.381 5.381 0 0 0-5.376-5.386" fill="#36C5F0"/>
+              <path d="M53.76 19.884a5.381 5.381 0 0 0-5.376-5.386 5.381 5.381 0 0 0-5.376 5.386v5.387h5.376a5.381 5.381 0 0 0 5.376-5.387m-14.336 0V5.52A5.381 5.381 0 0 0 34.048.133a5.381 5.381 0 0 0-5.376 5.387v14.364a5.381 5.381 0 0 0 5.376 5.387 5.381 5.381 0 0 0 5.376-5.387" fill="#2EB67D"/>
+              <path d="M34.048 54a5.381 5.381 0 0 0 5.376-5.387 5.381 5.381 0 0 0-5.376-5.386h-5.376v5.386A5.381 5.381 0 0 0 34.048 54m0-14.365h14.336a5.381 5.381 0 0 0 5.376-5.386 5.381 5.381 0 0 0-5.376-5.387H34.048a5.381 5.381 0 0 0-5.376 5.387 5.381 5.381 0 0 0 5.376 5.386" fill="#ECB22E"/>
+              <path d="M0 34.249a5.381 5.381 0 0 0 5.376 5.386 5.381 5.381 0 0 0 5.376-5.386v-5.387H5.376A5.381 5.381 0 0 0 0 34.249m14.336 0v14.364A5.381 5.381 0 0 0 19.712 54a5.381 5.381 0 0 0 5.376-5.387V34.249a5.381 5.381 0 0 0-5.376-5.387 5.381 5.381 0 0 0-5.376 5.387" fill="#E01E5A"/>
+            </svg>
+          </button>
+          <button
+            onClick={() => updateSurveyChannel(user.id, 'email')}
+            disabled={updatingChannel === user.id || !user.email}
+            title={user.email ? 'Send via email' : 'No email address stored'}
+            style={{
+              padding: '5px 7px', borderRadius: '0 7px 7px 0',
+              border: '1px solid #e5e7eb',
+              background: user.survey_channel === 'email' ? '#4F46E5' : '#f9fafb',
+              cursor: user.email ? 'pointer' : 'not-allowed',
+              opacity: user.email ? 1 : 0.4, display: 'flex', alignItems: 'center',
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={user.survey_channel === 'email' ? 'white' : '#9ca3af'} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
+            </svg>
+          </button>
+        </div>
+        {user.survey_channel === 'email' && !user.email && (
+          <p style={{ color: '#EF4444', fontSize: '10px', marginTop: '2px' }}>⚠ No email</p>
+        )}
+      </td>
+    );
+
+    if (col === 'join_date') return isEditing ? (
+      <td key={col} className="p-2">
+        <input
+          type="date"
+          className="border rounded p-1 text-sm text-gray-800 bg-white"
+          value={editData.join_date}
+          onChange={e => setEditData(d => ({ ...d, join_date: e.target.value }))}
+        />
+      </td>
+    ) : (
+      <td key={col} className="p-3 text-gray-500 text-sm">
+        {user.join_date ? new Date(user.join_date).toLocaleDateString('en-GB') : '—'}
+      </td>
+    );
+
+    // Custom field
+    if (col.startsWith('cf_')) {
+      const cfId = parseInt(col.slice(3));
+      const cf = customFields.find(f => f.id === cfId);
+      if (!cf) return <td key={col} />;
+      return isEditing ? (
+        <td key={col} className="p-2">
+          <input
+            type="text"
+            className="border rounded p-1 text-sm w-full text-gray-800 bg-white"
+            value={editData.custom_data[cf.field_key] || ''}
+            onChange={e => setEditData(d => ({ ...d, custom_data: { ...d.custom_data, [cf.field_key]: e.target.value } }))}
+            placeholder={cf.field_label}
+            style={{ minWidth: '80px' }}
+          />
+        </td>
+      ) : (
+        <td key={col} className="p-3 text-gray-500 text-sm">
+          {(user.custom_data || {})[cf.field_key] || '—'}
+        </td>
+      );
+    }
+
+    return <td key={col} />;
   };
 
   return (
@@ -356,41 +644,60 @@ export default function UsersPage() {
             </div>
           </div>
 
+          {/* Filter input */}
+          {users.length > 0 && (
+            <div style={{ marginBottom: '12px' }}>
+              <div style={{ position: 'relative', maxWidth: '280px' }}>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#9CA3AF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+                  style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}>
+                  <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input
+                  type="text"
+                  placeholder="Filter by name, email or role..."
+                  value={filterText}
+                  onChange={e => setFilterText(e.target.value)}
+                  style={{
+                    width: '100%', padding: '7px 10px 7px 32px', border: '1px solid #E5E7EB',
+                    borderRadius: '8px', fontSize: '0.8125rem', color: '#374151', background: '#FAFAFA',
+                    outline: 'none', fontFamily: 'inherit',
+                  }}
+                  onFocus={e => (e.currentTarget.style.borderColor = '#818CF8')}
+                  onBlur={e => (e.currentTarget.style.borderColor = '#E5E7EB')}
+                />
+                {filterText && (
+                  <button
+                    onClick={() => setFilterText('')}
+                    style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: '#9CA3AF', fontSize: '16px', lineHeight: 1, padding: 0 }}
+                  >×</button>
+                )}
+              </div>
+              {filterText && (
+                <p style={{ fontSize: '0.75rem', color: '#9CA3AF', marginTop: '4px' }}>
+                  {displayedUsers.length} of {users.length} users
+                </p>
+              )}
+            </div>
+          )}
+
           {users.length > 0 && (
             <div className="table-scroll-mobile overflow-x-auto">
-              <table className="w-full" style={{ minWidth: '700px' }}>
-                <thead className="bg-gray-50 border-b">
+              <table className="w-full" style={{ minWidth: '700px', borderCollapse: 'collapse' }}>
+                <thead style={{ background: '#F9FAFB', borderBottom: '1px solid #F3F4F6' }}>
                   <tr>
-                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Name</th>
-                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Email</th>
-                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Job role</th>
-                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Access</th>
-                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Survey channel</th>
-                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Start date</th>
-                    {customFields.map(f => (
-                      <th key={f.id} className="text-left p-3 text-gray-600 font-medium text-sm">
-                        <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          {f.field_label}
-                          <button
-                            onClick={() => deleteCustomField(f.id)}
-                            title="Remove field"
-                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#D1D5DB', fontSize: '14px', lineHeight: 1, padding: '0 2px' }}
-                            onMouseEnter={e => (e.currentTarget.style.color = '#EF4444')}
-                            onMouseLeave={e => (e.currentTarget.style.color = '#D1D5DB')}
-                          >×</button>
-                        </span>
-                      </th>
-                    ))}
-                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Actions</th>
+                    {colOrder.map(col => renderTh(col))}
+                    {/* Actions — fixed, not reorderable */}
+                    <th style={{ textAlign: 'left', padding: '10px 12px', fontSize: '0.8125rem', fontWeight: 500, color: '#6B7280', whiteSpace: 'nowrap' }}>Actions</th>
+                    {/* Add field — always last */}
                     {customFields.length < 3 && (
-                      <th className="p-3">
+                      <th style={{ padding: '10px 12px' }}>
                         {showAddField ? (
                           <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                             <input
                               autoFocus
                               className="border rounded p-1 text-xs text-gray-800 bg-white"
                               style={{ width: '110px' }}
-                              placeholder='Field name...'
+                              placeholder="Field name..."
                               value={newFieldLabel}
                               onChange={e => setNewFieldLabel(e.target.value)}
                               onKeyDown={e => { if (e.key === 'Enter') addCustomField(); if (e.key === 'Escape') { setShowAddField(false); setNewFieldLabel(''); } }}
@@ -423,140 +730,21 @@ export default function UsersPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {users.map(user => {
+                  {displayedUsers.length === 0 ? (
+                    <tr>
+                      <td colSpan={colOrder.length + 2} style={{ padding: '24px', textAlign: 'center', color: '#9CA3AF', fontSize: '0.875rem' }}>
+                        No users match "{filterText}"
+                      </td>
+                    </tr>
+                  ) : displayedUsers.map(user => {
                     const isImported = !user.slack_user_id;
+                    const isEditing = editingUser === user.id;
                     return (
-                      <tr key={user.id} className="border-b last:border-0 hover:bg-gray-50">
-                        <td className="p-3 text-gray-800 font-medium">
-                          {user.name}
-                          {isImported && (
-                            <span style={{ marginLeft: '6px', fontSize: '10px', padding: '1px 5px', borderRadius: '4px', background: '#EEF2FF', color: '#4F46E5', fontWeight: 500 }}>created</span>
-                          )}
-                        </td>
-                        <td className="p-3 text-gray-500 text-sm">{user.email || '—'}</td>
-
-                        {/* Job role */}
-                        {editingUser === user.id ? (
-                          <td className="p-2">
-                            <input
-                              type="text"
-                              className="border rounded p-1 text-sm w-full text-gray-800 bg-white"
-                              value={editData.role}
-                              onChange={e => setEditData(d => ({ ...d, role: e.target.value }))}
-                              placeholder="Job title..."
-                            />
-                          </td>
-                        ) : (
-                          <td className="p-3 text-gray-500 text-sm">{user.role || '—'}</td>
-                        )}
-
-                        {/* Access */}
-                        {editingUser === user.id ? (
-                          <td className="p-2">
-                            <select
-                              value={editData.app_role}
-                              onChange={e => setEditData(d => ({ ...d, app_role: e.target.value }))}
-                              className="border rounded p-1 text-sm text-gray-800 bg-white"
-                              style={{ minWidth: '130px' }}
-                            >
-                              <option value="hr_admin">HR Admin</option>
-                              <option value="polls_creator">Polls Creator</option>
-                              <option value="end_user">End User</option>
-                            </select>
-                          </td>
-                        ) : (
-                          <td className="p-3 text-gray-500 text-sm">{APP_ROLE_LABELS[user.app_role || 'end_user']}</td>
-                        )}
-
-                        {/* Survey channel */}
-                        <td className="p-2">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                            {/* Slack button */}
-                            <button
-                              onClick={() => !isImported && updateSurveyChannel(user.id, 'slack')}
-                              disabled={updatingChannel === user.id || isImported}
-                              title={isImported ? 'Manually created users can only receive via email' : 'Send via Slack'}
-                              style={{
-                                padding: '5px 7px', borderRadius: '7px 0 0 7px',
-                                border: '1px solid #e5e7eb', borderRight: 'none',
-                                background: '#f9fafb',
-                                cursor: isImported ? 'not-allowed' : 'pointer',
-                                opacity: isImported ? 0.35 : 1,
-                                display: 'flex', alignItems: 'center',
-                                transition: 'background 0.15s',
-                              }}
-                            >
-                              {/* Slack logo SVG */}
-                              <svg width="15" height="15" viewBox="0 0 54 54" xmlns="http://www.w3.org/2000/svg" style={{ opacity: (user.survey_channel || 'slack') === 'slack' ? 1 : 0.3 }}>
-                                <path d="M19.712.133a5.381 5.381 0 0 0-5.376 5.387 5.381 5.381 0 0 0 5.376 5.386h5.376V5.52A5.381 5.381 0 0 0 19.712.133m0 14.365H5.376A5.381 5.381 0 0 0 0 19.884a5.381 5.381 0 0 0 5.376 5.387h14.336a5.381 5.381 0 0 0 5.376-5.387 5.381 5.381 0 0 0-5.376-5.386" fill="#36C5F0"/>
-                                <path d="M53.76 19.884a5.381 5.381 0 0 0-5.376-5.386 5.381 5.381 0 0 0-5.376 5.386v5.387h5.376a5.381 5.381 0 0 0 5.376-5.387m-14.336 0V5.52A5.381 5.381 0 0 0 34.048.133a5.381 5.381 0 0 0-5.376 5.387v14.364a5.381 5.381 0 0 0 5.376 5.387 5.381 5.381 0 0 0 5.376-5.387" fill="#2EB67D"/>
-                                <path d="M34.048 54a5.381 5.381 0 0 0 5.376-5.387 5.381 5.381 0 0 0-5.376-5.386h-5.376v5.386A5.381 5.381 0 0 0 34.048 54m0-14.365h14.336a5.381 5.381 0 0 0 5.376-5.386 5.381 5.381 0 0 0-5.376-5.387H34.048a5.381 5.381 0 0 0-5.376 5.387 5.381 5.381 0 0 0 5.376 5.386" fill="#ECB22E"/>
-                                <path d="M0 34.249a5.381 5.381 0 0 0 5.376 5.386 5.381 5.381 0 0 0 5.376-5.386v-5.387H5.376A5.381 5.381 0 0 0 0 34.249m14.336 0v14.364A5.381 5.381 0 0 0 19.712 54a5.381 5.381 0 0 0 5.376-5.387V34.249a5.381 5.381 0 0 0-5.376-5.387 5.381 5.381 0 0 0-5.376 5.387" fill="#E01E5A"/>
-                              </svg>
-                            </button>
-                            {/* Email button */}
-                            <button
-                              onClick={() => updateSurveyChannel(user.id, 'email')}
-                              disabled={updatingChannel === user.id || !user.email}
-                              title={user.email ? 'Send via email' : 'No email address stored'}
-                              style={{
-                                padding: '5px 7px', borderRadius: '0 7px 7px 0',
-                                border: '1px solid #e5e7eb',
-                                background: user.survey_channel === 'email' ? '#4F46E5' : '#f9fafb',
-                                cursor: user.email ? 'pointer' : 'not-allowed',
-                                opacity: user.email ? 1 : 0.4,
-                                display: 'flex', alignItems: 'center',
-                                transition: 'background 0.15s',
-                              }}
-                            >
-                              {/* Envelope icon */}
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={user.survey_channel === 'email' ? 'white' : '#9ca3af'} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
-                              </svg>
-                            </button>
-                          </div>
-                          {user.survey_channel === 'email' && !user.email && (
-                            <p style={{ color: '#EF4444', fontSize: '10px', marginTop: '2px' }}>⚠ No email</p>
-                          )}
-                        </td>
-
-                        {/* Start date */}
-                        {editingUser === user.id ? (
-                          <td className="p-2">
-                            <input
-                              type="date"
-                              className="border rounded p-1 text-sm text-gray-800 bg-white"
-                              value={editData.join_date}
-                              onChange={e => setEditData(d => ({ ...d, join_date: e.target.value }))}
-                            />
-                          </td>
-                        ) : (
-                          <td className="p-3 text-gray-500 text-sm">
-                            {user.join_date ? new Date(user.join_date).toLocaleDateString('en-GB') : '—'}
-                          </td>
-                        )}
-
-                        {/* Custom fields */}
-                        {customFields.map(f => (
-                          editingUser === user.id ? (
-                            <td key={f.id} className="p-2">
-                              <input
-                                type="text"
-                                className="border rounded p-1 text-sm w-full text-gray-800 bg-white"
-                                value={editData.custom_data[f.field_key] || ''}
-                                onChange={e => setEditData(d => ({ ...d, custom_data: { ...d.custom_data, [f.field_key]: e.target.value } }))}
-                                placeholder={f.field_label}
-                              />
-                            </td>
-                          ) : (
-                            <td key={f.id} className="p-3 text-gray-500 text-sm">
-                              {(user.custom_data || {})[f.field_key] || '—'}
-                            </td>
-                          )
-                        ))}
+                      <tr key={user.id} style={{ borderBottom: '1px solid #F9FAFB' }} className="hover:bg-gray-50">
+                        {colOrder.map(col => renderTd(col, user, isImported, isEditing))}
 
                         {/* Actions */}
-                        {editingUser === user.id ? (
+                        {isEditing ? (
                           <td className="p-2">
                             <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
                               <button onClick={() => saveUser(user.id)} className="bg-green-600 text-white px-2 py-1 rounded text-xs">Save</button>
@@ -600,7 +788,7 @@ export default function UsersPage() {
                             </div>
                           </td>
                         )}
-                        {/* Empty td to align with + Add field header */}
+                        {/* Empty td for + Add field column */}
                         {customFields.length < 3 && <td />}
                       </tr>
                     );
