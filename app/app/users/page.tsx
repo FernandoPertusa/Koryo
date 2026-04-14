@@ -1,25 +1,54 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import api from '../lib/api';
+
+type CustomField = { id: number; field_key: string; field_label: string };
 
 export default function UsersPage() {
   const [users, setUsers] = useState<any[]>([]);
   const [groups, setGroups] = useState<any[]>([]);
+  const [customFields, setCustomFields] = useState<CustomField[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [selectedMembers, setSelectedMembers] = useState<string[]>([]);
   const [groupName, setGroupName] = useState('');
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [editingUser, setEditingUser] = useState<string | null>(null);
-  const [editData, setEditData] = useState<{join_date: string, role: string}>({ join_date: '', role: '' });
-  const [updatingAppRole, setUpdatingAppRole] = useState<string | null>(null);
+  const [editData, setEditData] = useState<{ join_date: string; role: string; app_role: string; custom_data: Record<string, string> }>({
+    join_date: '', role: '', app_role: 'end_user', custom_data: {},
+  });
   const [updatingChannel, setUpdatingChannel] = useState<string | null>(null);
   const [editingGroup, setEditingGroup] = useState<any | null>(null);
+  const [expandedGroupMembers, setExpandedGroupMembers] = useState<number | null>(null);
   const [editGroupName, setEditGroupName] = useState('');
   const [editGroupMembers, setEditGroupMembers] = useState<string[]>([]);
+
+  // Custom fields management
+  const [showAddField, setShowAddField] = useState(false);
+  const [newFieldLabel, setNewFieldLabel] = useState('');
+  const [addingField, setAddingField] = useState(false);
+
+  // Import
+  const [showImportMenu, setShowImportMenu] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState<{ created: number; updated: number; skipped: number; errors: string[] } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const importMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     loadUsers();
     loadGroups();
+    loadCustomFields();
+  }, []);
+
+  // Close import menu on outside click
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (importMenuRef.current && !importMenuRef.current.contains(e.target as Node)) {
+        setShowImportMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
   }, []);
 
   const loadUsers = async () => {
@@ -32,6 +61,11 @@ export default function UsersPage() {
     setGroups(res.data.groups);
   };
 
+  const loadCustomFields = async () => {
+    const res = await api.get('/api/custom-fields');
+    setCustomFields(res.data.fields);
+  };
+
   const syncUsers = async () => {
     setSyncing(true);
     const res = await api.get('/api/users/sync');
@@ -40,10 +74,65 @@ export default function UsersPage() {
     loadUsers();
   };
 
+  const addCustomField = async () => {
+    if (!newFieldLabel.trim()) return;
+    setAddingField(true);
+    try {
+      await api.post('/api/custom-fields', { label: newFieldLabel.trim() });
+      setNewFieldLabel('');
+      setShowAddField(false);
+      await loadCustomFields();
+    } catch (err: any) {
+      alert(err?.response?.data?.error || 'Error adding field');
+    } finally {
+      setAddingField(false);
+    }
+  };
+
+  const deleteCustomField = async (id: number) => {
+    if (!confirm('Delete this custom field? Data stored in this field will remain on users but won\'t be visible.')) return;
+    await api.delete(`/api/custom-fields/${id}`);
+    await loadCustomFields();
+  };
+
+  const downloadTemplate = async () => {
+    try {
+      const res = await api.get('/api/users/template', { responseType: 'blob' });
+      const url = URL.createObjectURL(new Blob([res.data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'koryo_users_template.xlsx';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      alert('Error downloading template');
+    }
+    setShowImportMenu(false);
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    setImporting(true);
+    setShowImportMenu(false);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await api.post('/api/users/import', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setImportResult(res.data);
+      await loadUsers();
+    } catch (err: any) {
+      alert(err?.response?.data?.error || 'Import failed');
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const toggleMember = (id: string) => {
-    setSelectedMembers(prev =>
-      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
-    );
+    setSelectedMembers(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   };
 
   const createGroup = async () => {
@@ -66,7 +155,15 @@ export default function UsersPage() {
 
   const saveUser = async (userId: string) => {
     try {
-      await api.put(`/api/users/${userId}`, editData);
+      const user = users.find(u => u.id === userId);
+      await api.put(`/api/users/${userId}`, {
+        join_date: editData.join_date,
+        role: editData.role,
+        custom_data: editData.custom_data,
+      });
+      if (editData.app_role !== (user?.app_role || 'end_user')) {
+        await api.put(`/api/users/${userId}/app-role`, { app_role: editData.app_role });
+      }
       setEditingUser(null);
       await loadUsers();
     } catch (error) {
@@ -82,31 +179,16 @@ export default function UsersPage() {
   };
 
   const saveGroupEdit = async () => {
-    await api.put(`/api/groups/${editingGroup.id}`, {
-      name: editGroupName,
-      member_ids: editGroupMembers
-    });
+    await api.put(`/api/groups/${editingGroup.id}`, { name: editGroupName, member_ids: editGroupMembers });
     setEditingGroup(null);
     loadGroups();
   };
 
   const toggleEditMember = (id: string) => {
-    setEditGroupMembers(prev =>
-      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
-    );
+    setEditGroupMembers(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   };
 
   const getUserName = (id: string) => users.find(u => u.id === id)?.name || id;
-
-  const updateAppRole = async (userId: string, app_role: string) => {
-    setUpdatingAppRole(userId);
-    try {
-      await api.put(`/api/users/${userId}/app-role`, { app_role });
-      await loadUsers();
-    } finally {
-      setUpdatingAppRole(null);
-    }
-  };
 
   const updateSurveyChannel = async (userId: string, survey_channel: string) => {
     setUpdatingChannel(userId);
@@ -125,8 +207,8 @@ export default function UsersPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 page-container p-6">
-      <div className="max-w-4xl mx-auto">
+    <div className="page-container p-6" style={{ minHeight: '100%' }}>
+      <div style={{ width: '100%' }}>
         <div className="flex items-center gap-3 mb-6">
           <div style={{ width: '42px', height: '42px', borderRadius: '10px', backgroundColor: 'rgba(129,140,248,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#818CF8', flexShrink: 0 }}>
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -134,21 +216,91 @@ export default function UsersPage() {
           <h1 className="text-2xl font-bold text-gray-900">Users</h1>
         </div>
 
+        {/* Import result banner */}
+        {importResult && (
+          <div style={{ background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: '10px', padding: '12px 16px', marginBottom: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+            <div>
+              <p style={{ fontWeight: 600, color: '#15803D', fontSize: '0.875rem' }}>Import complete</p>
+              <p style={{ fontSize: '0.8rem', color: '#166534', marginTop: '2px' }}>
+                {importResult.created} created · {importResult.updated} updated · {importResult.skipped} skipped
+              </p>
+              {importResult.errors.length > 0 && (
+                <p style={{ fontSize: '0.75rem', color: '#92400E', marginTop: '4px' }}>{importResult.errors.slice(0, 3).join(' · ')}</p>
+              )}
+            </div>
+            <button onClick={() => setImportResult(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#6B7280', fontSize: '18px', lineHeight: 1 }}>×</button>
+          </div>
+        )}
+
         {/* USERS */}
         <div className="bg-white rounded-xl shadow p-6 mb-6">
-          <div className="flex justify-between items-center mb-4">
+          <div className="flex justify-between items-center mb-4" style={{ flexWrap: 'wrap', gap: '8px' }}>
             <h2 className="font-semibold text-gray-700 text-lg">Workspace members</h2>
-            <div className="flex gap-2">
+            <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
               <button
-                onClick={() => { loadUsers(); loadGroups(); }}
+                onClick={() => { loadUsers(); loadGroups(); loadCustomFields(); }}
                 className="bg-gray-200 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-300 text-sm"
               >
                 Refresh
               </button>
-              <button
-                onClick={syncUsers}
-                disabled={syncing}
-                className="btn-liquid"              >
+
+              {/* Import Data dropdown */}
+              <div style={{ position: 'relative' }} ref={importMenuRef}>
+                <button
+                  onClick={() => setShowImportMenu(v => !v)}
+                  disabled={importing}
+                  style={{
+                    padding: '8px 14px', borderRadius: '8px', border: '1.5px solid #E5E7EB',
+                    background: 'white', color: '#374151', fontSize: '0.875rem', fontWeight: 500,
+                    cursor: importing ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: '6px',
+                    fontFamily: 'inherit',
+                  }}
+                >
+                  {importing ? 'Importing...' : (
+                    <>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+                      </svg>
+                      Import data
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="6 9 12 15 18 9"/></svg>
+                    </>
+                  )}
+                </button>
+                {showImportMenu && (
+                  <div style={{
+                    position: 'absolute', top: 'calc(100% + 6px)', right: 0, zIndex: 50,
+                    background: 'white', border: '1px solid #E5E7EB', borderRadius: '10px',
+                    boxShadow: '0 4px 20px rgba(0,0,0,0.1)', minWidth: '180px', overflow: 'hidden',
+                  }}>
+                    <button
+                      onClick={downloadTemplate}
+                      style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '100%', padding: '10px 14px', background: 'none', border: 'none', cursor: 'pointer', fontSize: '0.875rem', color: '#374151', textAlign: 'left', fontFamily: 'inherit' }}
+                      onMouseEnter={e => (e.currentTarget.style.background = '#F9FAFB')}
+                      onMouseLeave={e => (e.currentTarget.style.background = 'none')}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+                      </svg>
+                      Download template
+                    </button>
+                    <div style={{ borderTop: '1px solid #F3F4F6' }} />
+                    <button
+                      onClick={() => fileInputRef.current?.click()}
+                      style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '100%', padding: '10px 14px', background: 'none', border: 'none', cursor: 'pointer', fontSize: '0.875rem', color: '#374151', textAlign: 'left', fontFamily: 'inherit' }}
+                      onMouseEnter={e => (e.currentTarget.style.background = '#F9FAFB')}
+                      onMouseLeave={e => (e.currentTarget.style.background = 'none')}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+                      </svg>
+                      Upload file
+                    </button>
+                  </div>
+                )}
+                <input ref={fileInputRef} type="file" accept=".xlsx,.xls" style={{ display: 'none' }} onChange={handleFileUpload} />
+              </div>
+
+              <button onClick={syncUsers} disabled={syncing} className="btn-liquid">
                 {syncing ? 'Syncing...' : 'Sync from Slack'}
               </button>
             </div>
@@ -165,139 +317,161 @@ export default function UsersPage() {
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Access</th>
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Survey channel</th>
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Start date</th>
+                    {customFields.map(f => (
+                      <th key={f.id} className="text-left p-3 text-gray-600 font-medium text-sm">{f.field_label}</th>
+                    ))}
                     <th className="text-left p-3 text-gray-600 font-medium text-sm">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {users.map(user => (
-                    <tr key={user.id} className="border-b last:border-0 hover:bg-gray-50">
-                      <td className="p-3 text-gray-800 font-medium">{user.name}</td>
-                      <td className="p-3 text-gray-500 text-sm">{user.email || '—'}</td>
-
-                      {editingUser === user.id ? (
-                        <td className="p-2">
-                          <input
-                            type="text"
-                            className="border rounded p-1 text-sm w-full text-gray-800 bg-white"
-                            value={editData.role}
-                            onChange={e => setEditData(d => ({ ...d, role: e.target.value }))}
-                            placeholder="Job title..."
-                          />
+                  {users.map(user => {
+                    const isImported = !user.slack_user_id;
+                    return (
+                      <tr key={user.id} className="border-b last:border-0 hover:bg-gray-50">
+                        <td className="p-3 text-gray-800 font-medium">
+                          {user.name}
+                          {isImported && (
+                            <span style={{ marginLeft: '6px', fontSize: '10px', padding: '1px 5px', borderRadius: '4px', background: '#EEF2FF', color: '#4F46E5', fontWeight: 500 }}>imported</span>
+                          )}
                         </td>
-                      ) : (
-                        <td className="p-3 text-gray-500 text-sm">{user.role || '—'}</td>
-                      )}
+                        <td className="p-3 text-gray-500 text-sm">{user.email || '—'}</td>
 
-                      {/* App role dropdown */}
-                      <td className="p-2">
-                        <select
-                          value={user.app_role || 'end_user'}
-                          disabled={updatingAppRole === user.id}
-                          onChange={e => updateAppRole(user.id, e.target.value)}
-                          className="border rounded p-1 text-sm text-gray-800 bg-white"
-                          style={{ minWidth: '130px' }}
-                        >
-                          <option value="hr_admin">HR Admin</option>
-                          <option value="polls_creator">Polls Creator</option>
-                          <option value="end_user">End User</option>
-                        </select>
-                      </td>
-
-                      {/* Survey channel toggle */}
-                      <td className="p-2">
-                        <div className="flex items-center gap-1">
-                          <button
-                            onClick={() => updateSurveyChannel(user.id, 'slack')}
-                            disabled={updatingChannel === user.id}
-                            title="Slack"
-                            style={{
-                              padding: '3px 8px',
-                              borderRadius: '6px 0 0 6px',
-                              border: '1px solid #d1d5db',
-                              borderRight: 'none',
-                              fontSize: '12px',
-                              fontWeight: (user.survey_channel || 'slack') === 'slack' ? 700 : 400,
-                              background: (user.survey_channel || 'slack') === 'slack' ? '#4F46E5' : '#f9fafb',
-                              color: (user.survey_channel || 'slack') === 'slack' ? 'white' : '#6b7280',
-                              cursor: 'pointer',
-                              transition: 'all .15s',
-                            }}
-                          >
-                            Slack
-                          </button>
-                          <button
-                            onClick={() => updateSurveyChannel(user.id, 'email')}
-                            disabled={updatingChannel === user.id}
-                            title={user.email ? 'Email' : 'No email address stored'}
-                            style={{
-                              padding: '3px 8px',
-                              borderRadius: '0 6px 6px 0',
-                              border: '1px solid #d1d5db',
-                              fontSize: '12px',
-                              fontWeight: user.survey_channel === 'email' ? 700 : 400,
-                              background: user.survey_channel === 'email' ? '#4F46E5' : '#f9fafb',
-                              color: user.survey_channel === 'email' ? 'white' : '#6b7280',
-                              cursor: user.email ? 'pointer' : 'not-allowed',
-                              opacity: user.email ? 1 : 0.5,
-                              transition: 'all .15s',
-                            }}
-                          >
-                            Email
-                          </button>
-                        </div>
-                        {user.survey_channel === 'email' && !user.email && (
-                          <p style={{ color: '#EF4444', fontSize: '10px', marginTop: '2px' }}>⚠ No email</p>
+                        {/* Job role */}
+                        {editingUser === user.id ? (
+                          <td className="p-2">
+                            <input
+                              type="text"
+                              className="border rounded p-1 text-sm w-full text-gray-800 bg-white"
+                              value={editData.role}
+                              onChange={e => setEditData(d => ({ ...d, role: e.target.value }))}
+                              placeholder="Job title..."
+                            />
+                          </td>
+                        ) : (
+                          <td className="p-3 text-gray-500 text-sm">{user.role || '—'}</td>
                         )}
-                      </td>
 
-                      {editingUser === user.id ? (
+                        {/* Access */}
+                        {editingUser === user.id ? (
+                          <td className="p-2">
+                            <select
+                              value={editData.app_role}
+                              onChange={e => setEditData(d => ({ ...d, app_role: e.target.value }))}
+                              className="border rounded p-1 text-sm text-gray-800 bg-white"
+                              style={{ minWidth: '130px' }}
+                            >
+                              <option value="hr_admin">HR Admin</option>
+                              <option value="polls_creator">Polls Creator</option>
+                              <option value="end_user">End User</option>
+                            </select>
+                          </td>
+                        ) : (
+                          <td className="p-3 text-gray-500 text-sm">{APP_ROLE_LABELS[user.app_role || 'end_user']}</td>
+                        )}
+
+                        {/* Survey channel */}
                         <td className="p-2">
-                          <input
-                            type="date"
-                            className="border rounded p-1 text-sm text-gray-800 bg-white"
-                            value={editData.join_date}
-                            onChange={e => setEditData(d => ({ ...d, join_date: e.target.value }))}
-                          />
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => !isImported && updateSurveyChannel(user.id, 'slack')}
+                              disabled={updatingChannel === user.id || isImported}
+                              title={isImported ? 'Imported users can only receive via email' : 'Slack'}
+                              style={{
+                                padding: '3px 8px', borderRadius: '6px 0 0 6px',
+                                border: '1px solid #d1d5db', borderRight: 'none', fontSize: '12px',
+                                fontWeight: (user.survey_channel || 'slack') === 'slack' ? 700 : 400,
+                                background: (user.survey_channel || 'slack') === 'slack' ? '#4F46E5' : '#f9fafb',
+                                color: (user.survey_channel || 'slack') === 'slack' ? 'white' : '#6b7280',
+                                cursor: isImported ? 'not-allowed' : 'pointer',
+                                opacity: isImported ? 0.4 : 1,
+                              }}
+                            >
+                              Slack
+                            </button>
+                            <button
+                              onClick={() => updateSurveyChannel(user.id, 'email')}
+                              disabled={updatingChannel === user.id || !user.email}
+                              title={user.email ? 'Email' : 'No email address stored'}
+                              style={{
+                                padding: '3px 8px', borderRadius: '0 6px 6px 0',
+                                border: '1px solid #d1d5db', fontSize: '12px',
+                                fontWeight: user.survey_channel === 'email' ? 700 : 400,
+                                background: user.survey_channel === 'email' ? '#4F46E5' : '#f9fafb',
+                                color: user.survey_channel === 'email' ? 'white' : '#6b7280',
+                                cursor: user.email ? 'pointer' : 'not-allowed',
+                                opacity: user.email ? 1 : 0.5,
+                              }}
+                            >
+                              Email
+                            </button>
+                          </div>
+                          {user.survey_channel === 'email' && !user.email && (
+                            <p style={{ color: '#EF4444', fontSize: '10px', marginTop: '2px' }}>⚠ No email</p>
+                          )}
                         </td>
-                      ) : (
-                        <td className="p-3 text-gray-500 text-sm">
-                          {user.join_date ? new Date(user.join_date).toLocaleDateString('en-GB') : '—'}
-                        </td>
-                      )}
 
-                      {editingUser === user.id ? (
-                        <td className="p-2 flex gap-1">
-                          <button
-                            onClick={() => saveUser(user.id)}
-                            className="bg-green-600 text-white px-2 py-1 rounded text-xs"
-                          >
-                            Save
-                          </button>
-                          <button
-                            onClick={() => setEditingUser(null)}
-                            className="bg-gray-200 text-gray-700 px-2 py-1 rounded text-xs"
-                          >
-                            Cancel
-                          </button>
-                        </td>
-                      ) : (
-                        <td className="p-3">
-                          <button
-                            onClick={() => {
-                              setEditingUser(user.id);
-                              setEditData({
-                                join_date: user.join_date?.split('T')[0] || '',
-                                role: user.role || ''
-                              });
-                            }}
-                            className="text-blue-500 hover:text-blue-700 text-xs"
-                          >
-                            Edit
-                          </button>
-                        </td>
-                      )}
-                    </tr>
-                  ))}
+                        {/* Start date */}
+                        {editingUser === user.id ? (
+                          <td className="p-2">
+                            <input
+                              type="date"
+                              className="border rounded p-1 text-sm text-gray-800 bg-white"
+                              value={editData.join_date}
+                              onChange={e => setEditData(d => ({ ...d, join_date: e.target.value }))}
+                            />
+                          </td>
+                        ) : (
+                          <td className="p-3 text-gray-500 text-sm">
+                            {user.join_date ? new Date(user.join_date).toLocaleDateString('en-GB') : '—'}
+                          </td>
+                        )}
+
+                        {/* Custom fields */}
+                        {customFields.map(f => (
+                          editingUser === user.id ? (
+                            <td key={f.id} className="p-2">
+                              <input
+                                type="text"
+                                className="border rounded p-1 text-sm w-full text-gray-800 bg-white"
+                                value={editData.custom_data[f.field_key] || ''}
+                                onChange={e => setEditData(d => ({ ...d, custom_data: { ...d.custom_data, [f.field_key]: e.target.value } }))}
+                                placeholder={f.field_label}
+                              />
+                            </td>
+                          ) : (
+                            <td key={f.id} className="p-3 text-gray-500 text-sm">
+                              {(user.custom_data || {})[f.field_key] || '—'}
+                            </td>
+                          )
+                        ))}
+
+                        {/* Actions */}
+                        {editingUser === user.id ? (
+                          <td className="p-2" style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                            <button onClick={() => saveUser(user.id)} className="bg-green-600 text-white px-2 py-1 rounded text-xs">Save</button>
+                            <button onClick={() => setEditingUser(null)} className="bg-gray-200 text-gray-700 px-2 py-1 rounded text-xs">Cancel</button>
+                          </td>
+                        ) : (
+                          <td className="p-3">
+                            <button
+                              onClick={() => {
+                                setEditingUser(user.id);
+                                setEditData({
+                                  join_date: user.join_date?.split('T')[0] || '',
+                                  role: user.role || '',
+                                  app_role: user.app_role || 'end_user',
+                                  custom_data: { ...(user.custom_data || {}) },
+                                });
+                              }}
+                              className="text-blue-500 hover:text-blue-700 text-xs"
+                            >
+                              Edit
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -308,14 +482,67 @@ export default function UsersPage() {
           )}
         </div>
 
+        {/* CUSTOM FIELDS */}
+        <div className="bg-white rounded-xl shadow p-6 mb-6">
+          <div className="flex justify-between items-center mb-4">
+            <div>
+              <h2 className="font-semibold text-gray-700 text-lg">Custom fields</h2>
+              <p className="text-xs text-gray-400 mt-0.5">Add up to 3 extra columns to the members table</p>
+            </div>
+            {customFields.length < 3 && (
+              <button
+                onClick={() => setShowAddField(v => !v)}
+                className="btn-liquid"
+              >
+                + Add field
+              </button>
+            )}
+          </div>
+
+          {showAddField && (
+            <div className="border rounded-xl p-4 mb-4 bg-gray-50 flex gap-2 items-center">
+              <input
+                className="flex-1 border rounded-lg p-2 text-gray-800 text-sm"
+                placeholder='Field name (e.g. "Employee ID")'
+                value={newFieldLabel}
+                onChange={e => setNewFieldLabel(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') addCustomField(); if (e.key === 'Escape') setShowAddField(false); }}
+                autoFocus
+              />
+              <button onClick={addCustomField} disabled={addingField || !newFieldLabel.trim()} className="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-indigo-700 disabled:opacity-50">
+                {addingField ? 'Adding...' : 'Add'}
+              </button>
+              <button onClick={() => { setShowAddField(false); setNewFieldLabel(''); }} className="bg-gray-200 text-gray-700 px-3 py-2 rounded-lg text-sm">
+                Cancel
+              </button>
+            </div>
+          )}
+
+          {customFields.length === 0 ? (
+            <p className="text-gray-400 text-sm">No custom fields yet. Add up to 3.</p>
+          ) : (
+            <div className="space-y-2">
+              {customFields.map(f => (
+                <div key={f.id} className="flex items-center justify-between border rounded-lg px-4 py-3 bg-gray-50">
+                  <div>
+                    <span className="font-medium text-gray-800 text-sm">{f.field_label}</span>
+                    <span className="text-xs text-gray-400 ml-2">({f.field_key})</span>
+                  </div>
+                  <button onClick={() => deleteCustomField(f.id)} className="text-red-400 hover:text-red-600 text-sm">Delete</button>
+                </div>
+              ))}
+              {customFields.length === 3 && (
+                <p className="text-xs text-gray-400 mt-2">Maximum of 3 custom fields reached.</p>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* GROUPS */}
         <div className="bg-white rounded-xl shadow p-6">
           <div className="flex justify-between items-center mb-4">
             <h2 className="font-semibold text-gray-700 text-lg">Groups</h2>
-            <button
-              onClick={() => setShowCreateGroup(!showCreateGroup)}
-              className="btn-liquid"
-            >
+            <button onClick={() => setShowCreateGroup(!showCreateGroup)} className="btn-liquid">
               + Create group
             </button>
           </div>
@@ -332,20 +559,13 @@ export default function UsersPage() {
               <div className="divide-y border rounded-lg bg-white mb-3 max-h-48 overflow-y-auto">
                 {users.map(user => (
                   <label key={user.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={selectedMembers.includes(user.id)}
-                      onChange={() => toggleMember(user.id)}
-                      className="accent-blue-600"
-                    />
+                    <input type="checkbox" checked={selectedMembers.includes(user.id)} onChange={() => toggleMember(user.id)} className="accent-blue-600" />
                     <span className="text-gray-700 text-sm">{user.name}</span>
                   </label>
                 ))}
               </div>
               <div className="flex justify-between items-center">
-                <span className="text-sm text-gray-500">
-                  {selectedMembers.length} member{selectedMembers.length !== 1 ? 's' : ''} selected
-                </span>
+                <span className="text-sm text-gray-500">{selectedMembers.length} member{selectedMembers.length !== 1 ? 's' : ''} selected</span>
                 <div className="flex gap-2">
                   <button onClick={() => setShowCreateGroup(false)} className="bg-gray-200 text-gray-700 px-3 py-1 rounded-lg text-sm">Cancel</button>
                   <button onClick={createGroup} className="bg-blue-600 text-white px-3 py-1 rounded-lg text-sm hover:bg-blue-700">Save group</button>
@@ -358,17 +578,31 @@ export default function UsersPage() {
             <p className="text-gray-400 text-sm">No groups yet.</p>
           ) : (
             groups.map(g => (
-              <div key={g.id} className="flex justify-between items-center border-b py-3 last:border-0">
-                <div>
-                  <p className="font-medium text-gray-800">{g.name}</p>
-                  <p className="text-sm text-gray-400">
-                    {g.member_ids?.length} member{g.member_ids?.length !== 1 ? 's' : ''}: {g.member_ids?.map(getUserName).join(', ')}
-                  </p>
+              <div key={g.id} className="border-b last:border-0">
+                <div className="flex justify-between items-center py-3">
+                  <div>
+                    <p className="font-medium text-gray-800">{g.name}</p>
+                    <button
+                      onClick={() => setExpandedGroupMembers(expandedGroupMembers === g.id ? null : g.id)}
+                      className="text-sm text-indigo-500 hover:text-indigo-700"
+                    >
+                      {g.member_ids?.length} member{g.member_ids?.length !== 1 ? 's' : ''} {expandedGroupMembers === g.id ? '▲' : '▼'}
+                    </button>
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={() => openEditGroup(g)} className="text-blue-500 hover:text-blue-700 text-sm">Edit</button>
+                    <button onClick={() => deleteGroup(g.id)} className="text-red-400 hover:text-red-600 text-sm">Delete</button>
+                  </div>
                 </div>
-                <div className="flex gap-2">
-                  <button onClick={() => openEditGroup(g)} className="text-blue-500 hover:text-blue-700 text-sm">Edit</button>
-                  <button onClick={() => deleteGroup(g.id)} className="text-red-400 hover:text-red-600 text-sm">Delete</button>
-                </div>
+                {expandedGroupMembers === g.id && (
+                  <div className="pb-3 pl-2">
+                    <div className="border rounded-lg bg-gray-50 divide-y">
+                      {g.member_ids?.map((id: string) => (
+                        <div key={id} className="px-3 py-2 text-sm text-gray-700">{getUserName(id)}</div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ))
           )}
@@ -389,19 +623,12 @@ export default function UsersPage() {
               <div className="divide-y border rounded-lg bg-white mb-4 max-h-48 overflow-y-auto">
                 {users.map(user => (
                   <label key={user.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={editGroupMembers.includes(user.id)}
-                      onChange={() => toggleEditMember(user.id)}
-                      className="accent-blue-600"
-                    />
+                    <input type="checkbox" checked={editGroupMembers.includes(user.id)} onChange={() => toggleEditMember(user.id)} className="accent-blue-600" />
                     <span className="text-gray-700 text-sm">{user.name}</span>
                   </label>
                 ))}
               </div>
-              <p className="text-sm text-gray-500 mb-4">
-                {editGroupMembers.length} member{editGroupMembers.length !== 1 ? 's' : ''} selected
-              </p>
+              <p className="text-sm text-gray-500 mb-4">{editGroupMembers.length} member{editGroupMembers.length !== 1 ? 's' : ''} selected</p>
               <div className="flex gap-2">
                 <button onClick={() => setEditingGroup(null)} className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg">Cancel</button>
                 <button onClick={saveGroupEdit} className="flex-1 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700">Save changes</button>
