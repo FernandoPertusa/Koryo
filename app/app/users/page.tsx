@@ -259,7 +259,7 @@ export default function UsersPage() {
         )}
 
         {/* USERS */}
-        <div className="bg-white rounded-xl shadow p-6 mb-6">
+        <div className="bg-white rounded-xl shadow p-6 mb-6" style={{ position: 'relative', zIndex: 10 }}>
           <div className="flex justify-between items-center mb-4" style={{ flexWrap: 'wrap', gap: '8px' }}>
             <h2 className="font-semibold text-gray-700 text-lg">Workspace members</h2>
             <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
@@ -294,7 +294,7 @@ export default function UsersPage() {
                 </button>
                 {showImportMenu && (
                   <div style={{
-                    position: 'absolute', top: 'calc(100% + 6px)', right: 0, zIndex: 50,
+                    position: 'absolute', top: 'calc(100% + 6px)', right: 0, zIndex: 9999,
                     background: 'white', border: '1px solid #E5E7EB', borderRadius: '10px',
                     boxShadow: '0 4px 20px rgba(0,0,0,0.1)', minWidth: '180px', overflow: 'hidden',
                   }}>

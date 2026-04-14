@@ -387,7 +387,10 @@ receiver.app.get('/api/users', requireAuth, requireRole('hr_admin'), async (req,
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const result = await pool.query(
-      'SELECT id, slack_user_id, slack_workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data FROM users WHERE workspace_id = $1 ORDER BY name',
+      `SELECT id,
+              CASE WHEN slack_workspace_id IS NOT NULL THEN id ELSE NULL END AS slack_user_id,
+              slack_workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data
+       FROM users WHERE workspace_id = $1 ORDER BY name`,
       [workspaceId]
     );
     res.json({ users: result.rows });
@@ -1473,10 +1476,11 @@ receiver.app.post('/api/users', requireAuth, requireRole('hr_admin'), async (req
     if (!['hr_admin', 'polls_creator', 'end_user'].includes(app_role)) return res.status(400).json({ error: 'Valid access level is required' });
     const existing = await pool.query('SELECT id FROM users WHERE LOWER(email) = $1 AND workspace_id = $2', [email.trim().toLowerCase(), workspaceId]);
     if (existing.rows.length > 0) return res.status(400).json({ error: 'A user with this email already exists' });
+    const userId = 'usr_' + crypto.randomBytes(8).toString('hex');
     const result = await pool.query(
-      `INSERT INTO users (workspace_id, name, email, role, join_date, app_role, survey_channel)
-       VALUES ($1, $2, $3, $4, $5, $6, 'email') RETURNING *`,
-      [workspaceId, name?.trim() || email.trim(), email.trim().toLowerCase(), role?.trim() || null, join_date || null, app_role]
+      `INSERT INTO users (id, workspace_id, name, email, role, join_date, app_role, survey_channel)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'email') RETURNING *`,
+      [userId, workspaceId, name?.trim() || email.trim(), email.trim().toLowerCase(), role?.trim() || null, join_date || null, app_role]
     );
     res.json({ user: result.rows[0] });
   } catch (error) {
