@@ -1678,10 +1678,10 @@ receiver.app.put('/api/users/:id', requireAuth, requireRole('hr_admin'), async (
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { id } = req.params;
-    const { join_date, role } = req.body;
+    const { join_date, role, custom_data } = req.body;
     await pool.query(
-      'UPDATE users SET join_date = $1, role = $2 WHERE id = $3 AND workspace_id = $4',
-      [join_date || null, role || null, id, workspaceId]
+      'UPDATE users SET join_date = $1, role = $2, custom_data = COALESCE($3, custom_data) WHERE id = $4 AND workspace_id = $5',
+      [join_date || null, role || null, custom_data ? JSON.stringify(custom_data) : null, id, workspaceId]
     );
     res.json({ updated: true });
   } catch (error) {
@@ -1712,6 +1712,199 @@ receiver.app.put('/api/users/:id/survey-channel', requireAuth, requireRole('hr_a
     await pool.query('UPDATE users SET survey_channel = $1 WHERE id = $2 AND workspace_id = $3', [survey_channel, req.params.id, workspaceId]);
     res.json({ updated: true });
   } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ─── Custom Fields ────────────────────────────────────────────────────────────
+
+receiver.app.get('/api/custom-fields', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT * FROM custom_fields WHERE workspace_id = $1 ORDER BY created_at ASC',
+      [req.workspaceId]
+    );
+    res.json({ fields: result.rows });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.post('/api/custom-fields', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const { label } = req.body;
+    if (!label?.trim()) return res.status(400).json({ error: 'Label is required' });
+    const count = await pool.query(
+      'SELECT COUNT(*) FROM custom_fields WHERE workspace_id = $1', [req.workspaceId]
+    );
+    if (parseInt(count.rows[0].count) >= 3) {
+      return res.status(400).json({ error: 'Maximum 3 custom fields allowed' });
+    }
+    // Generate a stable key: cf_1, cf_2, cf_3
+    const existing = await pool.query(
+      'SELECT field_key FROM custom_fields WHERE workspace_id = $1', [req.workspaceId]
+    );
+    const usedKeys = existing.rows.map(r => r.field_key);
+    const key = ['cf_1', 'cf_2', 'cf_3'].find(k => !usedKeys.includes(k));
+    const result = await pool.query(
+      'INSERT INTO custom_fields (workspace_id, field_key, field_label) VALUES ($1, $2, $3) RETURNING *',
+      [req.workspaceId, key, label.trim()]
+    );
+    res.json({ field: result.rows[0] });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.delete('/api/custom-fields/:id', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    await pool.query(
+      'DELETE FROM custom_fields WHERE id = $1 AND workspace_id = $2',
+      [req.params.id, req.workspaceId]
+    );
+    res.json({ deleted: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ─── User Import / Export Template ───────────────────────────────────────────
+
+const XLSX = require('xlsx');
+const multer = require('multer');
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+
+receiver.app.get('/api/users/template', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const [usersResult, fieldsResult] = await Promise.all([
+      pool.query('SELECT * FROM users WHERE workspace_id = $1 ORDER BY name ASC', [req.workspaceId]),
+      pool.query('SELECT * FROM custom_fields WHERE workspace_id = $1 ORDER BY created_at ASC', [req.workspaceId]),
+    ]);
+    const users = usersResult.rows;
+    const customFields = fieldsResult.rows;
+
+    const headers = ['Name', 'Email', 'Job Role', 'Start Date', 'Access', 'Survey Channel', ...customFields.map(f => f.field_label)];
+    const APP_ROLE_LABELS = { hr_admin: 'HR Admin', polls_creator: 'Polls Creator', end_user: 'End User' };
+    const rows = users.map(u => {
+      const base = [
+        u.name || '',
+        u.email || '',
+        u.role || '',
+        u.join_date ? new Date(u.join_date).toISOString().split('T')[0] : '',
+        APP_ROLE_LABELS[u.app_role || 'end_user'] || 'End User',
+        u.survey_channel || 'slack',
+      ];
+      const custom = customFields.map(f => (u.custom_data || {})[f.field_key] || '');
+      return [...base, ...custom];
+    });
+
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    // Style header row width
+    ws['!cols'] = headers.map((h, i) => ({ wch: i === 0 ? 25 : i === 1 ? 30 : 18 }));
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Users');
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="koryo_users_template.xlsx"');
+    res.send(buf);
+  } catch (error) {
+    console.error('Template error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.post('/api/users/import', requireAuth, requireRole('hr_admin'), upload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+
+    const workspaceId = req.workspaceId;
+    const customFields = (await pool.query(
+      'SELECT * FROM custom_fields WHERE workspace_id = $1 ORDER BY created_at ASC', [workspaceId]
+    )).rows;
+
+    const wb = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true });
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
+
+    if (!rows.length) return res.status(400).json({ error: 'File is empty' });
+
+    // Build header → field_key map for custom fields
+    const labelToKey = {};
+    customFields.forEach(f => { labelToKey[f.field_label.toLowerCase()] = f.field_key; });
+
+    const APP_ROLE_MAP = {
+      'hr admin': 'hr_admin', 'hr_admin': 'hr_admin',
+      'polls creator': 'polls_creator', 'polls_creator': 'polls_creator',
+      'end user': 'end_user', 'end_user': 'end_user',
+    };
+
+    let created = 0, updated = 0, skipped = 0;
+    const errors = [];
+
+    for (const row of rows) {
+      const email = (row['Email'] || row['email'] || '').toString().trim().toLowerCase();
+      if (!email) { skipped++; errors.push(`Row skipped: no email`); continue; }
+
+      const name = (row['Name'] || row['name'] || '').toString().trim();
+      const jobRole = (row['Job Role'] || row['job role'] || row['role'] || '').toString().trim();
+      const startDateRaw = row['Start Date'] || row['start date'] || '';
+      let startDate = null;
+      if (startDateRaw) {
+        const d = startDateRaw instanceof Date ? startDateRaw : new Date(startDateRaw);
+        if (!isNaN(d)) startDate = d.toISOString().split('T')[0];
+      }
+      const accessRaw = (row['Access'] || row['access'] || '').toString().trim().toLowerCase();
+      const appRole = APP_ROLE_MAP[accessRaw] || null;
+      const channelRaw = (row['Survey Channel'] || row['survey channel'] || '').toString().trim().toLowerCase();
+      const surveyChannel = ['slack', 'email'].includes(channelRaw) ? channelRaw : null;
+
+      // Build custom_data patch
+      const customPatch = {};
+      customFields.forEach(f => {
+        const val = (row[f.field_label] || row[f.field_label.toLowerCase()] || '').toString().trim();
+        if (val) customPatch[f.field_key] = val;
+      });
+
+      // Find existing user
+      const existing = await pool.query(
+        'SELECT * FROM users WHERE LOWER(email) = $1 AND workspace_id = $2',
+        [email, workspaceId]
+      );
+
+      if (existing.rows.length > 0) {
+        // Update
+        const u = existing.rows[0];
+        const newCustomData = { ...(u.custom_data || {}), ...customPatch };
+        await pool.query(
+          `UPDATE users SET
+            name = COALESCE(NULLIF($1, ''), name),
+            role = COALESCE(NULLIF($2, ''), role),
+            join_date = COALESCE($3, join_date),
+            app_role = COALESCE($4, app_role),
+            survey_channel = COALESCE($5, survey_channel),
+            custom_data = $6
+          WHERE id = $7 AND workspace_id = $8`,
+          [name || null, jobRole || null, startDate, appRole, surveyChannel, JSON.stringify(newCustomData), u.id, workspaceId]
+        );
+        updated++;
+      } else {
+        // Create new user
+        if (!email) { skipped++; errors.push(`Row skipped: no email for new user`); continue; }
+        const newCustomData = customPatch;
+        await pool.query(
+          `INSERT INTO users (workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data)
+           VALUES ($1, $2, $3, $4, $5, $6, 'email', $7)`,
+          [workspaceId, name || email, email, jobRole || null, startDate, appRole || 'end_user', JSON.stringify(newCustomData)]
+        );
+        created++;
+      }
+    }
+
+    res.json({ created, updated, skipped, errors });
+  } catch (error) {
+    console.error('Import error:', error);
     res.status(500).json({ error: error.message });
   }
 });
@@ -2514,6 +2707,19 @@ receiver.router.post('/api/stripe/webhook',
         created_at TIMESTAMPTZ DEFAULT NOW()
       )
     `);
+
+    // ── Custom fields + import ───────────────────────────────────────────────
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS custom_fields (
+        id           SERIAL PRIMARY KEY,
+        workspace_id VARCHAR(20) NOT NULL,
+        field_key    VARCHAR(10) NOT NULL,
+        field_label  TEXT NOT NULL,
+        created_at   TIMESTAMPTZ DEFAULT NOW(),
+        UNIQUE (workspace_id, field_key)
+      )
+    `);
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);
 
     await app.start(process.env.PORT || 3001);
     console.log('⚡️ Koryo bot corriendo en el puerto 3001');
