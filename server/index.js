@@ -506,12 +506,18 @@ receiver.app.get('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cre
           ls.deadline AS last_deadline,
           ls.reminder_enabled AS last_reminder_enabled,
           ls.sent_at AS last_sent_at,
-          ls.user_ids AS last_user_ids
+          ls.user_ids AS last_user_ids,
+          COALESCE(array_length(ls.user_ids, 1), 0) AS last_sent_to,
+          COALESCE(rc.response_count, 0) AS response_count
         FROM surveys s
         LEFT JOIN LATERAL (
           SELECT deadline, reminder_enabled, sent_at, user_ids
           FROM survey_sends WHERE survey_id = s.id ORDER BY sent_at DESC LIMIT 1
         ) ls ON true
+        LEFT JOIN LATERAL (
+          SELECT COUNT(DISTINCT user_id)::int AS response_count
+          FROM responses WHERE survey_id = s.id AND completed = true
+        ) rc ON true
         WHERE s.workspace_id = $1 AND (LOWER(s.title) LIKE $2 OR s.id::text = $2)
         ORDER BY s.created_at DESC
       `;
@@ -523,12 +529,18 @@ receiver.app.get('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cre
           ls.deadline AS last_deadline,
           ls.reminder_enabled AS last_reminder_enabled,
           ls.sent_at AS last_sent_at,
-          ls.user_ids AS last_user_ids
+          ls.user_ids AS last_user_ids,
+          COALESCE(array_length(ls.user_ids, 1), 0) AS last_sent_to,
+          COALESCE(rc.response_count, 0) AS response_count
         FROM surveys s
         LEFT JOIN LATERAL (
           SELECT deadline, reminder_enabled, sent_at, user_ids
           FROM survey_sends WHERE survey_id = s.id ORDER BY sent_at DESC LIMIT 1
         ) ls ON true
+        LEFT JOIN LATERAL (
+          SELECT COUNT(DISTINCT user_id)::int AS response_count
+          FROM responses WHERE survey_id = s.id AND completed = true
+        ) rc ON true
         WHERE s.workspace_id = $1
         ORDER BY s.created_at DESC
       `;

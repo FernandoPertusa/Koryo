@@ -43,6 +43,7 @@ export default function SettingsPage() {
   const [trial, setTrial] = useState<TrialStatus | null>(null);
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [portalLoading, setPortalLoading] = useState(false);
+  const [billingError, setBillingError] = useState('');
   const [patternId, setPatternId] = useState('none');
   const [dark, setDark] = useState(false);
 
@@ -69,21 +70,25 @@ export default function SettingsPage() {
   };
 
   const handleCheckout = async () => {
+    setBillingError('');
     setCheckoutLoading(true);
     try {
       const res = await api.post('/api/stripe/checkout');
       window.location.href = res.data.url;
-    } catch {
+    } catch (err: any) {
+      setBillingError(err?.response?.data?.error || 'Could not start checkout. Please try again.');
       setCheckoutLoading(false);
     }
   };
 
   const handlePortal = async () => {
+    setBillingError('');
     setPortalLoading(true);
     try {
       const res = await api.post('/api/stripe/portal');
       window.location.href = res.data.url;
-    } catch {
+    } catch (err: any) {
+      setBillingError(err?.response?.data?.error || 'Could not open billing portal. Please try again.');
       setPortalLoading(false);
     }
   };
@@ -189,6 +194,12 @@ export default function SettingsPage() {
                 {trial.plan === 'trial' && (
                   <div style={{ background: '#F5F3FF', border: '1px solid #DDD6FE', borderRadius: 8, padding: '10px 14px', fontSize: '0.8rem', color: '#6D28D9' }}>
                     You're on a 14-day free trial. Upgrade anytime to keep access after it ends.
+                  </div>
+                )}
+
+                {billingError && (
+                  <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: 8, padding: '10px 14px', fontSize: '0.8rem', color: '#DC2626', marginTop: 8 }}>
+                    {billingError}
                   </div>
                 )}
               </div>

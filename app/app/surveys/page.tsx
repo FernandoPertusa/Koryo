@@ -369,7 +369,7 @@ export default function SurveysPage() {
 
   return (
     <div className="page-container p-6" style={{ minHeight: '100%' }}>
-      <div className="max-w-3xl mx-auto">
+      <div style={{ width: '100%' }}>
         <div className="flex items-center justify-between mb-6" style={{ flexWrap: 'wrap', gap: '12px' }}>
           <div className="flex items-center gap-3">
             <div style={{ width: '42px', height: '42px', borderRadius: '10px', backgroundColor: 'rgba(167,139,250,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#A78BFA', flexShrink: 0 }}>
@@ -842,22 +842,32 @@ export default function SurveysPage() {
                             >
                               {expandedDetails[s.id] ? 'Details ▲' : 'Details ▼'}
                             </button>
-                            {!(s.last_deadline && new Date(s.last_deadline) <= new Date()) && (
-                              <button
-                                onClick={() => openReminderModal(s)}
-                                className="text-xs text-yellow-600 px-3 py-1.5 rounded-lg border bg-yellow-50 hover:bg-yellow-100"
-                              >
-                                Remind
-                              </button>
-                            )}
-                            {!s.last_deadline && (
-                              <button
-                                onClick={() => setClosingConfirm(s.id)}
-                                className="text-xs text-red-500 px-3 py-1.5 rounded-lg border bg-red-50 hover:bg-red-100"
-                              >
-                                Close
-                              </button>
-                            )}
+                            {!(s.last_deadline && new Date(s.last_deadline) <= new Date()) && (() => {
+                              const allResponded = s.last_sent_to > 0 && s.response_count >= s.last_sent_to;
+                              return (
+                                <button
+                                  onClick={() => !allResponded && openReminderModal(s)}
+                                  disabled={allResponded}
+                                  title={allResponded ? 'All recipients have responded' : undefined}
+                                  className={`text-xs px-3 py-1.5 rounded-lg border ${allResponded ? 'text-gray-400 bg-gray-50 cursor-not-allowed' : 'text-yellow-600 bg-yellow-50 hover:bg-yellow-100'}`}
+                                >
+                                  Remind
+                                </button>
+                              );
+                            })()}
+                            {!s.last_deadline && (() => {
+                              const allResponded = s.last_sent_to > 0 && s.response_count >= s.last_sent_to;
+                              return (
+                                <button
+                                  onClick={() => !allResponded && setClosingConfirm(s.id)}
+                                  disabled={allResponded}
+                                  title={allResponded ? 'All recipients have responded' : undefined}
+                                  className={`text-xs px-3 py-1.5 rounded-lg border ${allResponded ? 'text-gray-400 bg-gray-50 cursor-not-allowed' : 'text-red-500 bg-red-50 hover:bg-red-100'}`}
+                                >
+                                  Close
+                                </button>
+                              );
+                            })()}
                             <button
                               onClick={() => { setCloningSurvey(s); setCloneTitle(`Copy of ${s.title}`); }}
                               className="text-xs text-indigo-500 px-3 py-1.5 rounded-lg border bg-indigo-50 hover:bg-indigo-100"
@@ -936,9 +946,7 @@ export default function SurveysPage() {
                                     {/* Sent at */}
                                     <span style={{ color: '#9CA3AF' }}>Sent at</span>
                                     <span style={{ color: '#374151' }}>
-                                      {new Date(send.sent_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}
-                                      {' — '}
-                                      {new Date(send.sent_at).toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
+                                      {new Date(send.sent_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
                                     </span>
 
                                     {/* Deadline */}

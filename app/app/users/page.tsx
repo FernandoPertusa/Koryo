@@ -10,10 +10,11 @@ export default function UsersPage() {
   const [groupName, setGroupName] = useState('');
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [editingUser, setEditingUser] = useState<string | null>(null);
-  const [editData, setEditData] = useState<{join_date: string, role: string}>({ join_date: '', role: '' });
+  const [editData, setEditData] = useState<{join_date: string, role: string, app_role: string}>({ join_date: '', role: '', app_role: 'end_user' });
   const [updatingAppRole, setUpdatingAppRole] = useState<string | null>(null);
   const [updatingChannel, setUpdatingChannel] = useState<string | null>(null);
   const [editingGroup, setEditingGroup] = useState<any | null>(null);
+  const [expandedGroupMembers, setExpandedGroupMembers] = useState<number | null>(null);
   const [editGroupName, setEditGroupName] = useState('');
   const [editGroupMembers, setEditGroupMembers] = useState<string[]>([]);
 
@@ -66,7 +67,11 @@ export default function UsersPage() {
 
   const saveUser = async (userId: string) => {
     try {
-      await api.put(`/api/users/${userId}`, editData);
+      const user = users.find(u => u.id === userId);
+      await api.put(`/api/users/${userId}`, { join_date: editData.join_date, role: editData.role });
+      if (editData.app_role !== (user?.app_role || 'end_user')) {
+        await api.put(`/api/users/${userId}/app-role`, { app_role: editData.app_role });
+      }
       setEditingUser(null);
       await loadUsers();
     } catch (error) {
@@ -126,7 +131,7 @@ export default function UsersPage() {
 
   return (
     <div className="page-container p-6" style={{ minHeight: '100%' }}>
-      <div className="max-w-4xl mx-auto">
+      <div style={{ width: '100%' }}>
         <div className="flex items-center gap-3 mb-6">
           <div style={{ width: '42px', height: '42px', borderRadius: '10px', backgroundColor: 'rgba(129,140,248,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#818CF8', flexShrink: 0 }}>
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -188,20 +193,23 @@ export default function UsersPage() {
                         <td className="p-3 text-gray-500 text-sm">{user.role || '—'}</td>
                       )}
 
-                      {/* App role dropdown */}
-                      <td className="p-2">
-                        <select
-                          value={user.app_role || 'end_user'}
-                          disabled={updatingAppRole === user.id}
-                          onChange={e => updateAppRole(user.id, e.target.value)}
-                          className="border rounded p-1 text-sm text-gray-800 bg-white"
-                          style={{ minWidth: '130px' }}
-                        >
-                          <option value="hr_admin">HR Admin</option>
-                          <option value="polls_creator">Polls Creator</option>
-                          <option value="end_user">End User</option>
-                        </select>
-                      </td>
+                      {/* App role */}
+                      {editingUser === user.id ? (
+                        <td className="p-2">
+                          <select
+                            value={editData.app_role}
+                            onChange={e => setEditData(d => ({ ...d, app_role: e.target.value }))}
+                            className="border rounded p-1 text-sm text-gray-800 bg-white"
+                            style={{ minWidth: '130px' }}
+                          >
+                            <option value="hr_admin">HR Admin</option>
+                            <option value="polls_creator">Polls Creator</option>
+                            <option value="end_user">End User</option>
+                          </select>
+                        </td>
+                      ) : (
+                        <td className="p-3 text-gray-500 text-sm">{APP_ROLE_LABELS[user.app_role || 'end_user']}</td>
+                      )}
 
                       {/* Survey channel toggle */}
                       <td className="p-2">
@@ -287,7 +295,8 @@ export default function UsersPage() {
                               setEditingUser(user.id);
                               setEditData({
                                 join_date: user.join_date?.split('T')[0] || '',
-                                role: user.role || ''
+                                role: user.role || '',
+                                app_role: user.app_role || 'end_user',
                               });
                             }}
                             className="text-blue-500 hover:text-blue-700 text-xs"
@@ -358,17 +367,31 @@ export default function UsersPage() {
             <p className="text-gray-400 text-sm">No groups yet.</p>
           ) : (
             groups.map(g => (
-              <div key={g.id} className="flex justify-between items-center border-b py-3 last:border-0">
-                <div>
-                  <p className="font-medium text-gray-800">{g.name}</p>
-                  <p className="text-sm text-gray-400">
-                    {g.member_ids?.length} member{g.member_ids?.length !== 1 ? 's' : ''}: {g.member_ids?.map(getUserName).join(', ')}
-                  </p>
+              <div key={g.id} className="border-b last:border-0">
+                <div className="flex justify-between items-center py-3">
+                  <div>
+                    <p className="font-medium text-gray-800">{g.name}</p>
+                    <button
+                      onClick={() => setExpandedGroupMembers(expandedGroupMembers === g.id ? null : g.id)}
+                      className="text-sm text-indigo-500 hover:text-indigo-700"
+                    >
+                      {g.member_ids?.length} member{g.member_ids?.length !== 1 ? 's' : ''} {expandedGroupMembers === g.id ? '▲' : '▼'}
+                    </button>
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={() => openEditGroup(g)} className="text-blue-500 hover:text-blue-700 text-sm">Edit</button>
+                    <button onClick={() => deleteGroup(g.id)} className="text-red-400 hover:text-red-600 text-sm">Delete</button>
+                  </div>
                 </div>
-                <div className="flex gap-2">
-                  <button onClick={() => openEditGroup(g)} className="text-blue-500 hover:text-blue-700 text-sm">Edit</button>
-                  <button onClick={() => deleteGroup(g.id)} className="text-red-400 hover:text-red-600 text-sm">Delete</button>
-                </div>
+                {expandedGroupMembers === g.id && (
+                  <div className="pb-3 pl-2">
+                    <div className="border rounded-lg bg-gray-50 divide-y">
+                      {g.member_ids?.map((id: string) => (
+                        <div key={id} className="px-3 py-2 text-sm text-gray-700">{getUserName(id)}</div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ))
           )}
