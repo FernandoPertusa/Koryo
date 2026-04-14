@@ -9,22 +9,22 @@
     { id: 'none', label: 'None', light: { background: 'transparent' }, dark: { background: 'transparent' } },
     {
       id: 'radial-lines', label: 'Radial',
-      light: { backgroundColor: '#eeecfb', backgroundImage: 'repeating-radial-gradient(circle at 0 0, transparent 0, #eeecfb 10px), repeating-linear-gradient(#7973de22, #7973de)' },
+      light: { backgroundColor: '#eeecfb', backgroundImage: 'repeating-radial-gradient(circle at 0 0, transparent 0, #eeecfb 10px), repeating-linear-gradient(#aaa5f022, #aaa5f0)' },
       dark: { backgroundColor: '#0F172A', backgroundImage: 'repeating-radial-gradient(circle at 0 0, transparent 0, #0F172A 10px), repeating-linear-gradient(#4F46E560, #4F46E580)' },
     },
     {
       id: 'dots', label: 'Dots',
-      light: { backgroundColor: '#eeecfb', backgroundImage: 'radial-gradient(#7973de 0.5px, #eeecfb 0.5px)', backgroundSize: '10px 10px' },
+      light: { backgroundColor: '#eeecfb', backgroundImage: 'radial-gradient(#aaa5f0 0.5px, #eeecfb 0.5px)', backgroundSize: '10px 10px' },
       dark: { backgroundColor: '#0F172A', backgroundImage: 'radial-gradient(#4F46E599 0.5px, #0F172A 0.5px)', backgroundSize: '10px 10px' },
     },
     {
       id: 'diagonal', label: 'Lines',
-      light: { backgroundColor: '#eeecfb', backgroundSize: '10px 10px', backgroundImage: 'repeating-linear-gradient(45deg, #7973de 0, #7973de 1px, #eeecfb 0, #eeecfb 50%)' },
+      light: { backgroundColor: '#eeecfb', backgroundSize: '10px 10px', backgroundImage: 'repeating-linear-gradient(45deg, #aaa5f0 0, #aaa5f0 1px, #eeecfb 0, #eeecfb 50%)' },
       dark: { backgroundColor: '#0F172A', backgroundSize: '10px 10px', backgroundImage: 'repeating-linear-gradient(45deg, #4F46E580 0, #4F46E580 1px, #0F172A 0, #0F172A 50%)' },
     },
     {
       id: 'grid', label: 'Grid',
-      light: { backgroundColor: '#eeecfb', background: 'radial-gradient(circle, transparent 20%, #eeecfb 20%, #eeecfb 80%, transparent 80%, transparent), radial-gradient(circle, transparent 20%, #eeecfb 20%, #eeecfb 80%, transparent 80%, transparent) 25px 25px, linear-gradient(#7973de 2px, transparent 2px) 0 -1px, linear-gradient(90deg, #7973de 2px, #eeecfb 2px) -1px 0', backgroundSize: '50px 50px, 50px 50px, 25px 25px, 25px 25px' },
+      light: { backgroundColor: '#eeecfb', background: 'radial-gradient(circle, transparent 20%, #eeecfb 20%, #eeecfb 80%, transparent 80%, transparent), radial-gradient(circle, transparent 20%, #eeecfb 20%, #eeecfb 80%, transparent 80%, transparent) 25px 25px, linear-gradient(#aaa5f0 2px, transparent 2px) 0 -1px, linear-gradient(90deg, #aaa5f0 2px, #eeecfb 2px) -1px 0', backgroundSize: '50px 50px, 50px 50px, 25px 25px, 25px 25px' },
       dark: { backgroundColor: '#0F172A', background: 'radial-gradient(circle, transparent 20%, #0F172A 20%, #0F172A 80%, transparent 80%, transparent), radial-gradient(circle, transparent 20%, #0F172A 20%, #0F172A 80%, transparent 80%, transparent) 25px 25px, linear-gradient(#4F46E580 2px, transparent 2px) 0 -1px, linear-gradient(90deg, #4F46E580 2px, #0F172A 2px) -1px 0', backgroundSize: '50px 50px, 50px 50px, 25px 25px, 25px 25px' },
     },
   ];

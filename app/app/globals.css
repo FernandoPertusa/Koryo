@@ -19,6 +19,17 @@
   }
 }
 
+/* Light mode: always white background regardless of OS dark mode preference */
+html[data-theme="light"] body,
+html:not([data-theme="dark"]) body {
+  background: #ffffff !important;
+}
+
+html[data-theme="light"] #main-content,
+html:not([data-theme="dark"]) #main-content {
+  background: #f9fafb !important;
+}
+
 body {
   background: var(--background);
   color: var(--foreground);
@@ -221,21 +232,21 @@ input:checked + .toggle-slider:before { transform: translateX(20px); }
 /* Background patterns */
 html[data-pattern="radial-lines"] #main-content {
   background-color: #eeecfb !important;
-  background-image: repeating-radial-gradient(circle at 0 0, transparent 0, #eeecfb 10px), repeating-linear-gradient(#7973de22, #7973de) !important;
+  background-image: repeating-radial-gradient(circle at 0 0, transparent 0, #eeecfb 10px), repeating-linear-gradient(#aaa5f022, #aaa5f0) !important;
 }
 html[data-pattern="dots"] #main-content {
   background-color: #eeecfb !important;
-  background-image: radial-gradient(#7973de 0.5px, #eeecfb 0.5px) !important;
+  background-image: radial-gradient(#aaa5f0 0.5px, #eeecfb 0.5px) !important;
   background-size: 10px 10px !important;
 }
 html[data-pattern="diagonal"] #main-content {
   background-color: #eeecfb !important;
-  background-image: repeating-linear-gradient(45deg, #7973de 0, #7973de 1px, #eeecfb 0, #eeecfb 50%) !important;
+  background-image: repeating-linear-gradient(45deg, #aaa5f0 0, #aaa5f0 1px, #eeecfb 0, #eeecfb 50%) !important;
   background-size: 10px 10px !important;
 }
 html[data-pattern="grid"] #main-content {
   background-color: #eeecfb !important;
-  background: radial-gradient(circle, transparent 20%, #eeecfb 20%, #eeecfb 80%, transparent 80%, transparent), radial-gradient(circle, transparent 20%, #eeecfb 20%, #eeecfb 80%, transparent 80%, transparent) 25px 25px, linear-gradient(#7973de 2px, transparent 2px) 0 -1px, linear-gradient(90deg, #7973de 2px, #eeecfb 2px) -1px 0 !important;
+  background: radial-gradient(circle, transparent 20%, #eeecfb 20%, #eeecfb 80%, transparent 80%, transparent), radial-gradient(circle, transparent 20%, #eeecfb 20%, #eeecfb 80%, transparent 80%, transparent) 25px 25px, linear-gradient(#aaa5f0 2px, transparent 2px) 0 -1px, linear-gradient(90deg, #aaa5f0 2px, #eeecfb 2px) -1px 0 !important;
   background-size: 50px 50px, 50px 50px, 25px 25px, 25px 25px !important;
 }
 
