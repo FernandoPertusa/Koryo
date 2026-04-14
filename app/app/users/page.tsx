@@ -27,6 +27,11 @@ export default function UsersPage() {
   const [newFieldLabel, setNewFieldLabel] = useState('');
   const [addingField, setAddingField] = useState(false);
 
+  // Create user
+  const [showCreateUser, setShowCreateUser] = useState(false);
+  const [createUserData, setCreateUserData] = useState({ email: '', app_role: 'end_user', name: '', role: '', join_date: '' });
+  const [creatingUser, setCreatingUser] = useState(false);
+
   // Import
   const [showImportMenu, setShowImportMenu] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -190,6 +195,27 @@ export default function UsersPage() {
 
   const getUserName = (id: string) => users.find(u => u.id === id)?.name || id;
 
+  const createUser = async () => {
+    if (!createUserData.email.trim()) return alert('Email is required');
+    setCreatingUser(true);
+    try {
+      await api.post('/api/users', {
+        email: createUserData.email.trim(),
+        app_role: createUserData.app_role,
+        name: createUserData.name.trim() || undefined,
+        role: createUserData.role.trim() || undefined,
+        join_date: createUserData.join_date || undefined,
+      });
+      setShowCreateUser(false);
+      setCreateUserData({ email: '', app_role: 'end_user', name: '', role: '', join_date: '' });
+      await loadUsers();
+    } catch (err: any) {
+      alert(err?.response?.data?.error || 'Error creating user');
+    } finally {
+      setCreatingUser(false);
+    }
+  };
+
   const updateSurveyChannel = async (userId: string, survey_channel: string) => {
     setUpdatingChannel(userId);
     try {
@@ -300,6 +326,16 @@ export default function UsersPage() {
                 <input ref={fileInputRef} type="file" accept=".xlsx,.xls" style={{ display: 'none' }} onChange={handleFileUpload} />
               </div>
 
+              <button
+                onClick={() => setShowCreateUser(true)}
+                style={{
+                  padding: '8px 14px', borderRadius: '8px', border: '1.5px solid #E5E7EB',
+                  background: 'white', color: '#374151', fontSize: '0.875rem', fontWeight: 500,
+                  cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', fontFamily: 'inherit',
+                }}
+              >
+                + Create user
+              </button>
               <button onClick={syncUsers} disabled={syncing} className="btn-liquid">
                 {syncing ? 'Syncing...' : 'Sync from Slack'}
               </button>
@@ -331,6 +367,7 @@ export default function UsersPage() {
                         </span>
                       </th>
                     ))}
+                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Actions</th>
                     {customFields.length < 3 && (
                       <th className="p-3">
                         {showAddField ? (
@@ -369,7 +406,6 @@ export default function UsersPage() {
                         )}
                       </th>
                     )}
-                    <th className="text-left p-3 text-gray-600 font-medium text-sm">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -380,7 +416,7 @@ export default function UsersPage() {
                         <td className="p-3 text-gray-800 font-medium">
                           {user.name}
                           {isImported && (
-                            <span style={{ marginLeft: '6px', fontSize: '10px', padding: '1px 5px', borderRadius: '4px', background: '#EEF2FF', color: '#4F46E5', fontWeight: 500 }}>imported</span>
+                            <span style={{ marginLeft: '6px', fontSize: '10px', padding: '1px 5px', borderRadius: '4px', background: '#EEF2FF', color: '#4F46E5', fontWeight: 500 }}>created</span>
                           )}
                         </td>
                         <td className="p-3 text-gray-500 text-sm">{user.email || '—'}</td>
@@ -496,9 +532,11 @@ export default function UsersPage() {
 
                         {/* Actions */}
                         {editingUser === user.id ? (
-                          <td className="p-2" style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-                            <button onClick={() => saveUser(user.id)} className="bg-green-600 text-white px-2 py-1 rounded text-xs">Save</button>
-                            <button onClick={() => setEditingUser(null)} className="bg-gray-200 text-gray-700 px-2 py-1 rounded text-xs">Cancel</button>
+                          <td className="p-2">
+                            <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                              <button onClick={() => saveUser(user.id)} className="bg-green-600 text-white px-2 py-1 rounded text-xs">Save</button>
+                              <button onClick={() => setEditingUser(null)} className="bg-gray-200 text-gray-700 px-2 py-1 rounded text-xs">Cancel</button>
+                            </div>
                           </td>
                         ) : (
                           <td className="p-3">
@@ -518,6 +556,8 @@ export default function UsersPage() {
                             </button>
                           </td>
                         )}
+                        {/* Empty td to align with + Add field header */}
+                        {customFields.length < 3 && <td />}
                       </tr>
                     );
                   })}
@@ -600,6 +640,85 @@ export default function UsersPage() {
             ))
           )}
         </div>
+
+        {/* MODAL CREATE USER */}
+        {showCreateUser && (
+          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+            <div className="bg-white rounded-xl p-6 w-full max-w-md">
+              <h2 className="font-bold text-gray-800 mb-1">Create user</h2>
+              <p className="text-sm text-gray-500 mb-4">Surveys will be sent via email.</p>
+
+              <div className="flex flex-col gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">Email <span className="text-red-500">*</span></label>
+                  <input
+                    className="w-full border rounded-lg p-2 text-gray-800 text-sm"
+                    placeholder="user@company.com"
+                    type="email"
+                    value={createUserData.email}
+                    onChange={e => setCreateUserData(d => ({ ...d, email: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">Access <span className="text-red-500">*</span></label>
+                  <select
+                    className="w-full border rounded-lg p-2 text-gray-800 text-sm bg-white"
+                    value={createUserData.app_role}
+                    onChange={e => setCreateUserData(d => ({ ...d, app_role: e.target.value }))}
+                  >
+                    <option value="end_user">End User</option>
+                    <option value="polls_creator">Polls Creator</option>
+                    <option value="hr_admin">HR Admin</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">Name</label>
+                  <input
+                    className="w-full border rounded-lg p-2 text-gray-800 text-sm"
+                    placeholder="Full name (optional)"
+                    value={createUserData.name}
+                    onChange={e => setCreateUserData(d => ({ ...d, name: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">Job role</label>
+                  <input
+                    className="w-full border rounded-lg p-2 text-gray-800 text-sm"
+                    placeholder="e.g. Engineer, Manager... (optional)"
+                    value={createUserData.role}
+                    onChange={e => setCreateUserData(d => ({ ...d, role: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">Start date</label>
+                  <input
+                    className="w-full border rounded-lg p-2 text-gray-800 text-sm"
+                    type="date"
+                    value={createUserData.join_date}
+                    onChange={e => setCreateUserData(d => ({ ...d, join_date: e.target.value }))}
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2 mt-5">
+                <button
+                  onClick={() => { setShowCreateUser(false); setCreateUserData({ email: '', app_role: 'end_user', name: '', role: '', join_date: '' }); }}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={createUser}
+                  disabled={creatingUser || !createUserData.email.trim()}
+                  className="flex-1 bg-blue-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-blue-700"
+                  style={{ opacity: creatingUser || !createUserData.email.trim() ? 0.6 : 1, cursor: creatingUser || !createUserData.email.trim() ? 'not-allowed' : 'pointer' }}
+                >
+                  {creatingUser ? 'Creating...' : 'Create user'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* MODAL EDIT GROUP */}
         {editingGroup && (
