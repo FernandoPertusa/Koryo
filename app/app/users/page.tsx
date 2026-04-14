@@ -470,38 +470,49 @@ export default function UsersPage() {
 
                         {/* Survey channel */}
                         <td className="p-2">
-                          <div className="flex items-center gap-1">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                            {/* Slack button */}
                             <button
                               onClick={() => !isImported && updateSurveyChannel(user.id, 'slack')}
                               disabled={updatingChannel === user.id || isImported}
-                              title={isImported ? 'Imported users can only receive via email' : 'Slack'}
+                              title={isImported ? 'Manually created users can only receive via email' : 'Send via Slack'}
                               style={{
-                                padding: '3px 8px', borderRadius: '6px 0 0 6px',
-                                border: '1px solid #d1d5db', borderRight: 'none', fontSize: '12px',
-                                fontWeight: (user.survey_channel || 'slack') === 'slack' ? 700 : 400,
-                                background: (user.survey_channel || 'slack') === 'slack' ? '#4F46E5' : '#f9fafb',
-                                color: (user.survey_channel || 'slack') === 'slack' ? 'white' : '#6b7280',
+                                padding: '5px 7px', borderRadius: '7px 0 0 7px',
+                                border: '1px solid #e5e7eb', borderRight: 'none',
+                                background: (user.survey_channel || 'slack') === 'slack' ? '#4A154B' : '#f9fafb',
                                 cursor: isImported ? 'not-allowed' : 'pointer',
-                                opacity: isImported ? 0.4 : 1,
+                                opacity: isImported ? 0.35 : 1,
+                                display: 'flex', alignItems: 'center',
+                                transition: 'background 0.15s',
                               }}
                             >
-                              Slack
+                              {/* Slack logo SVG */}
+                              <svg width="15" height="15" viewBox="0 0 54 54" xmlns="http://www.w3.org/2000/svg">
+                                <path d="M19.712.133a5.381 5.381 0 0 0-5.376 5.387 5.381 5.381 0 0 0 5.376 5.386h5.376V5.52A5.381 5.381 0 0 0 19.712.133m0 14.365H5.376A5.381 5.381 0 0 0 0 19.884a5.381 5.381 0 0 0 5.376 5.387h14.336a5.381 5.381 0 0 0 5.376-5.387 5.381 5.381 0 0 0-5.376-5.386" fill={(user.survey_channel || 'slack') === 'slack' ? '#36C5F0' : '#9ca3af'}/>
+                                <path d="M53.76 19.884a5.381 5.381 0 0 0-5.376-5.386 5.381 5.381 0 0 0-5.376 5.386v5.387h5.376a5.381 5.381 0 0 0 5.376-5.387m-14.336 0V5.52A5.381 5.381 0 0 0 34.048.133a5.381 5.381 0 0 0-5.376 5.387v14.364a5.381 5.381 0 0 0 5.376 5.387 5.381 5.381 0 0 0 5.376-5.387" fill={(user.survey_channel || 'slack') === 'slack' ? '#2EB67D' : '#9ca3af'}/>
+                                <path d="M34.048 54a5.381 5.381 0 0 0 5.376-5.387 5.381 5.381 0 0 0-5.376-5.386h-5.376v5.386A5.381 5.381 0 0 0 34.048 54m0-14.365h14.336a5.381 5.381 0 0 0 5.376-5.386 5.381 5.381 0 0 0-5.376-5.387H34.048a5.381 5.381 0 0 0-5.376 5.387 5.381 5.381 0 0 0 5.376 5.386" fill={(user.survey_channel || 'slack') === 'slack' ? '#ECB22E' : '#9ca3af'}/>
+                                <path d="M0 34.249a5.381 5.381 0 0 0 5.376 5.386 5.381 5.381 0 0 0 5.376-5.386v-5.387H5.376A5.381 5.381 0 0 0 0 34.249m14.336 0v14.364A5.381 5.381 0 0 0 19.712 54a5.381 5.381 0 0 0 5.376-5.387V34.249a5.381 5.381 0 0 0-5.376-5.387 5.381 5.381 0 0 0-5.376 5.387" fill={(user.survey_channel || 'slack') === 'slack' ? '#E01E5A' : '#9ca3af'}/>
+                              </svg>
                             </button>
+                            {/* Email button */}
                             <button
                               onClick={() => updateSurveyChannel(user.id, 'email')}
                               disabled={updatingChannel === user.id || !user.email}
-                              title={user.email ? 'Email' : 'No email address stored'}
+                              title={user.email ? 'Send via email' : 'No email address stored'}
                               style={{
-                                padding: '3px 8px', borderRadius: '0 6px 6px 0',
-                                border: '1px solid #d1d5db', fontSize: '12px',
-                                fontWeight: user.survey_channel === 'email' ? 700 : 400,
+                                padding: '5px 7px', borderRadius: '0 7px 7px 0',
+                                border: '1px solid #e5e7eb',
                                 background: user.survey_channel === 'email' ? '#4F46E5' : '#f9fafb',
-                                color: user.survey_channel === 'email' ? 'white' : '#6b7280',
                                 cursor: user.email ? 'pointer' : 'not-allowed',
-                                opacity: user.email ? 1 : 0.5,
+                                opacity: user.email ? 1 : 0.4,
+                                display: 'flex', alignItems: 'center',
+                                transition: 'background 0.15s',
                               }}
                             >
-                              Email
+                              {/* Envelope icon */}
+                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={user.survey_channel === 'email' ? 'white' : '#9ca3af'} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
+                              </svg>
                             </button>
                           </div>
                           {user.survey_channel === 'email' && !user.email && (

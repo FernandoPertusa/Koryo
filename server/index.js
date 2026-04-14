@@ -1369,17 +1369,27 @@ receiver.app.put('/api/users/:id/survey-channel', requireAuth, requireRole('hr_a
 });
 
 receiver.app.delete('/api/users/:id', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  const client = await pool.connect();
   try {
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
-    const result = await pool.query(
-      'DELETE FROM users WHERE id = $1 AND workspace_id = $2 RETURNING id',
-      [req.params.id, workspaceId]
-    );
-    if (result.rows.length === 0) return res.status(404).json({ error: 'User not found' });
+    const userId = req.params.id;
+    // Verify user belongs to this workspace
+    const check = await client.query('SELECT id FROM users WHERE id = $1 AND workspace_id = $2', [userId, workspaceId]);
+    if (check.rows.length === 0) return res.status(404).json({ error: 'User not found' });
+    await client.query('BEGIN');
+    // Remove FK-dependent rows before deleting user
+    await client.query('DELETE FROM responses WHERE user_id = $1', [userId]);
+    await client.query('DELETE FROM password_reset_tokens WHERE user_id = $1', [userId]);
+    await client.query('DELETE FROM email_survey_tokens WHERE user_id = $1', [userId]).catch(() => {}); // ignore if column/table differs
+    await client.query('DELETE FROM users WHERE id = $1 AND workspace_id = $2', [userId, workspaceId]);
+    await client.query('COMMIT');
     res.json({ deleted: true });
   } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
     res.status(500).json({ error: error.message });
+  } finally {
+    client.release();
   }
 });
 
