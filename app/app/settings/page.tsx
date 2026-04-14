@@ -95,7 +95,7 @@ export default function SettingsPage() {
 
   return (
     <div className="page-container p-6" style={{ minHeight: '100%' }}>
-      <div className="max-w-2xl mx-auto">
+      <div style={{ width: '100%' }}>
 
         {/* Header */}
         <div className="flex items-center gap-3 mb-6">
