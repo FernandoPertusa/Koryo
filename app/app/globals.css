@@ -55,58 +55,55 @@ input:checked + .toggle-slider:before { transform: translateX(20px); }
 
 [data-theme="dark"] {
   --background: #0F172A;
-  --foreground: #F1F5F9;
+  --foreground: #7a797d;
 }
 
+/* Cards / sections */
 [data-theme="dark"] .bg-white {
-  background-color: rgba(30, 41, 59, 0.95) !important;
+  background-color: #d5d3e8 !important;
 }
-
 
 [data-theme="dark"] .bg-gray-50 {
-  background-color: #0F172A !important;
-}
-
-[data-theme="dark"] .text-gray-900 {
-  color: #F1F5F9 !important;
-}
-
-[data-theme="dark"] .text-gray-800 {
-  color: #E2E8F0 !important;
-}
-
-[data-theme="dark"] .text-gray-700 {
-  color: #CBD5E1 !important;
-}
-
-[data-theme="dark"] .text-gray-600 {
-  color: #94A3B8 !important;
-}
-
-[data-theme="dark"] .text-gray-500 {
-  color: #64748B !important;
-}
-
-[data-theme="dark"] .border {
-  border-color: #334155 !important;
-}
-
-[data-theme="dark"] .border-b {
-  border-color: #334155 !important;
-}
-
-[data-theme="dark"] .shadow {
-  box-shadow: 0 1px 3px rgba(0,0,0,0.4) !important;
-}
-
-[data-theme="dark"] input {
-  background-color: #1E293B !important;
-  color: #F1F5F9 !important;
-  border-color: #334155 !important;
+  background-color: #c8c6dc !important;
 }
 
 [data-theme="dark"] .bg-gray-100 {
-  background-color: #334155 !important;
+  background-color: #bfbdd4 !important;
+}
+
+/* Regular text */
+[data-theme="dark"] .text-gray-900,
+[data-theme="dark"] .text-gray-800,
+[data-theme="dark"] .text-gray-700,
+[data-theme="dark"] .text-gray-600,
+[data-theme="dark"] .text-gray-500,
+[data-theme="dark"] .text-gray-400 {
+  color: #7a797d !important;
+}
+
+/* Bold text → black */
+[data-theme="dark"] .font-bold,
+[data-theme="dark"] .font-semibold,
+[data-theme="dark"] .font-medium {
+  color: #111111 !important;
+}
+
+[data-theme="dark"] .border {
+  border-color: #b8b6cc !important;
+}
+
+[data-theme="dark"] .border-b {
+  border-color: #b8b6cc !important;
+}
+
+[data-theme="dark"] .shadow {
+  box-shadow: 0 1px 3px rgba(0,0,0,0.15) !important;
+}
+
+[data-theme="dark"] input {
+  background-color: #c8c6dc !important;
+  color: #111111 !important;
+  border-color: #b8b6cc !important;
 }
 /* Glow button - AI Analyze */
 .glow-on-hover {
@@ -376,7 +373,7 @@ html[data-theme="dark"][data-pattern="radial-lines"] .bg-white,
 html[data-theme="dark"][data-pattern="dots"] .bg-white,
 html[data-theme="dark"][data-pattern="diagonal"] .bg-white,
 html[data-theme="dark"][data-pattern="grid"] .bg-white {
-  background-color: rgba(30, 41, 59, 0.85) !important;
+  background-color: rgba(213, 211, 232, 0.88) !important;
   backdrop-filter: blur(4px);
 }
 
@@ -384,7 +381,7 @@ html[data-theme="dark"][data-pattern="radial-lines"] .bg-gray-50,
 html[data-theme="dark"][data-pattern="dots"] .bg-gray-50,
 html[data-theme="dark"][data-pattern="diagonal"] .bg-gray-50,
 html[data-theme="dark"][data-pattern="grid"] .bg-gray-50 {
-  background-color: rgba(15, 23, 42, 0.7) !important;
+  background-color: rgba(200, 198, 220, 0.75) !important;
 }
 
 /* ─── Responsive: mobile bottom nav ─── */
