@@ -55,7 +55,7 @@ input:checked + .toggle-slider:before { transform: translateX(20px); }
 
 [data-theme="dark"] {
   --background: #0F172A;
-  --foreground: #7a797d;
+  --foreground: #444345;
 }
 
 /* Cards / sections */
@@ -78,7 +78,7 @@ input:checked + .toggle-slider:before { transform: translateX(20px); }
 [data-theme="dark"] .text-gray-600,
 [data-theme="dark"] .text-gray-500,
 [data-theme="dark"] .text-gray-400 {
-  color: #7a797d !important;
+  color: #444345 !important;
 }
 
 /* Bold text → black */
@@ -86,6 +86,11 @@ input:checked + .toggle-slider:before { transform: translateX(20px); }
 [data-theme="dark"] .font-semibold,
 [data-theme="dark"] .font-medium {
   color: #111111 !important;
+}
+
+/* Page titles → white */
+[data-theme="dark"] h1.text-2xl.font-bold {
+  color: #ffffff !important;
 }
 
 [data-theme="dark"] .border {
