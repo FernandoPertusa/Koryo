@@ -1368,6 +1368,21 @@ receiver.app.put('/api/users/:id/survey-channel', requireAuth, requireRole('hr_a
   }
 });
 
+receiver.app.delete('/api/users/:id', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    const result = await pool.query(
+      'DELETE FROM users WHERE id = $1 AND workspace_id = $2 RETURNING id',
+      [req.params.id, workspaceId]
+    );
+    if (result.rows.length === 0) return res.status(404).json({ error: 'User not found' });
+    res.json({ deleted: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // ─── Custom Fields ────────────────────────────────────────────────────────────
 
 receiver.app.get('/api/custom-fields', requireAuth, requireRole('hr_admin'), async (req, res) => {

@@ -17,6 +17,7 @@ export default function UsersPage() {
     join_date: '', role: '', app_role: 'end_user', custom_data: {},
   });
   const [updatingChannel, setUpdatingChannel] = useState<string | null>(null);
+  const [deletingUser, setDeletingUser] = useState<string | null>(null);
   const [editingGroup, setEditingGroup] = useState<any | null>(null);
   const [expandedGroupMembers, setExpandedGroupMembers] = useState<number | null>(null);
   const [editGroupName, setEditGroupName] = useState('');
@@ -194,6 +195,19 @@ export default function UsersPage() {
   };
 
   const getUserName = (id: string) => users.find(u => u.id === id)?.name || id;
+
+  const deleteUser = async (userId: string, userName: string) => {
+    if (!confirm(`Delete "${userName}"? This cannot be undone.`)) return;
+    setDeletingUser(userId);
+    try {
+      await api.delete(`/api/users/${userId}`);
+      await loadUsers();
+    } catch (err: any) {
+      alert(err?.response?.data?.error || 'Error deleting user');
+    } finally {
+      setDeletingUser(null);
+    }
+  };
 
   const createUser = async () => {
     if (!createUserData.email.trim()) return alert('Email is required');
@@ -540,20 +554,39 @@ export default function UsersPage() {
                           </td>
                         ) : (
                           <td className="p-3">
-                            <button
-                              onClick={() => {
-                                setEditingUser(user.id);
-                                setEditData({
-                                  join_date: user.join_date?.split('T')[0] || '',
-                                  role: user.role || '',
-                                  app_role: user.app_role || 'end_user',
-                                  custom_data: { ...(user.custom_data || {}) },
-                                });
-                              }}
-                              className="text-blue-500 hover:text-blue-700 text-xs"
-                            >
-                              Edit
-                            </button>
+                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                              <button
+                                title="Edit"
+                                onClick={() => {
+                                  setEditingUser(user.id);
+                                  setEditData({
+                                    join_date: user.join_date?.split('T')[0] || '',
+                                    role: user.role || '',
+                                    app_role: user.app_role || 'end_user',
+                                    custom_data: { ...(user.custom_data || {}) },
+                                  });
+                                }}
+                                style={{ background: 'rgba(129,140,248,0.1)', border: 'none', borderRadius: '6px', padding: '5px 6px', cursor: 'pointer', color: '#818CF8', display: 'flex', alignItems: 'center', transition: 'background 0.15s' }}
+                                onMouseEnter={e => (e.currentTarget.style.background = 'rgba(129,140,248,0.2)')}
+                                onMouseLeave={e => (e.currentTarget.style.background = 'rgba(129,140,248,0.1)')}
+                              >
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+                                </svg>
+                              </button>
+                              <button
+                                title="Delete"
+                                disabled={deletingUser === user.id}
+                                onClick={() => deleteUser(user.id, user.name)}
+                                style={{ background: 'rgba(239,68,68,0.08)', border: 'none', borderRadius: '6px', padding: '5px 6px', cursor: 'pointer', color: '#F87171', display: 'flex', alignItems: 'center', transition: 'background 0.15s', opacity: deletingUser === user.id ? 0.5 : 1 }}
+                                onMouseEnter={e => (e.currentTarget.style.background = 'rgba(239,68,68,0.16)')}
+                                onMouseLeave={e => (e.currentTarget.style.background = 'rgba(239,68,68,0.08)')}
+                              >
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+                                </svg>
+                              </button>
+                            </div>
                           </td>
                         )}
                         {/* Empty td to align with + Add field header */}
