@@ -1565,11 +1565,12 @@ receiver.app.post('/api/users/import', requireAuth, requireRole('hr_admin'), upl
       } else {
         // Create new user
         if (!email) { skipped++; errors.push(`Row skipped: no email for new user`); continue; }
+        const newUserId = 'usr_' + crypto.randomBytes(8).toString('hex');
         const newCustomData = customPatch;
         await pool.query(
-          `INSERT INTO users (workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data)
-           VALUES ($1, $2, $3, $4, $5, $6, 'email', $7)`,
-          [workspaceId, name || email, email, jobRole || null, startDate, appRole || 'end_user', JSON.stringify(newCustomData)]
+          `INSERT INTO users (id, workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'email', $8)`,
+          [newUserId, workspaceId, name || email, email, jobRole || null, startDate, appRole || 'end_user', JSON.stringify(newCustomData)]
         );
         created++;
       }
