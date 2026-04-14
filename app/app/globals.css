@@ -88,8 +88,12 @@ input:checked + .toggle-slider:before { transform: translateX(20px); }
   color: #111111 !important;
 }
 
-/* Page titles → white */
+/* Page titles + immediate subtitle → white */
 [data-theme="dark"] h1.text-2xl.font-bold {
+  color: #ffffff !important;
+}
+
+[data-theme="dark"] h1.text-2xl.font-bold + p {
   color: #ffffff !important;
 }
 
