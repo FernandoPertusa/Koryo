@@ -6,32 +6,7 @@ import api from '../lib/api';
 
 type View = 'login' | 'forgot' | 'forgot-sent';
 
-function OAuthBanners() {
-  const searchParams = useSearchParams();
-  const installedTeam = searchParams.get('installed') === '1' ? (searchParams.get('team') || 'Your workspace') : null;
-  const oauthError = searchParams.get('error');
-  return (
-    <>
-      {installedTeam && (
-        <div style={{ background: 'rgba(79,70,229,0.12)', border: '1px solid rgba(79,70,229,0.3)', borderRadius: '10px', padding: '11px 14px', marginBottom: '20px', textAlign: 'center' }}>
-          <span style={{ fontSize: '0.82rem', color: '#3730A3', fontWeight: 600 }}>
-            Koryo installed for {installedTeam}!<br/>
-            <span style={{ fontWeight: 400 }}>Check your email to set your password and get started.</span>
-          </span>
-        </div>
-      )}
-      {oauthError && (
-        <div style={{ background: 'rgba(220,38,38,0.08)', border: '1px solid rgba(220,38,38,0.25)', borderRadius: '10px', padding: '11px 14px', marginBottom: '20px', textAlign: 'center' }}>
-          <span style={{ fontSize: '0.82rem', color: '#991B1B', fontWeight: 500 }}>
-            Slack installation failed. Please try again.
-          </span>
-        </div>
-      )}
-    </>
-  );
-}
-
-export default function LoginPage() {
+function LoginContent() {
   const { login, user, loading } = useAuth();
   const containerRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -71,6 +46,9 @@ export default function LoginPage() {
     return () => window.removeEventListener('mousemove', handleMouseMove);
   }, []);
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const installedTeam = searchParams.get('installed') === '1' ? (searchParams.get('team') || 'Your workspace') : null;
+  const oauthError = searchParams.get('error');
   const [view, setView] = useState<View>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -156,9 +134,23 @@ export default function LoginPage() {
       }}>
         <Logo />
 
-        <Suspense fallback={null}>
-          <OAuthBanners />
-        </Suspense>
+        {/* OAuth success banner */}
+        {installedTeam && (
+          <div style={{ background: 'rgba(79,70,229,0.12)', border: '1px solid rgba(79,70,229,0.3)', borderRadius: '10px', padding: '11px 14px', marginBottom: '20px', textAlign: 'center' }}>
+            <span style={{ fontSize: '0.82rem', color: '#3730A3', fontWeight: 600 }}>
+              Koryo installed for {installedTeam}! Sign in to get started.
+            </span>
+          </div>
+        )}
+
+        {/* OAuth error banner */}
+        {oauthError && (
+          <div style={{ background: 'rgba(220,38,38,0.08)', border: '1px solid rgba(220,38,38,0.25)', borderRadius: '10px', padding: '11px 14px', marginBottom: '20px', textAlign: 'center' }}>
+            <span style={{ fontSize: '0.82rem', color: '#991B1B', fontWeight: 500 }}>
+              Slack installation failed. Please try again.
+            </span>
+          </div>
+        )}
 
         {/* LOGIN */}
         {view === 'login' && (
@@ -270,5 +262,13 @@ export default function LoginPage() {
         )}
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense>
+      <LoginContent />
+    </Suspense>
   );
 }

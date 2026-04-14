@@ -6,8 +6,6 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const crypto = require('crypto');
-const Stripe = require('stripe');
-const stripe = Stripe(process.env.STRIPE_SECRET_KEY);
 const masterPool = require('./db-master');
 
 // Encryption key derived from JWT_SECRET — no extra env var needed
@@ -97,26 +95,6 @@ function requireRole(...roles) {
     if (!roles.includes(req.user?.app_role)) return res.status(403).json({ error: 'Forbidden' });
     next();
   };
-}
-
-async function requireAITier(req, res, next) {
-  try {
-    const workspaceId = req.workspaceId;
-    if (!workspaceId) return res.status(403).json({ error: 'AI features require Standard + AI plan', upgrade: true });
-    const result = await masterPool.query(
-      'SELECT plan, plan_tier FROM workspaces WHERE slack_team_id = $1',
-      [workspaceId]
-    );
-    const ws = result.rows[0];
-    // Allow AI features on trial or active+ai
-    if (!ws) return res.status(403).json({ error: 'Workspace not found', upgrade: true });
-    const isAI = ws.plan_tier === 'ai';
-    const isTrial = ws.plan === 'trial';
-    if (!isAI && !isTrial) return res.status(403).json({ error: 'AI features require Standard + AI plan', upgrade: true });
-    next();
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
 }
 
 
@@ -328,68 +306,15 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
         if (userInfo.ok) {
           const u = userInfo.user;
           const email = u.profile?.email || null;
-
-          // Insert without password — user will set it via welcome email
+          const hash  = email ? await bcrypt.hash(email, 10) : null;
           await pool.query(`
             INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id)
-            VALUES ($1, $2, $3, $4, NULL, 'hr_admin', $5)
+            VALUES ($1, $2, $3, $4, $5, 'hr_admin', $2)
             ON CONFLICT (id) DO UPDATE SET
               name         = EXCLUDED.name,
-              workspace_id = EXCLUDED.workspace_id,
+              workspace_id = $2,
               app_role     = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
-          `, [userId, teamId, u.real_name, email, teamId]);
-
-          // Send welcome email with set-password link if we have an email
-          if (email) {
-            const resetToken = crypto.randomBytes(32).toString('hex');
-            const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000); // 72 hours
-            await pool.query(
-              'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
-              [resetToken, userId, expiresAt]
-            );
-            const appUrl = process.env.APP_URL || 'https://koryo-blush.vercel.app';
-            const setPasswordLink = `${appUrl}/reset-password?token=${resetToken}`;
-            await mailer.sendMail({
-              from: `"Koryo" <${process.env.GMAIL_USER}>`,
-              to: email,
-              subject: `Welcome to Koryo — set your password to get started`,
-              html: `
-                <!DOCTYPE html>
-                <html>
-                <body style="margin:0;padding:0;background:#eeecfb;">
-                <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:520px;margin:0 auto;padding:40px 16px;">
-                  <div style="text-align:center;margin-bottom:32px;">
-                    <div style="display:inline-block;background:#111827;border-radius:12px;padding:10px 18px;">
-                      <span style="color:#818CF8;font-size:1.15rem;font-weight:700;letter-spacing:-0.5px;">koryo</span>
-                    </div>
-                  </div>
-                  <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
-                    <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
-                    <div style="padding:36px 32px 32px;">
-                      <p style="color:#818CF8;font-size:0.78rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;margin:0 0 10px;">Your account is ready</p>
-                      <h1 style="color:#111827;font-size:1.3rem;font-weight:700;margin:0 0 16px;line-height:1.3;">Welcome to Koryo, ${u.real_name}!</h1>
-                      <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
-                        Koryo has been installed in your Slack workspace <strong>${teamName}</strong>.<br/>
-                        Set your password to access the dashboard and start sending surveys.
-                      </p>
-                      <a href="${setPasswordLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:15px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;">
-                        Set my password
-                      </a>
-                      <p style="color:#9CA3AF;font-size:0.75rem;text-align:center;margin-top:20px;">
-                        This link expires in 72 hours. If you didn't install Koryo, you can ignore this email.
-                      </p>
-                    </div>
-                  </div>
-                  <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:24px;">
-                    Sent by Koryo · Employee Experience
-                  </p>
-                </div>
-                </body>
-                </html>
-              `,
-            });
-            console.log(`Welcome email sent to ${email} for workspace ${teamName}`);
-          }
+          `, [userId, teamId, u.real_name, email, hash]);
         }
       } catch (e) {
         console.error('Could not fetch installer user info:', e.message);
@@ -399,27 +324,6 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
     res.json({ success: true, team: { id: teamId, name: teamName } });
   } catch (error) {
     console.error('OAuth provision error:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Trial status for current workspace
-receiver.app.get('/api/workspace/trial', requireAuth, async (req, res) => {
-  try {
-    const workspaceId = req.workspaceId;
-    if (!workspaceId) return res.json({ plan: 'unknown', daysLeft: null, planTier: null });
-    const result = await masterPool.query(
-      'SELECT plan, plan_tier, trial_ends_at FROM workspaces WHERE slack_team_id = $1',
-      [workspaceId]
-    );
-    if (!result.rows[0]) return res.json({ plan: 'unknown', daysLeft: null, planTier: null });
-    const { plan, plan_tier, trial_ends_at } = result.rows[0];
-    const daysLeft = trial_ends_at
-      ? Math.max(0, Math.ceil((new Date(trial_ends_at) - new Date()) / (1000 * 60 * 60 * 24)))
-      : null;
-    const expired = daysLeft !== null && daysLeft <= 0;
-    res.json({ plan, planTier: plan_tier || 'standard', daysLeft, expired, trial_ends_at });
-  } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
@@ -483,7 +387,10 @@ receiver.app.get('/api/users', requireAuth, requireRole('hr_admin'), async (req,
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const result = await pool.query(
-      'SELECT id, slack_workspace_id, name, email, role, join_date, app_role, survey_channel FROM users WHERE workspace_id = $1 ORDER BY name',
+      `SELECT id,
+              CASE WHEN slack_workspace_id IS NOT NULL THEN id ELSE NULL END AS slack_user_id,
+              slack_workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data
+       FROM users WHERE workspace_id = $1 ORDER BY name`,
       [workspaceId]
     );
     res.json({ users: result.rows });
@@ -506,18 +413,12 @@ receiver.app.get('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cre
           ls.deadline AS last_deadline,
           ls.reminder_enabled AS last_reminder_enabled,
           ls.sent_at AS last_sent_at,
-          ls.user_ids AS last_user_ids,
-          COALESCE(array_length(ls.user_ids, 1), 0) AS last_sent_to,
-          COALESCE(rc.response_count, 0) AS response_count
+          ls.user_ids AS last_user_ids
         FROM surveys s
         LEFT JOIN LATERAL (
           SELECT deadline, reminder_enabled, sent_at, user_ids
           FROM survey_sends WHERE survey_id = s.id ORDER BY sent_at DESC LIMIT 1
         ) ls ON true
-        LEFT JOIN LATERAL (
-          SELECT COUNT(DISTINCT user_id)::int AS response_count
-          FROM responses WHERE survey_id = s.id AND completed = true
-        ) rc ON true
         WHERE s.workspace_id = $1 AND (LOWER(s.title) LIKE $2 OR s.id::text = $2)
         ORDER BY s.created_at DESC
       `;
@@ -529,18 +430,12 @@ receiver.app.get('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cre
           ls.deadline AS last_deadline,
           ls.reminder_enabled AS last_reminder_enabled,
           ls.sent_at AS last_sent_at,
-          ls.user_ids AS last_user_ids,
-          COALESCE(array_length(ls.user_ids, 1), 0) AS last_sent_to,
-          COALESCE(rc.response_count, 0) AS response_count
+          ls.user_ids AS last_user_ids
         FROM surveys s
         LEFT JOIN LATERAL (
           SELECT deadline, reminder_enabled, sent_at, user_ids
           FROM survey_sends WHERE survey_id = s.id ORDER BY sent_at DESC LIMIT 1
         ) ls ON true
-        LEFT JOIN LATERAL (
-          SELECT COUNT(DISTINCT user_id)::int AS response_count
-          FROM responses WHERE survey_id = s.id AND completed = true
-        ) rc ON true
         WHERE s.workspace_id = $1
         ORDER BY s.created_at DESC
       `;
@@ -790,246 +685,6 @@ receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin'
   }
 });
 
-// ─── PDF export ───────────────────────────────────────────────────────────────
-receiver.app.get('/api/surveys/:id/pdf', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
-  try {
-    const PDFDocument = require('pdfkit');
-    const workspaceId = req.workspaceId;
-    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
-    const { id } = req.params;
-
-    const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [id, workspaceId]);
-    if (surveyResult.rows.length === 0) return res.status(404).json({ error: 'Survey not found' });
-    const survey = surveyResult.rows[0];
-
-    const responsesResult = await pool.query(
-      'SELECT answers FROM responses WHERE survey_id = $1 AND completed = true', [id]
-    );
-    const sendsResult = await pool.query(
-      'SELECT user_ids, sent_at FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC LIMIT 1', [id]
-    );
-    const commentsResult = await pool.query(
-      `SELECT question_index, array_agg(comment ORDER BY question_index) as comments
-       FROM response_comments WHERE survey_id = $1 GROUP BY question_index ORDER BY question_index`, [id]
-    );
-
-    const responses = responsesResult.rows;
-    const sentTo = sendsResult.rows[0]?.user_ids?.length || 0;
-    const sentAt = sendsResult.rows[0]?.sent_at
-      ? new Date(sendsResult.rows[0].sent_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
-      : '—';
-    const responseRate = sentTo > 0 ? Math.round((responses.length / sentTo) * 100) : 0;
-    const commentsByQ = {};
-    commentsResult.rows.forEach(r => { commentsByQ[r.question_index] = r.comments.filter(Boolean); });
-
-    function avg(arr) { return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0; }
-
-    const questions = survey.questions || [];
-    const categoryMap = {};
-    questions.forEach((q, i) => {
-      const cat = q.category || 'Other';
-      const sub = q.sub || 'General';
-      const scores = responses.map(r => Number((r.answers || {})[`answer_${i}`])).filter(v => v > 0);
-      if (!categoryMap[cat]) categoryMap[cat] = {};
-      if (!categoryMap[cat][sub]) categoryMap[cat][sub] = [];
-      categoryMap[cat][sub].push({ text: q.text, scores, index: i });
-    });
-
-    const sortedCategories = Object.entries(categoryMap).sort((a, b) => {
-      const avgA = avg(Object.values(a[1]).flatMap(qs => qs.flatMap(q => q.scores)));
-      const avgB = avg(Object.values(b[1]).flatMap(qs => qs.flatMap(q => q.scores)));
-      return avgA - avgB;
-    });
-
-    const globalAvg = avg(questions.flatMap((_, i) =>
-      responses.map(r => Number((r.answers || {})[`answer_${i}`])).filter(v => v > 0)
-    ));
-
-    function scoreColor(s) {
-      if (s >= 8) return [16, 185, 129];
-      if (s >= 6) return [245, 158, 11];
-      return [239, 68, 68];
-    }
-
-    // ── Filename ─────────────────────────────────────────────────────────────
-    const dateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '-');
-    const safeTitle = survey.title.replace(/[^a-z0-9]/gi, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-    const filename = `Koryo_${safeTitle}_${dateStr}.pdf`;
-
-    // ── Build PDF ─────────────────────────────────────────────────────────────
-    // bufferPages: true lets us add footers with total page count after all content is drawn
-    const doc = new PDFDocument({ margin: 50, size: 'A4', bufferPages: true });
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    doc.pipe(res);
-
-    const W = 495; // 595 - 2*50
-    const INDIGO = [79, 70, 229];
-    const GRAY_DARK = [31, 41, 55];
-    const GRAY_MED = [107, 114, 128];
-    const GRAY_LIGHT = [243, 244, 246];
-    const genDate = new Date().toLocaleDateString('en-GB');
-
-    // nextPage just adds a page; footers are drawn all at once at the end
-    function nextPage() {
-      doc.addPage();
-    }
-
-    // ── PAGE 1: HEADER ────────────────────────────────────────────────────────
-    doc.rect(0, 0, 595, 130).fill([248, 247, 255]);
-    doc.rect(0, 0, 4, 130).fill(INDIGO);
-    doc.fillColor(INDIGO).fontSize(9).font('Helvetica-Bold')
-      .text('KORYO · SURVEY RESULTS', 50, 30, { characterSpacing: 1.5, lineBreak: false });
-    doc.fillColor(GRAY_DARK).fontSize(20).font('Helvetica-Bold')
-      .text(survey.title, 50, 50, { width: W - 80, lineBreak: false });
-    doc.fillColor(GRAY_MED).fontSize(9).font('Helvetica')
-      .text(`Sent ${sentAt}`, 50, 95, { lineBreak: false });
-
-    // Score circle
-    const cx = 530, cy = 65, r = 30;
-    const [cr, cg, cb] = scoreColor(globalAvg);
-    doc.circle(cx, cy, r).lineWidth(3).strokeColor([cr, cg, cb]).stroke();
-    doc.fillColor(GRAY_DARK).fontSize(18).font('Helvetica-Bold')
-      .text(globalAvg > 0 ? globalAvg.toFixed(1) : '—', cx - 20, cy - 12, { width: 40, align: 'center', lineBreak: false });
-    doc.fillColor(GRAY_MED).fontSize(7).font('Helvetica')
-      .text('/ 10', cx - 20, cy + 10, { width: 40, align: 'center', lineBreak: false });
-
-    // ── STATS ROW ─────────────────────────────────────────────────────────────
-    let y = 148;
-    const statBoxW = (W - 20) / 3;
-    [
-      { label: 'Response rate', value: `${responseRate}%` },
-      { label: 'Responded',     value: `${responses.length} / ${sentTo}` },
-      { label: 'Questions',     value: `${questions.length}` },
-    ].forEach((s, i) => {
-      const x = 50 + i * (statBoxW + 10);
-      doc.roundedRect(x, y, statBoxW, 44, 6).fill(GRAY_LIGHT);
-      doc.fillColor(GRAY_MED).fontSize(7.5).font('Helvetica')
-        .text(s.label.toUpperCase(), x + 10, y + 10, { characterSpacing: 0.5, lineBreak: false });
-      doc.fillColor(GRAY_DARK).fontSize(16).font('Helvetica-Bold')
-        .text(s.value, x + 10, y + 22, { lineBreak: false });
-    });
-    y += 64;
-
-    // ── CATEGORY SCORES ───────────────────────────────────────────────────────
-    doc.fillColor(GRAY_DARK).fontSize(11).font('Helvetica-Bold')
-      .text('Results by category', 50, y, { lineBreak: false });
-    doc.fillColor(GRAY_MED).fontSize(8).font('Helvetica')
-      .text('Sorted lowest to highest · scores out of 10', 50, y + 14, { lineBreak: false });
-    y += 34;
-
-    const barMaxW = 80;
-
-    for (const [cat, subs] of sortedCategories) {
-      const allScores = Object.values(subs).flatMap(qs => qs.flatMap(q => q.scores));
-      const catAvg = avg(allScores);
-      const [r2, g2, b2] = scoreColor(catAvg);
-
-      if (y > 710) { nextPage(); y = 50; }
-
-      // Category header bar
-      doc.roundedRect(50, y, W, 28, 5).fill([r2, g2, b2]);
-      doc.fillColor('white').fontSize(9).font('Helvetica-Bold')
-        .text(cat.toUpperCase(), 62, y + 9, { characterSpacing: 0.8, width: W - 80, lineBreak: false });
-      doc.fillColor('white').fontSize(11).font('Helvetica-Bold')
-        .text(catAvg > 0 ? catAvg.toFixed(1) : '—', 50, y + 7, { width: W - 10, align: 'right', lineBreak: false });
-      y += 34;
-
-      for (const [sub, qs] of Object.entries(subs)) {
-        doc.fillColor(GRAY_MED).fontSize(7.5).font('Helvetica-Bold')
-          .text(sub.toUpperCase(), 62, y, { characterSpacing: 0.5, lineBreak: false });
-        y += 13;
-
-        for (const q of qs) {
-          if (y > 720) { nextPage(); y = 50; }
-          const qAvg = avg(q.scores);
-          const [qr, qg, qb] = scoreColor(qAvg);
-
-          doc.rect(50, y, W, 22).fill([250, 250, 252]);
-
-          // Bar track + fill
-          const barX = 50 + W - barMaxW - 48;
-          doc.roundedRect(barX, y + 7, barMaxW, 8, 3).fill([229, 231, 235]);
-          const barW2 = qAvg > 0 ? (qAvg / 10) * barMaxW : 0;
-          if (barW2 > 0) doc.roundedRect(barX, y + 7, barW2, 8, 3).fill([qr, qg, qb]);
-
-          doc.fillColor([qr, qg, qb]).fontSize(9).font('Helvetica-Bold')
-            .text(qAvg > 0 ? qAvg.toFixed(1) : '—', 50 + W - 40, y + 6, { width: 40, align: 'right', lineBreak: false });
-          doc.fillColor(GRAY_DARK).fontSize(8).font('Helvetica')
-            .text(q.text, 62, y + 7, { width: W - barMaxW - 70, ellipsis: true, lineBreak: false });
-
-          y += 22;
-        }
-        y += 4;
-      }
-      y += 8;
-    }
-
-    // ── COMMENTS SECTION (only if there are any) ──────────────────────────────
-    const commentEntries = questions
-      .map((q, i) => ({ text: q.text, comments: commentsByQ[i] || [] }))
-      .filter(e => e.comments.length > 0);
-
-    if (commentEntries.length > 0) {
-      // Start comments on a new page
-      nextPage();
-      y = 50;
-
-      // Section header
-      doc.rect(0, y, 595, 36).fill([248, 247, 255]);
-      doc.rect(0, y, 4, 36).fill(INDIGO);
-      doc.fillColor(INDIGO).fontSize(9).font('Helvetica-Bold')
-        .text('EMPLOYEE COMMENTS', 50, y + 13, { characterSpacing: 1.5, lineBreak: false });
-      y += 50;
-
-      for (const entry of commentEntries) {
-        if (y > 720) { nextPage(); y = 50; }
-
-        // Question label
-        doc.roundedRect(50, y, W, 24, 4).fill([238, 242, 255]);
-        doc.fillColor(INDIGO).fontSize(8).font('Helvetica-Bold')
-          .text(entry.text, 60, y + 8, { width: W - 20, lineBreak: false, ellipsis: true });
-        y += 28;
-
-        for (const comment of entry.comments) {
-          if (y > 720) { nextPage(); y = 50; }
-
-          // Measure comment height (approx 11px per line, ~85 chars per line at font size 8.5)
-          const charsPerLine = 80;
-          const lines = Math.ceil(comment.length / charsPerLine);
-          const commentH = Math.max(28, lines * 13 + 14);
-
-          doc.rect(50, y, W, commentH).fill([252, 252, 254]);
-          doc.rect(50, y, 3, commentH).fill([199, 210, 254]);
-          doc.fillColor(GRAY_DARK).fontSize(8.5).font('Helvetica')
-            .text(comment, 62, y + 8, { width: W - 20, lineBreak: true });
-          y += commentH + 4;
-        }
-        y += 10;
-      }
-    }
-
-    // Draw footers on all pages now that we know the total count
-    // y=762 keeps us safely within the content area (bottom margin boundary = 841-50=791)
-    const range = doc.bufferedPageRange();
-    const totalPages = range.count;
-    for (let i = 0; i < totalPages; i++) {
-      doc.switchToPage(range.start + i);
-      doc.fillColor([209, 213, 219]).fontSize(7).font('Helvetica')
-        .text(
-          `Koryo · Confidential · Generated ${genDate} · Page ${i + 1} of ${totalPages}`,
-          50, 762, { width: W, align: 'center', lineBreak: false }
-        );
-    }
-
-    doc.end();
-
-  } catch (error) {
-    console.error('PDF error:', error);
-    if (!res.headersSent) res.status(500).json({ error: error.message });
-  }
-});
-
 function buildSurveyBlocks(survey, surveyId) {
   return [
     {
@@ -1212,12 +867,11 @@ app.action('open_survey_modal', async ({ ack, body, action, client }) => {
   commentsResult.rows.forEach(r => { userComments[r.question_index] = true; });
 
   // Load any previously saved partial answers so the user doesn't lose progress
-  // Note: pg returns JSONB columns as JS objects already — no JSON.parse needed
   const prevResponse = await pool.query(
     'SELECT answers FROM responses WHERE survey_id = $1 AND user_id = $2 AND completed = false',
     [surveyId, userId]
   );
-  const savedAnswers = prevResponse.rows[0]?.answers || {};
+  const savedAnswers = prevResponse.rows.length > 0 ? safeParseJSON(prevResponse.rows[0].answers) : {};
 
   const totalPages = Math.ceil(survey.questions.length / QUESTIONS_PER_PAGE);
   const isLastPage = totalPages <= 1;
@@ -1524,9 +1178,7 @@ app.view(/^poll_modal_/, async ({ ack, view, body, client }) => {
   }
 
   await pool.query(
-    `INSERT INTO responses (survey_id, user_id, answers, workspace_id, completed)
-     VALUES ($1, $2, $3, $4, true)
-     ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers, completed = true`,
+    `INSERT INTO responses (survey_id, user_id, answers, workspace_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
     [surveyId, userId, JSON.stringify(answers), workspaceId]
   );
 
@@ -1678,10 +1330,10 @@ receiver.app.put('/api/users/:id', requireAuth, requireRole('hr_admin'), async (
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { id } = req.params;
-    const { join_date, role } = req.body;
+    const { join_date, role, custom_data } = req.body;
     await pool.query(
-      'UPDATE users SET join_date = $1, role = $2 WHERE id = $3 AND workspace_id = $4',
-      [join_date || null, role || null, id, workspaceId]
+      'UPDATE users SET join_date = $1, role = $2, custom_data = COALESCE($3, custom_data) WHERE id = $4 AND workspace_id = $5',
+      [join_date || null, role || null, custom_data ? JSON.stringify(custom_data) : null, id, workspaceId]
     );
     res.json({ updated: true });
   } catch (error) {
@@ -1716,6 +1368,221 @@ receiver.app.put('/api/users/:id/survey-channel', requireAuth, requireRole('hr_a
   }
 });
 
+// ─── Custom Fields ────────────────────────────────────────────────────────────
+
+receiver.app.get('/api/custom-fields', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT * FROM custom_fields WHERE workspace_id = $1 ORDER BY created_at ASC',
+      [req.workspaceId]
+    );
+    res.json({ fields: result.rows });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.post('/api/custom-fields', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const { label } = req.body;
+    if (!label?.trim()) return res.status(400).json({ error: 'Label is required' });
+    const count = await pool.query(
+      'SELECT COUNT(*) FROM custom_fields WHERE workspace_id = $1', [req.workspaceId]
+    );
+    if (parseInt(count.rows[0].count) >= 3) {
+      return res.status(400).json({ error: 'Maximum 3 custom fields allowed' });
+    }
+    // Generate a stable key: cf_1, cf_2, cf_3
+    const existing = await pool.query(
+      'SELECT field_key FROM custom_fields WHERE workspace_id = $1', [req.workspaceId]
+    );
+    const usedKeys = existing.rows.map(r => r.field_key);
+    const key = ['cf_1', 'cf_2', 'cf_3'].find(k => !usedKeys.includes(k));
+    const result = await pool.query(
+      'INSERT INTO custom_fields (workspace_id, field_key, field_label) VALUES ($1, $2, $3) RETURNING *',
+      [req.workspaceId, key, label.trim()]
+    );
+    res.json({ field: result.rows[0] });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.delete('/api/custom-fields/:id', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    await pool.query(
+      'DELETE FROM custom_fields WHERE id = $1 AND workspace_id = $2',
+      [req.params.id, req.workspaceId]
+    );
+    res.json({ deleted: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ─── User Import / Export Template ───────────────────────────────────────────
+
+const XLSX = require('xlsx');
+const multer = require('multer');
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+
+receiver.app.get('/api/users/template', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const [usersResult, fieldsResult] = await Promise.all([
+      pool.query('SELECT * FROM users WHERE workspace_id = $1 ORDER BY name ASC', [req.workspaceId]),
+      pool.query('SELECT * FROM custom_fields WHERE workspace_id = $1 ORDER BY created_at ASC', [req.workspaceId]),
+    ]);
+    const users = usersResult.rows;
+    const customFields = fieldsResult.rows;
+
+    const headers = ['Name', 'Email', 'Job Role', 'Start Date', 'Access', 'Survey Channel', ...customFields.map(f => f.field_label)];
+    const APP_ROLE_LABELS = { hr_admin: 'HR Admin', polls_creator: 'Polls Creator', end_user: 'End User' };
+    const rows = users.map(u => {
+      const base = [
+        u.name || '',
+        u.email || '',
+        u.role || '',
+        u.join_date ? new Date(u.join_date).toISOString().split('T')[0] : '',
+        APP_ROLE_LABELS[u.app_role || 'end_user'] || 'End User',
+        u.survey_channel || 'slack',
+      ];
+      const custom = customFields.map(f => (u.custom_data || {})[f.field_key] || '');
+      return [...base, ...custom];
+    });
+
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    // Style header row width
+    ws['!cols'] = headers.map((h, i) => ({ wch: i === 0 ? 25 : i === 1 ? 30 : 18 }));
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Users');
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="koryo_users_template.xlsx"');
+    res.send(buf);
+  } catch (error) {
+    console.error('Template error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.post('/api/users', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    const { email, app_role, name, role, join_date } = req.body;
+    if (!email?.trim()) return res.status(400).json({ error: 'Email is required' });
+    if (!['hr_admin', 'polls_creator', 'end_user'].includes(app_role)) return res.status(400).json({ error: 'Valid access level is required' });
+    const existing = await pool.query('SELECT id FROM users WHERE LOWER(email) = $1 AND workspace_id = $2', [email.trim().toLowerCase(), workspaceId]);
+    if (existing.rows.length > 0) return res.status(400).json({ error: 'A user with this email already exists' });
+    const userId = 'usr_' + crypto.randomBytes(8).toString('hex');
+    const result = await pool.query(
+      `INSERT INTO users (id, workspace_id, name, email, role, join_date, app_role, survey_channel)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'email') RETURNING *`,
+      [userId, workspaceId, name?.trim() || email.trim(), email.trim().toLowerCase(), role?.trim() || null, join_date || null, app_role]
+    );
+    res.json({ user: result.rows[0] });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.post('/api/users/import', requireAuth, requireRole('hr_admin'), upload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+
+    const workspaceId = req.workspaceId;
+    const customFields = (await pool.query(
+      'SELECT * FROM custom_fields WHERE workspace_id = $1 ORDER BY created_at ASC', [workspaceId]
+    )).rows;
+
+    const wb = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true });
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
+
+    if (!rows.length) return res.status(400).json({ error: 'File is empty' });
+
+    // Build header → field_key map for custom fields
+    const labelToKey = {};
+    customFields.forEach(f => { labelToKey[f.field_label.toLowerCase()] = f.field_key; });
+
+    const APP_ROLE_MAP = {
+      'hr admin': 'hr_admin', 'hr_admin': 'hr_admin',
+      'polls creator': 'polls_creator', 'polls_creator': 'polls_creator',
+      'end user': 'end_user', 'end_user': 'end_user',
+    };
+
+    let created = 0, updated = 0, skipped = 0;
+    const errors = [];
+
+    for (const row of rows) {
+      const email = (row['Email'] || row['email'] || '').toString().trim().toLowerCase();
+      if (!email) { skipped++; errors.push(`Row skipped: no email`); continue; }
+
+      const name = (row['Name'] || row['name'] || '').toString().trim();
+      const jobRole = (row['Job Role'] || row['job role'] || row['role'] || '').toString().trim();
+      const startDateRaw = row['Start Date'] || row['start date'] || '';
+      let startDate = null;
+      if (startDateRaw) {
+        const d = startDateRaw instanceof Date ? startDateRaw : new Date(startDateRaw);
+        if (!isNaN(d)) startDate = d.toISOString().split('T')[0];
+      }
+      const accessRaw = (row['Access'] || row['access'] || '').toString().trim().toLowerCase();
+      const appRole = APP_ROLE_MAP[accessRaw] || null;
+      const channelRaw = (row['Survey Channel'] || row['survey channel'] || '').toString().trim().toLowerCase();
+      const surveyChannel = ['slack', 'email'].includes(channelRaw) ? channelRaw : null;
+
+      // Build custom_data patch
+      const customPatch = {};
+      customFields.forEach(f => {
+        const val = (row[f.field_label] || row[f.field_label.toLowerCase()] || '').toString().trim();
+        if (val) customPatch[f.field_key] = val;
+      });
+
+      // Find existing user
+      const existing = await pool.query(
+        'SELECT * FROM users WHERE LOWER(email) = $1 AND workspace_id = $2',
+        [email, workspaceId]
+      );
+
+      if (existing.rows.length > 0) {
+        // Update
+        const u = existing.rows[0];
+        const newCustomData = { ...(u.custom_data || {}), ...customPatch };
+        await pool.query(
+          `UPDATE users SET
+            name = COALESCE(NULLIF($1, ''), name),
+            role = COALESCE(NULLIF($2, ''), role),
+            join_date = COALESCE($3, join_date),
+            app_role = COALESCE($4, app_role),
+            survey_channel = COALESCE($5, survey_channel),
+            custom_data = $6
+          WHERE id = $7 AND workspace_id = $8`,
+          [name || null, jobRole || null, startDate, appRole, surveyChannel, JSON.stringify(newCustomData), u.id, workspaceId]
+        );
+        updated++;
+      } else {
+        // Create new user
+        if (!email) { skipped++; errors.push(`Row skipped: no email for new user`); continue; }
+        const newUserId = 'usr_' + crypto.randomBytes(8).toString('hex');
+        const newCustomData = customPatch;
+        await pool.query(
+          `INSERT INTO users (id, workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'email', $8)`,
+          [newUserId, workspaceId, name || email, email, jobRole || null, startDate, appRole || 'end_user', JSON.stringify(newCustomData)]
+        );
+        created++;
+      }
+    }
+
+    res.json({ created, updated, skipped, errors });
+  } catch (error) {
+    console.error('Import error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 receiver.app.put('/api/groups/:id', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
     const workspaceId = req.workspaceId;
@@ -1745,19 +1612,14 @@ receiver.app.get('/api/surveys/:id/sends', requireAuth, requireRole('hr_admin', 
   }
 });
 
-receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), requireAITier, async (req, res) => {
+receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { title, questions, scores, responseRate, responded, sentTo } = req.body;
 
-    const avgScore = Object.values(scores).length
-      ? Object.values(scores).reduce((a, b) => a + parseFloat(b), 0) / Object.values(scores).length
-      : 0;
-
-    const prompt = `You are an HR analyst. Analyze this employee survey. Respond ONLY with valid JSON, no markdown, no explanation.
+    const prompt = `You are an HR analyst. Analyze this employee survey and give exactly 3 short bullet points (max 20 words each) in English. Be direct and actionable.
 
 Survey: "${title}"
 Response rate: ${responseRate}% (${responded} of ${sentTo} people responded)
-Average score: ${avgScore.toFixed(1)}/10
 
 Scores by category (out of 10):
 ${Object.entries(scores).map(([cat, score]) => `- ${cat}: ${score}`).join('\n')}
@@ -1765,169 +1627,17 @@ ${Object.entries(scores).map(([cat, score]) => `- ${cat}: ${score}`).join('\n')}
 Lowest scoring questions:
 ${questions.slice(0, 3).map(q => `- ${q.text}: ${q.score}/10`).join('\n')}
 
-Respond with this exact JSON:
-{
-  "bullets": ["bullet 1 (max 20 words, actionable)", "bullet 2", "bullet 3"],
-  "sentiment": "positive" | "neutral" | "negative",
-  "sentimentScore": <number 0-100>
-}`;
+Respond with exactly 3 bullet points starting with •`;
 
     const message = await anthropic.messages.create({
       model: 'claude-haiku-4-5-20251001',
-      max_tokens: 400,
+      max_tokens: 300,
       messages: [{ role: 'user', content: prompt }],
     });
 
-    let result;
-    try {
-      const clean = message.content[0].text.replace(/```json\n?|\n?```/g, '').trim();
-      result = JSON.parse(clean);
-    } catch {
-      // fallback: treat whole text as bullets
-      result = { bullets: message.content[0].text.split('\n').filter(l => l.trim()), sentiment: 'neutral', sentimentScore: 50 };
-    }
-
-    const analysis = result.bullets.map(b => `• ${b.replace(/^[•\-\*]\s*/, '')}`).join('\n');
-    res.json({ analysis, sentiment: result.sentiment, sentimentScore: result.sentimentScore });
+    res.json({ analysis: message.content[0].text });
   } catch (error) {
     console.error('AI analysis error:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// ─── AI: suggest questions ────────────────────────────────────────────────────
-receiver.app.post('/api/ai/suggest-questions', requireAuth, requireRole('hr_admin', 'polls_creator'), requireAITier, async (req, res) => {
-  try {
-    const { topic, existingQuestions } = req.body;
-    if (!topic) return res.status(400).json({ error: 'Topic is required' });
-
-    const prompt = `You are an HR survey expert. Suggest 5 employee survey questions for the topic: "${topic}".
-${existingQuestions?.length ? `Avoid repeating these existing questions:\n${existingQuestions.map(q => `- ${q}`).join('\n')}` : ''}
-
-Rules:
-- Questions should be clear, unbiased, and use a 1-10 scale
-- Focus on actionable insights
-- Each question max 15 words
-- Assign each question to one of these categories and subcategories:
-  Engagement: Engagement, Belief, Loyalty, Accomplishment, Autonomy, Flexibility, Freedom of Opinion, Team, Growth, Learning, Management Support, Caring, Openness, Meaningful Work, Mission, Strategy, Peer Relationships, Recognition, Reward, Workload
-  Diversity & Inclusion: Diversity and Inclusion, Equality, Inclusiveness, Belonging, Feeling valued, Non-discrimination, Fair opportunities
-  Health & Wellbeing: Health and Wellbeing, Balance, Mental Wellbeing, Role-related stress, Taking sick days, Social Wellbeing
-  Transformation & Change: Transformation and Change, Belief in Change, Communicating Change, Rationale for Change, Individual Input
-
-Respond ONLY with valid JSON, no markdown:
-{"questions": [{"text": "question text", "category": "category name", "sub": "subcategory name"}, ...]}`;
-
-    const message = await anthropic.messages.create({
-      model: 'claude-haiku-4-5-20251001',
-      max_tokens: 600,
-      messages: [{ role: 'user', content: prompt }],
-    });
-
-    const clean = message.content[0].text.replace(/```json\n?|\n?```/g, '').trim();
-    const result = JSON.parse(clean);
-    res.json({ questions: result.questions });
-  } catch (error) {
-    console.error('AI suggest questions error:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// ─── AI: trend analysis ───────────────────────────────────────────────────────
-receiver.app.get('/api/ai/trends', requireAuth, requireRole('hr_admin', 'polls_creator'), requireAITier, async (req, res) => {
-  try {
-    const workspaceId = req.workspaceId;
-    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
-
-    // Get last 2 engagement surveys with completed responses
-    const surveysResult = await pool.query(
-      `SELECT DISTINCT ON (s.id) s.id, s.title, ss.sent_at
-       FROM surveys s
-       JOIN survey_sends ss ON ss.survey_id = s.id
-       WHERE s.workspace_id = $1 AND s.survey_type = 'engagement'
-       AND EXISTS (
-         SELECT 1 FROM responses r
-         WHERE r.survey_id = s.id AND r.completed = true AND r.workspace_id = $1
-       )
-       ORDER BY s.id, ss.sent_at DESC`,
-      [workspaceId]
-    );
-
-    if (surveysResult.rows.length < 2) {
-      return res.json({
-        alerts: [],
-        message: 'Need at least 2 sent engagement surveys with responses to detect trends',
-        surveysFound: surveysResult.rows.length,
-      });
-    }
-
-    // Sort by sent_at desc and take the two most recent
-    const sorted = surveysResult.rows.sort((a, b) => new Date(b.sent_at) - new Date(a.sent_at));
-    const [latest, previous] = sorted;
-
-    // Get category scores for each survey
-    async function getCategoryScores(surveyId) {
-      const r = await pool.query(
-        `SELECT r.answers, s.questions FROM responses r
-         JOIN surveys s ON s.id = r.survey_id
-         WHERE r.survey_id = $1 AND r.completed = true AND r.workspace_id = $2`,
-        [surveyId, workspaceId]
-      );
-      if (!r.rows.length) return {};
-      const questions = r.rows[0].questions || [];
-      const catScores = {};
-      r.rows.forEach(row => {
-        Object.entries(row.answers).forEach(([key, val]) => {
-          const idx = parseInt(key.replace('answer_', ''));
-          const cat = questions[idx]?.category || 'Other';
-          if (!catScores[cat]) catScores[cat] = [];
-          catScores[cat].push(Number(val));
-        });
-      });
-      const result = {};
-      Object.entries(catScores).forEach(([cat, vals]) => {
-        result[cat] = vals.reduce((a, b) => a + b, 0) / vals.length;
-      });
-      return result;
-    }
-
-    const [latestScores, previousScores] = await Promise.all([
-      getCategoryScores(latest.id),
-      getCategoryScores(previous.id),
-    ]);
-
-    const alerts = [];
-    Object.entries(latestScores).forEach(([cat, score]) => {
-      const prev = previousScores[cat];
-      if (prev === undefined) return;
-      const delta = score - prev;
-      if (delta <= -1) {
-        alerts.push({
-          category: cat,
-          current: parseFloat(score.toFixed(1)),
-          previous: parseFloat(prev.toFixed(1)),
-          delta: parseFloat(delta.toFixed(1)),
-          severity: delta <= -2 ? 'high' : 'medium',
-        });
-      } else if (delta >= 1) {
-        alerts.push({
-          category: cat,
-          current: parseFloat(score.toFixed(1)),
-          previous: parseFloat(prev.toFixed(1)),
-          delta: parseFloat(delta.toFixed(1)),
-          severity: 'positive',
-        });
-      }
-    });
-
-    alerts.sort((a, b) => a.delta - b.delta);
-
-    res.json({
-      alerts,
-      latestSurvey: latest.title,
-      previousSurvey: previous.title,
-    });
-  } catch (error) {
-    console.error('AI trends error:', error);
     res.status(500).json({ error: error.message });
   }
 });
@@ -2346,154 +2056,20 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
   }
 });
 
-// ─── Stripe: create checkout session ────────────────────────────────────────
-receiver.app.post('/api/stripe/checkout', requireAuth, requireRole('hr_admin'), async (req, res) => {
-  try {
-    const workspaceId = req.workspaceId;
-    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
-
-    const tier = req.body.tier === 'ai' ? 'ai' : 'standard';
-    const priceId = tier === 'ai'
-      ? process.env.STRIPE_AI_PRICE_ID
-      : process.env.STRIPE_STANDARD_PRICE_ID;
-    if (!priceId) return res.status(500).json({ error: 'Price not configured' });
-
-    const wsResult = await masterPool.query(
-      'SELECT team_name, stripe_customer_id FROM workspaces WHERE slack_team_id = $1',
-      [workspaceId]
-    );
-    const workspace = wsResult.rows[0];
-    if (!workspace) return res.status(404).json({ error: 'Workspace not found' });
-
-    const usersResult = await pool.query(
-      'SELECT COUNT(*)::int AS count FROM users WHERE workspace_id = $1',
-      [workspaceId]
-    );
-    const quantity = Math.max(1, usersResult.rows[0].count);
-
-    const appUrl = process.env.APP_URL || 'https://koryo-blush.vercel.app';
-
-    const sessionParams = {
-      mode: 'subscription',
-      line_items: [{ price: priceId, quantity }],
-      success_url: `${appUrl}/?upgraded=1`,
-      cancel_url: `${appUrl}/?upgraded=0`,
-      metadata: { workspace_id: workspaceId, plan_tier: tier },
-      subscription_data: { metadata: { workspace_id: workspaceId, plan_tier: tier } },
-    };
-
-    if (workspace.stripe_customer_id) {
-      sessionParams.customer = workspace.stripe_customer_id;
-    } else {
-      sessionParams.customer_email = req.user.email || undefined;
-    }
-
-    const session = await stripe.checkout.sessions.create(sessionParams);
-    res.json({ url: session.url });
-  } catch (error) {
-    console.error('Stripe checkout error:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// ─── Stripe: customer portal (manage / cancel) ───────────────────────────────
-receiver.app.post('/api/stripe/portal', requireAuth, requireRole('hr_admin'), async (req, res) => {
-  try {
-    const workspaceId = req.workspaceId;
-    const wsResult = await masterPool.query(
-      'SELECT stripe_customer_id FROM workspaces WHERE slack_team_id = $1',
-      [workspaceId]
-    );
-    const customerId = wsResult.rows[0]?.stripe_customer_id;
-    if (!customerId) return res.status(400).json({ error: 'No active subscription found' });
-
-    const appUrl = process.env.APP_URL || 'https://koryo-blush.vercel.app';
-    const session = await stripe.billingPortal.sessions.create({
-      customer: customerId,
-      return_url: appUrl,
-    });
-    res.json({ url: session.url });
-  } catch (error) {
-    console.error('Stripe portal error:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// ─── Stripe: webhook ─────────────────────────────────────────────────────────
-// Must use raw body — register BEFORE express.json() parses it
-receiver.router.post('/api/stripe/webhook',
-  require('express').raw({ type: 'application/json' }),
-  async (req, res) => {
-    const sig = req.headers['stripe-signature'];
-    let event;
-    try {
-      event = stripe.webhooks.constructEvent(req.body, sig, process.env.STRIPE_WEBHOOK_SECRET);
-    } catch (err) {
-      console.error('Stripe webhook signature error:', err.message);
-      return res.status(400).send(`Webhook Error: ${err.message}`);
-    }
-
-    try {
-      if (event.type === 'checkout.session.completed') {
-        const session = event.data.object;
-        const workspaceId = session.metadata?.workspace_id;
-        const planTier = session.metadata?.plan_tier || 'standard';
-        if (workspaceId && session.customer) {
-          await masterPool.query(
-            `UPDATE workspaces SET plan = 'active', plan_tier = $1, stripe_customer_id = $2, trial_ends_at = NULL WHERE slack_team_id = $3`,
-            [planTier, session.customer, workspaceId]
-          );
-          console.log(`Workspace ${workspaceId} upgraded to active plan (tier: ${planTier})`);
-        }
-      }
-
-      if (event.type === 'customer.subscription.deleted') {
-        const sub = event.data.object;
-        const workspaceId = sub.metadata?.workspace_id;
-        if (workspaceId) {
-          await masterPool.query(
-            `UPDATE workspaces SET plan = 'cancelled' WHERE slack_team_id = $1`,
-            [workspaceId]
-          );
-          console.log(`Workspace ${workspaceId} subscription cancelled`);
-        }
-      }
-
-      if (event.type === 'invoice.payment_failed') {
-        const invoice = event.data.object;
-        const customerId = invoice.customer;
-        if (customerId) {
-          await masterPool.query(
-            `UPDATE workspaces SET plan = 'past_due' WHERE stripe_customer_id = $1`,
-            [customerId]
-          );
-        }
-      }
-    } catch (err) {
-      console.error('Stripe webhook processing error:', err.message);
-    }
-
-    res.json({ received: true });
-  }
-);
-
 (async () => {
   try {
     // ── Master DB: workspace registry ───────────────────────────────────────
     await masterPool.query(`
       CREATE TABLE IF NOT EXISTS workspaces (
-        id                  SERIAL PRIMARY KEY,
-        slack_team_id       VARCHAR(20) UNIQUE NOT NULL,
-        team_name           TEXT,
-        bot_token           TEXT NOT NULL,
-        plan                VARCHAR(20) DEFAULT 'trial',
-        trial_ends_at       TIMESTAMPTZ,
-        stripe_customer_id  TEXT,
-        created_at          TIMESTAMPTZ DEFAULT NOW()
+        id               SERIAL PRIMARY KEY,
+        slack_team_id    VARCHAR(20) UNIQUE NOT NULL,
+        team_name        TEXT,
+        bot_token        TEXT NOT NULL,
+        plan             VARCHAR(20) DEFAULT 'trial',
+        trial_ends_at    TIMESTAMPTZ,
+        created_at       TIMESTAMPTZ DEFAULT NOW()
       )
     `);
-    await masterPool.query(`ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS stripe_customer_id TEXT`);
-    await masterPool.query(`ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS plan_tier VARCHAR(20) DEFAULT 'standard'`);
 
     // ── Client DB: workspace_id isolation columns ────────────────────────────
     const clientTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
@@ -2514,6 +2090,19 @@ receiver.router.post('/api/stripe/webhook',
         created_at TIMESTAMPTZ DEFAULT NOW()
       )
     `);
+
+    // ── Custom fields + import ───────────────────────────────────────────────
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS custom_fields (
+        id           SERIAL PRIMARY KEY,
+        workspace_id VARCHAR(20) NOT NULL,
+        field_key    VARCHAR(10) NOT NULL,
+        field_label  TEXT NOT NULL,
+        created_at   TIMESTAMPTZ DEFAULT NOW(),
+        UNIQUE (workspace_id, field_key)
+      )
+    `);
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);
 
     await app.start(process.env.PORT || 3001);
     console.log('⚡️ Koryo bot corriendo en el puerto 3001');
