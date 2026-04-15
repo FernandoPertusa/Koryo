@@ -84,8 +84,8 @@ export default function UsersPage() {
   }, []);
 
   // Sync column order when custom fields change (add/remove cf_ entries)
+  // Uses functional setState to avoid stale closure on colOrder
   useEffect(() => {
-    if (customFields.length === 0 && colOrder.every(id => !id.startsWith('cf_'))) return;
     const cfIds = customFields.map(f => `cf_${f.id}`);
     setColOrder(prev => {
       let order = [...prev];
@@ -93,6 +93,8 @@ export default function UsersPage() {
         if (!order.includes(cfId)) order = [...order, cfId];
       }
       order = order.filter(id => !id.startsWith('cf_') || cfIds.includes(id));
+      // Only update if actually changed to avoid re-render loop
+      if (order.length === prev.length && order.every((id, i) => id === prev[i])) return prev;
       return order;
     });
   }, [customFields]);

@@ -76,12 +76,16 @@ export default function ResultsPage() {
   }, []);
 
   useEffect(() => {
-    if (timelineAll.length >= 2) setTimeout(() => drawTimeline(), 100);
+    if (timelineAll.length >= 2) {
+      const t = setTimeout(() => drawTimeline(), 100);
+      return () => clearTimeout(t);
+    }
   }, [timelineSelected, timelineView, timelineAll]);
 
   useEffect(() => {
     if (activeTab === 'radar' && data && Object.keys(buildStructure()).length > 0) {
-      setTimeout(() => drawRadar(), 100);
+      const t = setTimeout(() => drawRadar(), 100);
+      return () => clearTimeout(t);
     }
   }, [activeTab, data]);
 
@@ -107,44 +111,43 @@ export default function ResultsPage() {
     setAllSurveys(res.data.surveys);
     setFilteredSurveys(res.data.surveys);
 
+    const eligible = res.data.surveys.filter((s: any) => s.survey_type !== 'polls' && s.response_count > 0 && s.last_sent_at);
+    const results = await Promise.all(
+      eligible.map((s: any) => api.get(`/api/surveys/${s.id}/results`).catch(() => null))
+    );
     const tl: typeof timelineAll = [];
-    for (const s of res.data.surveys) {
-      if (s.survey_type === 'polls') continue;
-      if (s.response_count > 0 && s.last_sent_at) {
-        try {
-          const r = await api.get(`/api/surveys/${s.id}/results`);
-          if (r.data.responses.length > 0) {
-            const allScores: number[] = [];
-            r.data.responses.forEach((resp: any) => {
-              Object.values(resp.answers).forEach((v: any) => allScores.push(Number(v)));
-            });
-            const globalAvg = allScores.reduce((a, b) => a + b, 0) / allScores.length;
-            setSurveyScores(prev => ({ ...prev, [s.id]: globalAvg }));
+    const scores: Record<number, number> = {};
+    eligible.forEach((s: any, i: number) => {
+      const r = results[i];
+      if (!r || r.data.responses.length === 0) return;
+      const allScores: number[] = [];
+      r.data.responses.forEach((resp: any) => {
+        Object.values(resp.answers).forEach((v: any) => allScores.push(Number(v)));
+      });
+      const globalAvg = allScores.reduce((a, b) => a + b, 0) / allScores.length;
+      scores[s.id] = globalAvg;
 
-            const catMap: Record<string, number[]> = {};
-            r.data.responses.forEach((resp: any) => {
-              Object.entries(resp.answers).forEach(([key, val]) => {
-                const index = parseInt(key.replace('answer_', ''));
-                const q = r.data.questions[index];
-                if (!q) return;
-                const cat = q.category || 'Other';
-                if (!catMap[cat]) catMap[cat] = [];
-                catMap[cat].push(Number(val));
-              });
-            });
-            const categoryScores: Record<string, number> = {};
-            Object.entries(catMap).forEach(([cat, scores]) => {
-              categoryScores[cat] = scores.reduce((a, b) => a + b, 0) / scores.length;
-            });
+      const catMap: Record<string, number[]> = {};
+      r.data.responses.forEach((resp: any) => {
+        Object.entries(resp.answers).forEach(([key, val]) => {
+          const index = parseInt(key.replace('answer_', ''));
+          const q = r.data.questions[index];
+          if (!q) return;
+          const cat = q.category || 'Other';
+          if (!catMap[cat]) catMap[cat] = [];
+          catMap[cat].push(Number(val));
+        });
+      });
+      const categoryScores: Record<string, number> = {};
+      Object.entries(catMap).forEach(([cat, sc]) => {
+        categoryScores[cat] = sc.reduce((a, b) => a + b, 0) / sc.length;
+      });
 
-            const npsIdx = detectNpsQuestion(r.data.questions);
-            const npsResult = npsIdx >= 0 ? calculateNPS(r.data.responses, npsIdx) : null;
-
-            tl.push({ id: s.id, title: s.title, date: s.last_sent_at, score: globalAvg, categoryScores, nps: npsResult?.nps ?? null });
-          }
-        } catch {}
-      }
-    }
+      const npsIdx = detectNpsQuestion(r.data.questions);
+      const npsResult = npsIdx >= 0 ? calculateNPS(r.data.responses, npsIdx) : null;
+      tl.push({ id: s.id, title: s.title, date: s.last_sent_at, score: globalAvg, categoryScores, nps: npsResult?.nps ?? null });
+    });
+    setSurveyScores(scores);
     tl.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
     setTimelineAll(tl);
     setTimelineSelected(tl.map(t => t.id));

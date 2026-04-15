@@ -349,13 +349,12 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
 
     if (users.length === 0) return res.json({ synced: 0 });
 
-    // Build user data with initial password hashes
-    const userData = [];
-    for (const user of users) {
+    // Build user data with initial password hashes (parallel for speed)
+    const userData = await Promise.all(users.map(async user => {
       const email = user.profile?.email || null;
       const hash = email ? await bcrypt.hash(email, 10) : null;
-      userData.push([user.id, user.team_id, user.real_name, email, hash, user.team_id]);
-    }
+      return [user.id, user.team_id, user.real_name, email, hash, user.team_id];
+    }));
 
     // Batch INSERT in chunks of 1000 to stay within PostgreSQL parameter limits
     const CHUNK_SIZE = 1000;
@@ -498,6 +497,7 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { id } = req.params;
     const { user_ids, deadline, reminder_enabled } = req.body;
+    if (!Array.isArray(user_ids) || user_ids.length === 0) return res.status(400).json({ error: 'Select at least one recipient' });
     const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [id, workspaceId]);
     if (surveyResult.rows.length === 0) {
       return res.status(404).json({ error: 'Survey not found' });
@@ -1304,13 +1304,26 @@ receiver.app.post("/api/groups", requireAuth, requireRole('hr_admin'), async (re
 });
 
 receiver.app.delete('/api/surveys/:id', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+  const client = await pool.connect();
   try {
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
-    await pool.query('DELETE FROM surveys WHERE id = $1 AND workspace_id = $2', [req.params.id, workspaceId]);
+    const surveyId = req.params.id;
+    const check = await client.query('SELECT id FROM surveys WHERE id = $1 AND workspace_id = $2', [surveyId, workspaceId]);
+    if (check.rows.length === 0) return res.status(404).json({ error: 'Survey not found' });
+    await client.query('BEGIN');
+    await client.query('DELETE FROM response_comments WHERE survey_id = $1', [surveyId]);
+    await client.query('DELETE FROM responses WHERE survey_id = $1', [surveyId]);
+    await client.query('DELETE FROM email_survey_tokens WHERE survey_id = $1', [surveyId]).catch(() => {});
+    await client.query('DELETE FROM survey_sends WHERE survey_id = $1', [surveyId]);
+    await client.query('DELETE FROM surveys WHERE id = $1 AND workspace_id = $2', [surveyId, workspaceId]);
+    await client.query('COMMIT');
     res.json({ deleted: true });
   } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
     res.status(500).json({ error: error.message });
+  } finally {
+    client.release();
   }
 });
 
@@ -1374,14 +1387,17 @@ receiver.app.delete('/api/users/:id', requireAuth, requireRole('hr_admin'), asyn
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const userId = req.params.id;
-    // Verify user belongs to this workspace
-    const check = await client.query('SELECT id FROM users WHERE id = $1 AND workspace_id = $2', [userId, workspaceId]);
-    if (check.rows.length === 0) return res.status(404).json({ error: 'User not found' });
     await client.query('BEGIN');
-    // Remove FK-dependent rows before deleting user
-    await client.query('DELETE FROM responses WHERE user_id = $1', [userId]);
+    // Verify user belongs to this workspace inside the transaction
+    const check = await client.query('SELECT id FROM users WHERE id = $1 AND workspace_id = $2 FOR UPDATE', [userId, workspaceId]);
+    if (check.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'User not found' });
+    }
+    // Remove FK-dependent rows scoped to this user
+    await client.query('DELETE FROM responses WHERE user_id = $1 AND workspace_id = $2', [userId, workspaceId]);
     await client.query('DELETE FROM password_reset_tokens WHERE user_id = $1', [userId]);
-    await client.query('DELETE FROM email_survey_tokens WHERE user_id = $1', [userId]).catch(() => {}); // ignore if column/table differs
+    await client.query('DELETE FROM email_survey_tokens WHERE user_id = $1', [userId]).catch(() => {});
     await client.query('DELETE FROM users WHERE id = $1 AND workspace_id = $2', [userId, workspaceId]);
     await client.query('COMMIT');
     res.json({ deleted: true });

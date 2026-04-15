@@ -137,13 +137,16 @@ export default function SurveysPage() {
   }, []);
 
   useEffect(() => {
-    surveys.filter(s => hasSent(s)).forEach(async (s) => {
-      try {
-        const r = await api.get(`/api/surveys/${s.id}/results`);
-        if (r.data.last_sent_at) {
-          setSurveyDates(prev => ({ ...prev, [s.id]: r.data.last_sent_at }));
-        }
-      } catch {}
+    const sent = surveys.filter(s => hasSent(s));
+    if (sent.length === 0) return;
+    Promise.all(
+      sent.map(s => api.get(`/api/surveys/${s.id}/results`).catch(() => null))
+    ).then(results => {
+      const updates: Record<number, string> = {};
+      results.forEach((r, i) => {
+        if (r?.data?.last_sent_at) updates[sent[i].id] = r.data.last_sent_at;
+      });
+      if (Object.keys(updates).length > 0) setSurveyDates(prev => ({ ...prev, ...updates }));
     });
   }, [surveys]);
 
@@ -289,13 +292,17 @@ export default function SurveysPage() {
         }),
       ...customQuestions.filter(q => q.active).map(q => ({ text: q.text, category: q.category || 'Custom', sub: q.sub || 'Custom' })),
     ];
-    await api.post('/api/surveys', { title, questions });
-    setTitle('');
-    setActiveQuestions({});
-    setCustomQuestions([]);
-    alert('Survey created ✅');
-    setShowCreateForm(false);
-    loadSurveys();
+    try {
+      await api.post('/api/surveys', { title, questions });
+      setTitle('');
+      setActiveQuestions({});
+      setCustomQuestions([]);
+      alert('Survey created ✅');
+      setShowCreateForm(false);
+      loadSurveys();
+    } catch (e: any) {
+      alert(e?.response?.data?.error || 'Error creating survey');
+    }
   };
 
   const addPollQuestion = () => {
@@ -325,12 +332,16 @@ export default function SurveysPage() {
       return;
     }
     const questions = pollQuestions.map(q => ({ text: q.text, category: 'Poll', sub: 'Poll', type: q.type, options: q.options }));
-    await api.post('/api/surveys', { title: pollTitle, questions, survey_type: 'polls' });
-    setPollTitle('');
-    setPollQuestions([]);
-    alert('Poll created ✅');
-    setShowCreateForm(false);
-    loadSurveys();
+    try {
+      await api.post('/api/surveys', { title: pollTitle, questions, survey_type: 'polls' });
+      setPollTitle('');
+      setPollQuestions([]);
+      alert('Poll created ✅');
+      setShowCreateForm(false);
+      loadSurveys();
+    } catch (e: any) {
+      alert(e?.response?.data?.error || 'Error creating poll');
+    }
   };
 
   const deleteSurvey = async (id: number) => {
@@ -344,18 +355,23 @@ export default function SurveysPage() {
   const sendSurvey = async () => {
     if (!selectedSurvey || selectedUserIds.length === 0) return;
     setSending(true);
-    await api.post(`/api/surveys/${selectedSurvey}/send`, {
-      user_ids: selectedUserIds,
-      deadline: deadline || null,
-      reminder_enabled: reminderEnabled,
-    });
-    setSending(false);
-    setShowSendModal(false);
-    setShowConfirmSend(false);
-    setSelectedUserIds([]);
-    setDeadline('');
-    setReminderEnabled(false);
-    loadSurveys();
+    try {
+      await api.post(`/api/surveys/${selectedSurvey}/send`, {
+        user_ids: selectedUserIds,
+        deadline: deadline || null,
+        reminder_enabled: reminderEnabled,
+      });
+      setShowSendModal(false);
+      setShowConfirmSend(false);
+      setSelectedUserIds([]);
+      setDeadline('');
+      setReminderEnabled(false);
+      loadSurveys();
+    } catch (e: any) {
+      alert(e?.response?.data?.error || 'Error sending survey');
+    } finally {
+      setSending(false);
+    }
   };
 
   const filteredSurveys = surveys.filter(s => (s.survey_type || 'engagement') === activeTab);
