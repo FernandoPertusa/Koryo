@@ -7,6 +7,8 @@ const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const crypto = require('crypto');
 const masterPool = require('./db-master');
+const Stripe = require('stripe');
+const stripe = Stripe(process.env.STRIPE_SECRET_KEY);
 
 // Encryption key derived from JWT_SECRET — no extra env var needed
 const ENCRYPTION_KEY = crypto.scryptSync(
@@ -1798,6 +1800,130 @@ receiver.app.get('/api/workspace/trial', requireAuth, async (req, res) => {
   }
 });
 
+// ── Stripe: checkout session ─────────────────────────────────────────────────
+receiver.app.post('/api/stripe/checkout', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    const { tier = 'standard' } = req.body; // 'standard' | 'ai'
+    const priceId = tier === 'ai' ? process.env.STRIPE_AI_PRICE_ID : process.env.STRIPE_STANDARD_PRICE_ID;
+    if (!priceId) return res.status(500).json({ error: 'Price not configured' });
+
+    const wsResult = await masterPool.query(
+      'SELECT stripe_customer_id, team_name FROM workspaces WHERE slack_team_id = $1',
+      [workspaceId]
+    );
+    if (!wsResult.rows[0]) return res.status(404).json({ error: 'Workspace not found' });
+    const ws = wsResult.rows[0];
+
+    // Find or create Stripe customer
+    let customerId = ws.stripe_customer_id;
+    if (!customerId) {
+      const customer = await stripe.customers.create({
+        name: ws.team_name || workspaceId,
+        metadata: { slack_team_id: workspaceId },
+      });
+      customerId = customer.id;
+      await masterPool.query(
+        'UPDATE workspaces SET stripe_customer_id = $1 WHERE slack_team_id = $2',
+        [customerId, workspaceId]
+      );
+    }
+
+    const appUrl = process.env.APP_URL || 'https://koryo.vercel.app';
+    const session = await stripe.checkout.sessions.create({
+      customer: customerId,
+      payment_method_types: ['card'],
+      mode: 'subscription',
+      line_items: [{ price: priceId, quantity: 1 }],
+      success_url: `${appUrl}/settings?checkout=success`,
+      cancel_url:  `${appUrl}/settings?checkout=cancelled`,
+      metadata: { slack_team_id: workspaceId, tier },
+    });
+
+    res.json({ url: session.url });
+  } catch (error) {
+    console.error('stripe/checkout error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── Stripe: billing portal ────────────────────────────────────────────────────
+receiver.app.post('/api/stripe/portal', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    const wsResult = await masterPool.query(
+      'SELECT stripe_customer_id FROM workspaces WHERE slack_team_id = $1',
+      [workspaceId]
+    );
+    const customerId = wsResult.rows[0]?.stripe_customer_id;
+    if (!customerId) return res.status(400).json({ error: 'No billing account found. Please upgrade first.' });
+
+    const appUrl = process.env.APP_URL || 'https://koryo.vercel.app';
+    const session = await stripe.billingPortal.sessions.create({
+      customer: customerId,
+      return_url: `${appUrl}/settings`,
+    });
+
+    res.json({ url: session.url });
+  } catch (error) {
+    console.error('stripe/portal error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── Stripe: webhook ───────────────────────────────────────────────────────────
+// Must use raw body — mount before any JSON body-parser
+receiver.app.post('/api/stripe/webhook',
+  require('express').raw({ type: 'application/json' }),
+  async (req, res) => {
+    const sig = req.headers['stripe-signature'];
+    let event;
+    try {
+      event = stripe.webhooks.constructEvent(req.body, sig, process.env.STRIPE_WEBHOOK_SECRET);
+    } catch (err) {
+      console.error('Stripe webhook signature error:', err.message);
+      return res.status(400).send(`Webhook Error: ${err.message}`);
+    }
+
+    try {
+      const obj = event.data.object;
+      if (event.type === 'checkout.session.completed') {
+        const teamId = obj.metadata?.slack_team_id;
+        const tier   = obj.metadata?.tier || 'standard';
+        if (teamId) {
+          await masterPool.query(
+            `UPDATE workspaces SET plan = 'active', plan_tier = $1, stripe_customer_id = $2 WHERE slack_team_id = $3`,
+            [tier, obj.customer, teamId]
+          );
+          console.log(`Workspace ${teamId} upgraded to ${tier} via checkout`);
+        }
+      } else if (event.type === 'customer.subscription.updated') {
+        const customerId = obj.customer;
+        const status = obj.status; // 'active' | 'past_due' | 'canceled' | 'unpaid'
+        const priceId = obj.items?.data?.[0]?.price?.id;
+        const tier = priceId === process.env.STRIPE_AI_PRICE_ID ? 'ai' : 'standard';
+        const plan = status === 'active' ? 'active' : status === 'past_due' ? 'past_due' : 'cancelled';
+        await masterPool.query(
+          `UPDATE workspaces SET plan = $1, plan_tier = $2 WHERE stripe_customer_id = $3`,
+          [plan, tier, customerId]
+        );
+        console.log(`Subscription updated: customer ${customerId} → plan=${plan}, tier=${tier}`);
+      } else if (event.type === 'customer.subscription.deleted') {
+        const customerId = obj.customer;
+        await masterPool.query(
+          `UPDATE workspaces SET plan = 'cancelled', plan_tier = NULL WHERE stripe_customer_id = $1`,
+          [customerId]
+        );
+        console.log(`Subscription cancelled for customer ${customerId}`);
+      }
+    } catch (err) {
+      console.error('Stripe webhook handler error:', err.message);
+    }
+
+    res.json({ received: true });
+  }
+);
+
 receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { title, questions, scores, responseRate, responded, sentTo } = req.body;
@@ -2283,6 +2409,7 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
       )
     `);
     await masterPool.query(`ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS plan_tier VARCHAR(20)`);
+    await masterPool.query(`ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS stripe_customer_id TEXT`);
 
     // ── Client DB: core tables (idempotent — safe on fresh or existing DB) ─────
     await pool.query(`

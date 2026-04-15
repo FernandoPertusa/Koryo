@@ -1,5 +1,6 @@
 'use client';
 import { useState, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 import api from '../lib/api';
 
@@ -39,17 +40,21 @@ function PlanBadge({ plan }: { plan: string }) {
 export default function SettingsPage() {
   const { user } = useAuth();
   const isAdmin = user?.app_role === 'hr_admin';
+  const searchParams = useSearchParams();
 
   const [trial, setTrial] = useState<TrialStatus | null>(null);
+  const [selectedTier, setSelectedTier] = useState<'standard' | 'ai'>('standard');
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [portalLoading, setPortalLoading] = useState(false);
   const [billingError, setBillingError] = useState('');
+  const [checkoutSuccess, setCheckoutSuccess] = useState(false);
   const [patternId, setPatternId] = useState('none');
   const [dark, setDark] = useState(false);
 
   useEffect(() => {
     setPatternId(localStorage.getItem('koryo-pattern') || 'radial-lines');
     setDark(localStorage.getItem('koryo-dark') === 'true');
+    if (searchParams.get('checkout') === 'success') setCheckoutSuccess(true);
   }, []);
 
   useEffect(() => {
@@ -69,11 +74,11 @@ export default function SettingsPage() {
     localStorage.setItem('koryo-dark', String(val));
   };
 
-  const handleCheckout = async () => {
+  const handleCheckout = async (tier: 'standard' | 'ai') => {
     setBillingError('');
     setCheckoutLoading(true);
     try {
-      const res = await api.post('/api/stripe/checkout');
+      const res = await api.post('/api/stripe/checkout', { tier });
       window.location.href = res.data.url;
     } catch (err: any) {
       setBillingError(err?.response?.data?.error || 'Could not start checkout. Please try again.');
@@ -112,10 +117,18 @@ export default function SettingsPage() {
           <div className="bg-white rounded-xl shadow p-6 mb-6">
             <h2 className="font-semibold text-gray-700 text-lg mb-4">Billing</h2>
 
+            {checkoutSuccess && (
+              <div style={{ background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: 8, padding: '10px 14px', fontSize: '0.85rem', color: '#15803D', marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                Payment successful! Your plan has been activated.
+              </div>
+            )}
+
             {!trial ? (
               <p className="text-sm text-gray-400">Loading...</p>
             ) : (
               <div>
+                {/* Current plan row */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 20 }}>
                   <div>
                     <p style={{ fontSize: '0.8rem', color: '#9CA3AF', marginBottom: 6 }}>Current plan</p>
@@ -138,43 +151,66 @@ export default function SettingsPage() {
                         </span>
                       )}
                     </div>
-                    {trial.plan === 'active' && trial.planTier === 'standard' && (
-                      <p style={{ fontSize: '0.75rem', color: '#6B7280', marginTop: 8 }}>
-                        Upgrade to <strong>Standard + AI</strong> to unlock AI question suggestions, sentiment analysis, and trend predictions.
-                      </p>
-                    )}
                   </div>
 
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    {trial.plan === 'active' ? (
-                      <button
-                        onClick={handlePortal}
-                        disabled={portalLoading}
-                        style={{
-                          padding: '8px 18px', borderRadius: 8, border: '1.5px solid #E5E7EB',
-                          background: 'white', color: '#374151', fontSize: '0.85rem', fontWeight: 600,
-                          cursor: portalLoading ? 'not-allowed' : 'pointer', opacity: portalLoading ? 0.7 : 1,
-                          fontFamily: 'inherit',
-                        }}
-                      >
-                        {portalLoading ? 'Redirecting...' : 'Manage billing'}
-                      </button>
-                    ) : (
-                      <button
-                        onClick={handleCheckout}
-                        disabled={checkoutLoading}
-                        style={{
-                          padding: '8px 18px', borderRadius: 8, border: 'none',
-                          background: '#4F46E5', color: 'white', fontSize: '0.85rem', fontWeight: 600,
-                          cursor: checkoutLoading ? 'not-allowed' : 'pointer', opacity: checkoutLoading ? 0.7 : 1,
-                          fontFamily: 'inherit',
-                        }}
-                      >
-                        {checkoutLoading ? 'Redirecting...' : 'Upgrade now'}
-                      </button>
-                    )}
-                  </div>
+                  {trial.plan === 'active' && (
+                    <button
+                      onClick={handlePortal}
+                      disabled={portalLoading}
+                      style={{
+                        padding: '8px 18px', borderRadius: 8, border: '1.5px solid #E5E7EB',
+                        background: 'white', color: '#374151', fontSize: '0.85rem', fontWeight: 600,
+                        cursor: portalLoading ? 'not-allowed' : 'pointer', opacity: portalLoading ? 0.7 : 1,
+                        fontFamily: 'inherit',
+                      }}
+                    >
+                      {portalLoading ? 'Redirecting...' : 'Manage billing'}
+                    </button>
+                  )}
                 </div>
+
+                {/* Tier selector + upgrade button (shown when not active, or active on standard) */}
+                {(trial.plan !== 'active' || trial.planTier === 'standard') && (
+                  <div style={{ marginBottom: 16 }}>
+                    <p style={{ fontSize: '0.8rem', color: '#9CA3AF', marginBottom: 10 }}>
+                      {trial.plan === 'active' ? 'Upgrade your plan' : 'Choose a plan'}
+                    </p>
+                    <div style={{ display: 'flex', gap: 10, marginBottom: 14, flexWrap: 'wrap' }}>
+                      {[
+                        { id: 'standard', label: 'Standard', desc: 'Surveys, results & analytics' },
+                        { id: 'ai', label: 'Standard + AI', desc: 'Everything + AI insights' },
+                      ].map(t => (
+                        <button
+                          key={t.id}
+                          onClick={() => setSelectedTier(t.id as 'standard' | 'ai')}
+                          style={{
+                            flex: 1, minWidth: 150, textAlign: 'left', padding: '12px 16px', borderRadius: 10,
+                            border: selectedTier === t.id ? '2px solid #4F46E5' : '1.5px solid #E5E7EB',
+                            background: selectedTier === t.id ? '#EEF2FF' : 'white',
+                            cursor: 'pointer', fontFamily: 'inherit',
+                          }}
+                        >
+                          <div style={{ fontWeight: 700, fontSize: '0.85rem', color: selectedTier === t.id ? '#4F46E5' : '#374151', marginBottom: 2 }}>
+                            {t.id === 'ai' ? '✦ ' : ''}{t.label}
+                          </div>
+                          <div style={{ fontSize: '0.75rem', color: '#6B7280' }}>{t.desc}</div>
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      onClick={() => handleCheckout(selectedTier)}
+                      disabled={checkoutLoading}
+                      style={{
+                        padding: '9px 22px', borderRadius: 8, border: 'none',
+                        background: '#4F46E5', color: 'white', fontSize: '0.85rem', fontWeight: 600,
+                        cursor: checkoutLoading ? 'not-allowed' : 'pointer', opacity: checkoutLoading ? 0.7 : 1,
+                        fontFamily: 'inherit',
+                      }}
+                    >
+                      {checkoutLoading ? 'Redirecting to Stripe...' : 'Upgrade now'}
+                    </button>
+                  </div>
+                )}
 
                 {trial.plan === 'past_due' && (
                   <div style={{ background: '#FEF3C7', border: '1px solid #FCD34D', borderRadius: 8, padding: '10px 14px', fontSize: '0.8rem', color: '#92400E' }}>
@@ -187,7 +223,7 @@ export default function SettingsPage() {
 
                 {trial.plan === 'cancelled' && (
                   <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: 8, padding: '10px 14px', fontSize: '0.8rem', color: '#DC2626' }}>
-                    Your subscription has been cancelled. Upgrade to regain full access.
+                    Your subscription has been cancelled. Select a plan above to regain full access.
                   </div>
                 )}
 
