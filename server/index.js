@@ -1704,6 +1704,32 @@ receiver.app.get('/api/surveys/:id/sends', requireAuth, requireRole('hr_admin', 
   }
 });
 
+receiver.app.get('/api/workspace/trial', requireAuth, async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    const result = await masterPool.query(
+      'SELECT plan, plan_tier, trial_ends_at FROM workspaces WHERE slack_team_id = $1',
+      [workspaceId]
+    );
+    if (!result.rows[0]) return res.status(404).json({ error: 'Workspace not found' });
+    const ws = result.rows[0];
+    const now = new Date();
+    const trialEndsAt = ws.trial_ends_at ? new Date(ws.trial_ends_at) : null;
+    const isOnTrial = ws.plan === 'trial';
+    const expired = isOnTrial && trialEndsAt ? trialEndsAt < now : false;
+    const daysLeft = isOnTrial && trialEndsAt && !expired
+      ? Math.ceil((trialEndsAt - now) / (1000 * 60 * 60 * 24))
+      : null;
+    // plan_tier column holds 'ai' for AI-enabled workspaces; fall back to parsing plan string
+    const planTier = ws.plan_tier || (ws.plan?.includes('ai') ? 'ai' : 'standard');
+    res.json({ plan: ws.plan || 'trial', planTier, daysLeft, expired });
+  } catch (error) {
+    console.error('workspace/trial error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { title, questions, scores, responseRate, responded, sentTo } = req.body;
@@ -2188,6 +2214,7 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         created_at       TIMESTAMPTZ DEFAULT NOW()
       )
     `);
+    await masterPool.query(`ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS plan_tier VARCHAR(20)`);
 
     // ── Client DB: workspace_id isolation columns ────────────────────────────
     const clientTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];

@@ -225,8 +225,7 @@ export default function PublicSurveyPage() {
         {!deadline && <div style={{ marginBottom: '8px' }} />}
 
         {/* Disclaimer */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '7px', background: '#F5F3FF', border: '1px solid #DDD6FE', borderRadius: '8px', padding: '9px 14px', marginBottom: '24px' }}>
-          <span style={{ color: '#818CF8', fontSize: '0.85rem', lineHeight: 1 }}>◦</span>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#F5F3FF', border: '1px solid #DDD6FE', borderRadius: '8px', padding: '9px 14px', marginBottom: '24px' }}>
           <span style={{ color: '#6D28D9', fontSize: '0.78rem', fontWeight: 500 }}>Your responses are anonymous and confidential</span>
         </div>
 
