@@ -20,6 +20,8 @@ export default function PublicSurveyPage() {
   const [openComments, setOpenComments] = useState<Set<number>>(new Set());
   const [shakingComments, setShakingComments] = useState<Set<number>>(new Set());
   const [shakeKeys, setShakeKeys] = useState<Record<number, number>>({});
+  const [hoveredComment, setHoveredComment] = useState<number | null>(null);
+  const [commentHoverKey, setCommentHoverKey] = useState<Record<number, number>>({});
   const shakeTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
   const cardRef = useRef<HTMLDivElement>(null);
 
@@ -305,17 +307,33 @@ export default function PublicSurveyPage() {
                         key={`comment-btn-${globalIdx}-${shakeKeys[globalIdx] || 0}`}
                         className={shakingComments.has(globalIdx) ? 'btn-shake' : ''}
                         onClick={() => toggleComment(globalIdx)}
+                        onMouseEnter={() => {
+                          setHoveredComment(globalIdx);
+                          setCommentHoverKey(prev => ({ ...prev, [globalIdx]: (prev[globalIdx] || 0) + 1 }));
+                        }}
+                        onMouseLeave={() => setHoveredComment(null)}
                         title="Add a comment"
                         style={{
                           width: '40px', height: '40px', borderRadius: '8px', flexShrink: 0,
                           border: openComments.has(globalIdx) ? '2px solid #818CF8' : '1.5px solid #d1d5db',
                           background: openComments.has(globalIdx) ? '#F5F3FF' : 'white',
-                          color: openComments.has(globalIdx) ? '#818CF8' : '#9CA3AF',
-                          fontSize: '1rem', cursor: 'pointer', transition: 'all .15s',
-                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          cursor: 'pointer', transition: 'all .15s',
+                          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0,
                         }}
                       >
-                        ✎
+                        {hoveredComment === globalIdx ? (
+                          <img
+                            key={`gif-${globalIdx}-${commentHoverKey[globalIdx] || 0}`}
+                            src={`/icons/icons8-mensaje-de-conversacion.gif?k=${commentHoverKey[globalIdx] || 0}`}
+                            width={22} height={22}
+                            alt="comment"
+                            style={{ display: 'block' }}
+                          />
+                        ) : (
+                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={openComments.has(globalIdx) ? '#818CF8' : '#9CA3AF'} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                          </svg>
+                        )}
                       </button>
                     </div>
                     {openComments.has(globalIdx) && (
