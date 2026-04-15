@@ -54,12 +54,29 @@ export default function SettingsPage() {
   useEffect(() => {
     setPatternId(localStorage.getItem('koryo-pattern') || 'radial-lines');
     setDark(localStorage.getItem('koryo-dark') === 'true');
-    if (searchParams.get('checkout') === 'success') setCheckoutSuccess(true);
   }, []);
 
   useEffect(() => {
     if (!isAdmin) return;
-    api.get('/api/workspace/trial').then(r => setTrial(r.data)).catch(() => {});
+
+    const loadTrial = () =>
+      api.get('/api/workspace/trial').then(r => setTrial(r.data)).catch(() => {});
+
+    const sessionId = searchParams.get('session_id');
+    if (searchParams.get('checkout') === 'success' && sessionId) {
+      // Verify the Stripe checkout session and activate plan
+      api.get(`/api/stripe/verify?session_id=${sessionId}`)
+        .then(() => {
+          setCheckoutSuccess(true);
+          return loadTrial(); // reload plan after activation
+        })
+        .catch(() => {
+          setCheckoutSuccess(true); // still show success — webhook may handle it
+          return loadTrial();
+        });
+    } else {
+      loadTrial();
+    }
   }, [isAdmin]);
 
   const applyPattern = (id: string) => {

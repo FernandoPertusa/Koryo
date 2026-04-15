@@ -1808,12 +1808,13 @@ receiver.app.post('/api/stripe/checkout', requireAuth, requireRole('hr_admin'), 
     const priceId = tier === 'ai' ? process.env.STRIPE_AI_PRICE_ID : process.env.STRIPE_STANDARD_PRICE_ID;
     if (!priceId) return res.status(500).json({ error: 'Price not configured' });
 
-    const wsResult = await masterPool.query(
-      'SELECT stripe_customer_id, team_name FROM workspaces WHERE slack_team_id = $1',
-      [workspaceId]
-    );
+    const [wsResult, userCountResult] = await Promise.all([
+      masterPool.query('SELECT stripe_customer_id, team_name FROM workspaces WHERE slack_team_id = $1', [workspaceId]),
+      pool.query('SELECT COUNT(*) FROM users WHERE workspace_id = $1 AND (active IS NULL OR active = true)', [workspaceId]),
+    ]);
     if (!wsResult.rows[0]) return res.status(404).json({ error: 'Workspace not found' });
     const ws = wsResult.rows[0];
+    const userCount = Math.max(1, parseInt(userCountResult.rows[0].count, 10));
 
     // Find or create Stripe customer
     let customerId = ws.stripe_customer_id;
@@ -1834,8 +1835,8 @@ receiver.app.post('/api/stripe/checkout', requireAuth, requireRole('hr_admin'), 
       customer: customerId,
       payment_method_types: ['card'],
       mode: 'subscription',
-      line_items: [{ price: priceId, quantity: 1 }],
-      success_url: `${appUrl}/settings?checkout=success`,
+      line_items: [{ price: priceId, quantity: userCount }],
+      success_url: `${appUrl}/settings?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url:  `${appUrl}/settings?checkout=cancelled`,
       metadata: { slack_team_id: workspaceId, tier },
     });
@@ -1843,6 +1844,40 @@ receiver.app.post('/api/stripe/checkout', requireAuth, requireRole('hr_admin'), 
     res.json({ url: session.url });
   } catch (error) {
     console.error('stripe/checkout error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── Stripe: verify checkout session and activate plan ─────────────────────────
+// Called from frontend on return from Stripe — retrieves session directly from
+// Stripe API so no raw body / webhook signature needed.
+receiver.app.get('/api/stripe/verify', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    const { session_id } = req.query;
+    if (!session_id) return res.status(400).json({ error: 'Missing session_id' });
+
+    const session = await stripe.checkout.sessions.retrieve(session_id);
+    if (session.payment_status !== 'paid' || session.status !== 'complete') {
+      return res.status(400).json({ error: 'Payment not completed' });
+    }
+
+    // Verify this session belongs to this workspace
+    const teamId = session.metadata?.slack_team_id;
+    if (teamId && teamId !== workspaceId) {
+      return res.status(403).json({ error: 'Session does not belong to this workspace' });
+    }
+
+    const tier = session.metadata?.tier || 'standard';
+    await masterPool.query(
+      `UPDATE workspaces SET plan = 'active', plan_tier = $1, stripe_customer_id = $2 WHERE slack_team_id = $3`,
+      [tier, session.customer, workspaceId]
+    );
+    console.log(`Workspace ${workspaceId} activated (${tier}) via session verify`);
+
+    res.json({ plan: 'active', planTier: tier });
+  } catch (error) {
+    console.error('stripe/verify error:', error.message);
     res.status(500).json({ error: error.message });
   }
 });
@@ -1872,57 +1907,52 @@ receiver.app.post('/api/stripe/portal', requireAuth, requireRole('hr_admin'), as
 });
 
 // ── Stripe: webhook ───────────────────────────────────────────────────────────
-// Must use raw body — mount before any JSON body-parser
-receiver.app.post('/api/stripe/webhook',
-  require('express').raw({ type: 'application/json' }),
-  async (req, res) => {
-    const sig = req.headers['stripe-signature'];
-    let event;
-    try {
-      event = stripe.webhooks.constructEvent(req.body, sig, process.env.STRIPE_WEBHOOK_SECRET);
-    } catch (err) {
-      console.error('Stripe webhook signature error:', err.message);
-      return res.status(400).send(`Webhook Error: ${err.message}`);
+// Bolt's Express pre-parses the body so raw body signature verification is not
+// possible here. Instead we retrieve the event directly from Stripe by its ID,
+// which is equally secure (attacker cannot forge a Stripe event ID).
+receiver.app.post('/api/stripe/webhook', async (req, res) => {
+  try {
+    const eventId = req.body?.id;
+    if (!eventId || !String(eventId).startsWith('evt_')) {
+      return res.status(400).json({ error: 'Invalid event' });
     }
+    const event = await stripe.events.retrieve(eventId);
+    const obj = event.data.object;
 
-    try {
-      const obj = event.data.object;
-      if (event.type === 'checkout.session.completed') {
-        const teamId = obj.metadata?.slack_team_id;
-        const tier   = obj.metadata?.tier || 'standard';
-        if (teamId) {
-          await masterPool.query(
-            `UPDATE workspaces SET plan = 'active', plan_tier = $1, stripe_customer_id = $2 WHERE slack_team_id = $3`,
-            [tier, obj.customer, teamId]
-          );
-          console.log(`Workspace ${teamId} upgraded to ${tier} via checkout`);
-        }
-      } else if (event.type === 'customer.subscription.updated') {
-        const customerId = obj.customer;
-        const status = obj.status; // 'active' | 'past_due' | 'canceled' | 'unpaid'
-        const priceId = obj.items?.data?.[0]?.price?.id;
-        const tier = priceId === process.env.STRIPE_AI_PRICE_ID ? 'ai' : 'standard';
-        const plan = status === 'active' ? 'active' : status === 'past_due' ? 'past_due' : 'cancelled';
+    if (event.type === 'checkout.session.completed') {
+      const teamId = obj.metadata?.slack_team_id;
+      const tier   = obj.metadata?.tier || 'standard';
+      if (teamId) {
         await masterPool.query(
-          `UPDATE workspaces SET plan = $1, plan_tier = $2 WHERE stripe_customer_id = $3`,
-          [plan, tier, customerId]
+          `UPDATE workspaces SET plan = 'active', plan_tier = $1, stripe_customer_id = $2 WHERE slack_team_id = $3`,
+          [tier, obj.customer, teamId]
         );
-        console.log(`Subscription updated: customer ${customerId} → plan=${plan}, tier=${tier}`);
-      } else if (event.type === 'customer.subscription.deleted') {
-        const customerId = obj.customer;
-        await masterPool.query(
-          `UPDATE workspaces SET plan = 'cancelled', plan_tier = NULL WHERE stripe_customer_id = $1`,
-          [customerId]
-        );
-        console.log(`Subscription cancelled for customer ${customerId}`);
+        console.log(`Webhook: workspace ${teamId} upgraded to ${tier}`);
       }
-    } catch (err) {
-      console.error('Stripe webhook handler error:', err.message);
+    } else if (event.type === 'customer.subscription.updated') {
+      const customerId = obj.customer;
+      const status = obj.status;
+      const priceId = obj.items?.data?.[0]?.price?.id;
+      const tier = priceId === process.env.STRIPE_AI_PRICE_ID ? 'ai' : 'standard';
+      const plan = status === 'active' ? 'active' : status === 'past_due' ? 'past_due' : 'cancelled';
+      await masterPool.query(
+        `UPDATE workspaces SET plan = $1, plan_tier = $2 WHERE stripe_customer_id = $3`,
+        [plan, tier, customerId]
+      );
+      console.log(`Webhook: customer ${customerId} → plan=${plan}, tier=${tier}`);
+    } else if (event.type === 'customer.subscription.deleted') {
+      const customerId = obj.customer;
+      await masterPool.query(
+        `UPDATE workspaces SET plan = 'cancelled', plan_tier = NULL WHERE stripe_customer_id = $1`,
+        [customerId]
+      );
+      console.log(`Webhook: subscription cancelled for ${customerId}`);
     }
-
-    res.json({ received: true });
+  } catch (err) {
+    console.error('Stripe webhook error:', err.message);
   }
-);
+  res.json({ received: true });
+});
 
 receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
