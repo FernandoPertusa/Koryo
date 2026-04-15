@@ -309,12 +309,12 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
           const hash  = email ? await bcrypt.hash(email, 10) : null;
           await pool.query(`
             INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id)
-            VALUES ($1, $2, $3, $4, $5, 'hr_admin', $2)
+            VALUES ($1, $2, $3, $4, $5, 'hr_admin', $6)
             ON CONFLICT (id) DO UPDATE SET
               name         = EXCLUDED.name,
-              workspace_id = $2,
+              workspace_id = EXCLUDED.workspace_id,
               app_role     = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
-          `, [userId, teamId, u.real_name, email, hash]);
+          `, [userId, teamId, u.real_name, email, hash, teamId]);
 
           // Send setup email with 72h token so the installer can set their password
           if (email) {
@@ -2283,6 +2283,47 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
       )
     `);
     await masterPool.query(`ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS plan_tier VARCHAR(20)`);
+
+    // ── Client DB: core tables (idempotent — safe on fresh or existing DB) ─────
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS surveys (
+        id           SERIAL PRIMARY KEY,
+        title        TEXT NOT NULL,
+        questions    JSONB NOT NULL DEFAULT '[]',
+        survey_type  VARCHAR(20) DEFAULT 'engagement',
+        workspace_id VARCHAR(20),
+        created_at   TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id                  TEXT PRIMARY KEY,
+        slack_workspace_id  VARCHAR(20),
+        name                TEXT,
+        email               TEXT,
+        password_hash       TEXT,
+        app_role            VARCHAR(20) DEFAULT 'end_user',
+        role                TEXT,
+        join_date           DATE,
+        survey_channel      VARCHAR(10) DEFAULT 'slack',
+        workspace_id        VARCHAR(20),
+        custom_data         JSONB DEFAULT '{}',
+        active              BOOLEAN DEFAULT true,
+        created_at          TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS survey_sends (
+        id                  SERIAL PRIMARY KEY,
+        survey_id           INTEGER NOT NULL REFERENCES surveys(id) ON DELETE CASCADE,
+        user_ids            TEXT[] DEFAULT '{}',
+        message_timestamps  JSONB,
+        deadline            TIMESTAMPTZ,
+        reminder_enabled    BOOLEAN DEFAULT false,
+        sent_at             TIMESTAMPTZ DEFAULT NOW(),
+        workspace_id        VARCHAR(20)
+      )
+    `);
 
     // ── Client DB: workspace_id isolation columns ────────────────────────────
     const clientTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
