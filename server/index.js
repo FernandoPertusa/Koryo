@@ -295,7 +295,7 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
     }
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
 
-    // Find or create the installer as hr_admin
+    // Find or create the installer as hr_admin and send setup email
     if (data.authed_user?.id) {
       const userId = data.authed_user.id;
       try {
@@ -315,9 +315,64 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
               workspace_id = $2,
               app_role     = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
           `, [userId, teamId, u.real_name, email, hash]);
+
+          // Send setup email with 72h token so the installer can set their password
+          if (email) {
+            const setupToken = crypto.randomBytes(32).toString('hex');
+            const expiresAt  = new Date(Date.now() + 72 * 60 * 60 * 1000); // 72 hours
+            await pool.query(
+              'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
+              [setupToken, userId, expiresAt]
+            );
+            const appUrl    = process.env.APP_URL || 'https://koryo.vercel.app';
+            const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
+            await mailer.sendMail({
+              from: `"Koryo" <${process.env.GMAIL_USER}>`,
+              to: email,
+              subject: 'Welcome to Koryo — set your password',
+              html: `
+                <!DOCTYPE html>
+                <html>
+                <body style="margin:0;padding:0;background:#eeecfb;">
+                <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:480px;margin:0 auto;padding:40px 16px;">
+                  <div style="text-align:center;margin-bottom:28px;">
+                    <div style="display:inline-block;background:#111827;border-radius:12px;padding:10px 18px;">
+                      <span style="color:#818CF8;font-size:1.15rem;font-weight:700;letter-spacing:-0.5px;">koryo</span>
+                    </div>
+                  </div>
+                  <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
+                    <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
+                    <div style="padding:36px 32px 32px;">
+                      <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">Welcome, ${u.real_name}! 🎉</h1>
+                      <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
+                        Koryo has been successfully installed in <strong>${teamName}</strong>.
+                      </p>
+                      <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
+                        Click the button below to set your password and access the dashboard. This link expires in <strong>72 hours</strong>.
+                      </p>
+                      <a href="${setupLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:14px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;">
+                        Set my password
+                      </a>
+                      <p style="color:#9CA3AF;font-size:0.72rem;text-align:center;margin-top:20px;">
+                        If you didn't install Koryo, you can safely ignore this email.
+                      </p>
+                    </div>
+                  </div>
+                  <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:20px;">
+                    Sent by <a href="https://slack-apps-marketplace.vercel.app/" style="color:#A5B4FC;text-decoration:none;font-weight:600;">Koryo</a> &nbsp;&#183;&nbsp; Employee Experience
+                  </p>
+                </div>
+                </body>
+                </html>
+              `,
+            });
+            console.log(`Setup email sent to ${email} for workspace ${teamName}`);
+          } else {
+            console.warn(`Installer ${userId} has no email — skipping setup email`);
+          }
         }
       } catch (e) {
-        console.error('Could not fetch installer user info:', e.message);
+        console.error('Could not fetch installer user info or send setup email:', e.message);
       }
     }
 
@@ -2262,6 +2317,50 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
     `);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true`);
+
+    // Core tables that may not exist on a fresh DB
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        id         SERIAL PRIMARY KEY,
+        token      TEXT UNIQUE NOT NULL,
+        user_id    TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        used       BOOLEAN DEFAULT false,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS responses (
+        id           SERIAL PRIMARY KEY,
+        survey_id    INTEGER NOT NULL,
+        user_id      TEXT NOT NULL,
+        answers      JSONB NOT NULL DEFAULT '{}',
+        completed    BOOLEAN DEFAULT false,
+        workspace_id VARCHAR(20),
+        created_at   TIMESTAMPTZ DEFAULT NOW(),
+        UNIQUE (survey_id, user_id)
+      )
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS response_comments (
+        id             SERIAL PRIMARY KEY,
+        survey_id      INTEGER NOT NULL,
+        user_id        TEXT NOT NULL,
+        question_index INTEGER NOT NULL,
+        comment        TEXT,
+        workspace_id   VARCHAR(20),
+        created_at     TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS groups (
+        id           SERIAL PRIMARY KEY,
+        name         TEXT NOT NULL,
+        member_ids   TEXT[] DEFAULT '{}',
+        workspace_id VARCHAR(20),
+        created_at   TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
 
     // Remove Slackbot from DB if it snuck in before this filter was added
     await pool.query(`DELETE FROM users WHERE LOWER(name) = 'slackbot' OR id = 'USLACKBOT'`);
