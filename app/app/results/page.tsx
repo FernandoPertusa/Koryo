@@ -122,20 +122,28 @@ export default function ResultsPage() {
       if (!r || r.data.responses.length === 0) return;
       const allScores: number[] = [];
       r.data.responses.forEach((resp: any) => {
-        Object.values(resp.answers).forEach((v: any) => allScores.push(Number(v)));
+        Object.entries(resp.answers).forEach(([key, v]) => {
+          if (!key.startsWith('answer_')) return;
+          const n = Number(v);
+          if (!isNaN(n) && n > 0) allScores.push(n);
+        });
       });
+      if (allScores.length === 0) return;
       const globalAvg = allScores.reduce((a, b) => a + b, 0) / allScores.length;
       scores[s.id] = globalAvg;
 
       const catMap: Record<string, number[]> = {};
       r.data.responses.forEach((resp: any) => {
         Object.entries(resp.answers).forEach(([key, val]) => {
+          if (!key.startsWith('answer_')) return;
+          const n = Number(val);
+          if (isNaN(n) || n <= 0) return;
           const index = parseInt(key.replace('answer_', ''));
           const q = r.data.questions[index];
           if (!q) return;
           const cat = q.category || 'Other';
           if (!catMap[cat]) catMap[cat] = [];
-          catMap[cat].push(Number(val));
+          catMap[cat].push(n);
         });
       });
       const categoryScores: Record<string, number> = {};
@@ -350,11 +358,14 @@ export default function ResultsPage() {
   const npsColor = (nps: number) => nps >= 50 ? '#10B981' : nps >= 10 ? '#F59E0B' : nps >= 0 ? '#F97316' : '#EF4444';
   const npsLabel = (nps: number) => nps >= 50 ? 'Excellent' : nps >= 10 ? 'Good' : nps >= 0 ? 'Needs attention' : 'Critical';
 
-  const ScoreBadge = ({ score, size = 'sm' }: { score: number; size?: 'sm' | 'md' }) => (
-    <span style={{ backgroundColor: scoreBg(score), color: scoreText(score), fontSize: size === 'md' ? '14px' : '12px', fontWeight: 700, padding: size === 'md' ? '5px 12px' : '3px 8px', borderRadius: '20px', whiteSpace: 'nowrap' }}>
-      {score.toFixed(1)} {scoreTrend(score)}
-    </span>
-  );
+  const ScoreBadge = ({ score, size = 'sm' }: { score: number; size?: 'sm' | 'md' }) => {
+    if (!score || isNaN(score)) return null;
+    return (
+      <span style={{ backgroundColor: scoreBg(score), color: scoreText(score), fontSize: size === 'md' ? '14px' : '12px', fontWeight: 700, padding: size === 'md' ? '5px 12px' : '3px 8px', borderRadius: '20px', whiteSpace: 'nowrap' }}>
+        {score.toFixed(1)} {scoreTrend(score)}
+      </span>
+    );
+  };
 
   const SegmentedBar = ({ score, height = 8 }: { score: number; height?: number }) => {
     const pct = (score / 10) * 100;

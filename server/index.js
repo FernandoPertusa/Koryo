@@ -622,11 +622,11 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
                   </p>
 
                   <a href="${surveyLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:15px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;letter-spacing:0.01em;">
-                    <img src="${appUrl}/icons/icons8-editar-archivo-16.png" width="18" height="18" style="vertical-align:middle;margin-right:8px;" alt="" /><span style="vertical-align:middle;">Answer survey</span>
+                    <img src="${appUrl}/icons/icons8-editar-archivo-16.png" width="21" height="21" style="vertical-align:middle;margin-right:8px;" alt="" /><span style="vertical-align:middle;">Answer survey</span>
                   </a>
 
                   <div style="margin-top:28px;padding-top:20px;border-top:1px solid #F3F4F6;display:flex;align-items:center;gap:8px;">
-                    <img src="${appUrl}/icons/icons8-bloquear.gif" width="16" height="16" style="flex-shrink:0;" alt="" />
+                    <img src="${appUrl}/icons/icons8-bloquear-24.png" width="16" height="16" style="flex-shrink:0;" alt="" />
                     <p style="color:#9CA3AF;font-size:0.75rem;margin:0;line-height:1.5;">
                       This link is personal and single-use. Do not share it with others. Your responses are anonymous and confidential.
                     </p>
