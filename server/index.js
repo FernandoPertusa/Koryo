@@ -622,22 +622,19 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
                   </p>
 
                   <a href="${surveyLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:15px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;letter-spacing:0.01em;">
-                    📝 &nbsp;Answer survey
+                    Answer survey &nbsp;&#8594;
                   </a>
 
-                  <div style="margin-top:28px;padding-top:20px;border-top:1px solid #F3F4F6;display:flex;align-items:center;gap:8px;">
-                    <div style="width:28px;height:28px;background:#F5F3FF;border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
-                      <span style="font-size:13px;">🔒</span>
-                    </div>
+                  <div style="margin-top:28px;padding-top:20px;border-top:1px solid #F3F4F6;">
                     <p style="color:#9CA3AF;font-size:0.75rem;margin:0;line-height:1.5;">
-                      This link is personal and single-use. Do not share it with others. Your responses are confidential.
+                      &#183; &nbsp;This link is personal and single-use. Do not share it with others. Your responses are anonymous and confidential.
                     </p>
                   </div>
                 </div>
               </div>
 
               <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:24px;">
-                Sent by Koryo · Employee Experience
+                Sent by <a href="https://slack-apps-marketplace.vercel.app/" style="color:#A5B4FC;text-decoration:none;font-weight:600;">Koryo</a> &nbsp;&#183;&nbsp; Employee Experience
               </p>
             </div>
             </body>
@@ -2038,11 +2035,37 @@ receiver.app.get('/api/survey/token/:token', async (req, res) => {
     if (surveyResult.rows.length === 0) return res.status(404).json({ error: 'Survey not found' });
     const survey = surveyResult.rows[0];
 
-    const sendResult = await pool.query('SELECT deadline FROM survey_sends WHERE id = $1', [record.send_id]);
+    const [sendResult, partialResult] = await Promise.all([
+      pool.query('SELECT deadline FROM survey_sends WHERE id = $1', [record.send_id]),
+      pool.query('SELECT answers FROM responses WHERE survey_id = $1 AND user_id = $2 AND completed = false', [record.survey_id, record.user_id]),
+    ]);
     const deadline = sendResult.rows[0]?.deadline || null;
     if (deadline && new Date(deadline) < new Date()) return res.status(410).json({ error: 'Survey closed' });
+    const partialAnswers = partialResult.rows[0]?.answers || null;
 
-    res.json({ survey: { id: survey.id, title: survey.title, questions: survey.questions, survey_type: survey.survey_type }, deadline });
+    res.json({ survey: { id: survey.id, title: survey.title, questions: survey.questions, survey_type: survey.survey_type }, deadline, partial_answers: partialAnswers });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Public: save partial survey answers (no auth required)
+receiver.app.put('/api/survey/token/:token/partial', async (req, res) => {
+  try {
+    const { token } = req.params;
+    const { answers } = req.body;
+    const tokenResult = await pool.query('SELECT * FROM email_survey_tokens WHERE token = $1', [token]);
+    if (tokenResult.rows.length === 0) return res.status(404).json({ error: 'Invalid link' });
+    const record = tokenResult.rows[0];
+    if (record.submitted_at) return res.status(410).json({ error: 'Already submitted' });
+    await pool.query(
+      `INSERT INTO responses (survey_id, user_id, answers, completed)
+       VALUES ($1, $2, $3, false)
+       ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
+      [record.survey_id, record.user_id, JSON.stringify(answers)]
+    );
+    res.json({ saved: true });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: error.message });
