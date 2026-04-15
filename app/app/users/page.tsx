@@ -13,7 +13,7 @@ const COL_LABELS: Record<string, string> = {
 const APP_ROLE_LABELS: Record<string, string> = {
   hr_admin: 'HR Admin', polls_creator: 'Polls Creator', end_user: 'End User',
 };
-const LS_KEY = 'koryo_users_col_order';
+const PREF_KEY = 'users_col_order';
 
 export default function UsersPage() {
   const [users, setUsers] = useState<any[]>([]);
@@ -76,23 +76,30 @@ export default function UsersPage() {
     return () => document.removeEventListener('mousedown', handler);
   }, []);
 
-  // Sync column order with custom fields + localStorage
+  // Load saved column order from DB on mount
   useEffect(() => {
-    const stored = localStorage.getItem(LS_KEY);
-    let order: ColId[] = stored ? JSON.parse(stored) : [...STATIC_COLS];
+    api.get(`/api/preferences/${PREF_KEY}`).then(res => {
+      if (res.data.value) setColOrder(res.data.value);
+    }).catch(() => {});
+  }, []);
+
+  // Sync column order when custom fields change (add/remove cf_ entries)
+  useEffect(() => {
+    if (customFields.length === 0 && colOrder.every(id => !id.startsWith('cf_'))) return;
     const cfIds = customFields.map(f => `cf_${f.id}`);
-    // Add new custom field cols at end
-    for (const cfId of cfIds) {
-      if (!order.includes(cfId)) order = [...order, cfId];
-    }
-    // Remove deleted custom field cols
-    order = order.filter(id => !id.startsWith('cf_') || cfIds.includes(id));
-    setColOrder(order);
+    setColOrder(prev => {
+      let order = [...prev];
+      for (const cfId of cfIds) {
+        if (!order.includes(cfId)) order = [...order, cfId];
+      }
+      order = order.filter(id => !id.startsWith('cf_') || cfIds.includes(id));
+      return order;
+    });
   }, [customFields]);
 
   const saveColOrder = (newOrder: ColId[]) => {
     setColOrder(newOrder);
-    localStorage.setItem(LS_KEY, JSON.stringify(newOrder));
+    api.put(`/api/preferences/${PREF_KEY}`, { value: newOrder }).catch(() => {});
   };
 
   const loadUsers = async () => {

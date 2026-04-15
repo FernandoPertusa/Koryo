@@ -1393,6 +1393,37 @@ receiver.app.delete('/api/users/:id', requireAuth, requireRole('hr_admin'), asyn
   }
 });
 
+// ─── User Preferences ─────────────────────────────────────────────────────────
+
+receiver.app.get('/api/preferences/:key', requireAuth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT value FROM user_preferences WHERE user_id = $1 AND workspace_id = $2 AND key = $3',
+      [req.user.id, req.workspaceId, req.params.key]
+    );
+    res.json({ value: result.rows[0]?.value ?? null });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+receiver.app.put('/api/preferences/:key', requireAuth, async (req, res) => {
+  try {
+    const { value } = req.body;
+    if (value === undefined) return res.status(400).json({ error: 'value is required' });
+    await pool.query(
+      `INSERT INTO user_preferences (user_id, workspace_id, key, value, updated_at)
+       VALUES ($1, $2, $3, $4, NOW())
+       ON CONFLICT (user_id, workspace_id, key)
+       DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [req.user.id, req.workspaceId, req.params.key, JSON.stringify(value)]
+    );
+    res.json({ saved: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // ─── Custom Fields ────────────────────────────────────────────────────────────
 
 receiver.app.get('/api/custom-fields', requireAuth, requireRole('hr_admin'), async (req, res) => {
@@ -2128,6 +2159,17 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
       )
     `);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS user_preferences (
+        user_id     TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        key         TEXT NOT NULL,
+        value       JSONB NOT NULL DEFAULT '{}',
+        updated_at  TIMESTAMPTZ DEFAULT NOW(),
+        PRIMARY KEY (user_id, workspace_id, key)
+      )
+    `);
 
     await app.start(process.env.PORT || 3001);
     console.log('⚡️ Koryo bot corriendo en el puerto 3001');
