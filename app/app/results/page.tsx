@@ -462,19 +462,85 @@ export default function ResultsPage() {
     a.href = url; a.download = `results-${data.title}-${new Date().toISOString().split('T')[0]}.csv`; a.click();
   };
 
-  const exportPDF = async () => {
+  const exportPDF = () => {
     if (!selectedSurvey || !data) return;
-    try {
-      const res = await api.get(`/api/surveys/${selectedSurvey.id}/pdf`, { responseType: 'blob' });
-      const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `koryo-${data.title.replace(/[^a-z0-9]/gi, '-').toLowerCase()}.pdf`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch {
-      alert('Failed to generate PDF');
-    }
+    const structure = buildStructure();
+
+    const allScores: number[] = [];
+    data.responses.forEach((r: any) => {
+      Object.entries(r.answers).forEach(([key, v]) => {
+        if (!key.startsWith('answer_')) return;
+        const n = Number(v);
+        if (!isNaN(n) && n > 0) allScores.push(n);
+      });
+    });
+    const overallScore = allScores.length > 0 ? allScores.reduce((a: number, b: number) => a + b, 0) / allScores.length : 0;
+    const responseRate = data.sent_to > 0 ? Math.round((data.responded / data.sent_to) * 100) : 0;
+    const sc = (s: number) => s >= 8 ? '#065F46' : s >= 5 ? '#92400E' : '#991B1B';
+    const sbg = (s: number) => s >= 8 ? '#D1FAE5' : s >= 5 ? '#FEF3C7' : '#FEE2E2';
+
+    const categoriesHtml = Object.entries(structure).map(([cat, subs]: [string, any]) => {
+      const catScores: number[] = [];
+      Object.values(subs).forEach((s: any) => s.questions.forEach((q: any) => catScores.push(...q.scores)));
+      const catAvg = catScores.reduce((a: number, b: number) => a + b, 0) / catScores.length;
+
+      const subsHtml = Object.entries(subs).map(([sub, { questions }]: [string, any]) =>
+        `<tr><td colspan="2" style="padding:6px 14px 2px;font-size:11px;font-weight:600;color:#9CA3AF;text-transform:uppercase;letter-spacing:.06em;">${sub}</td></tr>` +
+        questions.map((q: any) => {
+          const qAvg = q.scores.reduce((a: number, b: number) => a + b, 0) / q.scores.length;
+          const commentsHtml = q.comments?.length ? q.comments.map((c: string) =>
+            `<div style="margin:2px 0 0 14px;font-size:11px;color:#6B7280;font-style:italic;">💬 "${c}"</div>`
+          ).join('') : '';
+          return `<tr>
+            <td style="padding:5px 14px;font-size:13px;color:#374151;vertical-align:top;">${q.text}${commentsHtml}</td>
+            <td style="padding:5px 14px;text-align:right;font-weight:700;font-size:13px;color:${sc(qAvg)};white-space:nowrap;vertical-align:top;">${qAvg.toFixed(1)}</td>
+          </tr>`;
+        }).join('')
+      ).join('');
+
+      return `<div style="margin-bottom:24px;border:1px solid #E5E7EB;border-radius:10px;overflow:hidden;">
+        <div style="display:flex;justify-content:space-between;align-items:center;background:#F9FAFB;padding:10px 14px;">
+          <span style="font-weight:700;font-size:14px;color:#111827;">${cat}</span>
+          <span style="background:${sbg(catAvg)};color:${sc(catAvg)};font-weight:700;font-size:13px;padding:3px 10px;border-radius:20px;">${catAvg.toFixed(1)}</span>
+        </div>
+        <table style="width:100%;border-collapse:collapse;">${subsHtml}</table>
+      </div>`;
+    }).join('');
+
+    const sentDate = data.last_sent_at ? new Date(data.last_sent_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8">
+<title>Koryo — ${data.title}</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#111827;padding:32px;background:white}
+  table{width:100%;border-collapse:collapse}
+  tr:nth-child(even) td{background:#FAFAFA}
+  @media print{body{padding:16px}}
+</style>
+</head><body>
+<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:28px;padding-bottom:20px;border-bottom:2px solid #E5E7EB;">
+  <div>
+    <div style="background:#111827;color:#818CF8;font-weight:700;font-size:13px;border-radius:8px;padding:4px 12px;display:inline-block;margin-bottom:10px;letter-spacing:-.3px;">koryo</div>
+    <h1 style="font-size:22px;font-weight:700;color:#111827;margin-bottom:4px;">${data.title}</h1>
+    <p style="color:#6B7280;font-size:13px;">${sentDate}</p>
+  </div>
+  <div style="text-align:right;">
+    <div style="font-size:36px;font-weight:700;color:${sc(overallScore)};">${overallScore.toFixed(1)}</div>
+    <div style="font-size:12px;color:#6B7280;margin-top:2px;">Overall score</div>
+    <div style="font-size:12px;color:#6B7280;margin-top:6px;">${data.responded} / ${data.sent_to} responded &nbsp;·&nbsp; ${responseRate}%</div>
+  </div>
+</div>
+${categoriesHtml}
+<p style="margin-top:24px;font-size:11px;color:#9CA3AF;text-align:center;">Generated by Koryo · ${new Date().toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'numeric' })}</p>
+</body></html>`;
+
+    const w = window.open('', '_blank');
+    if (!w) { alert('Please allow popups to export PDF.'); return; }
+    w.document.write(html);
+    w.document.close();
+    w.focus();
+    w.print();
   };
 
   return (

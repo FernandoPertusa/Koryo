@@ -687,8 +687,20 @@ receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin'
       [id]
     );
     const commentsByQuestion = {};
+    // Comments from Slack surveys (response_comments table)
     commentsResult.rows.forEach(r => {
-      commentsByQuestion[r.question_index] = r.comments;
+      commentsByQuestion[r.question_index] = r.comments.filter(Boolean);
+    });
+    // Comments from email surveys (stored as comment_N keys inside answers JSONB)
+    responsesResult.rows.forEach(r => {
+      if (!r.answers) return;
+      Object.entries(r.answers).forEach(([key, val]) => {
+        if (!key.startsWith('comment_') || !val) return;
+        const idx = parseInt(key.replace('comment_', ''));
+        if (isNaN(idx)) return;
+        if (!commentsByQuestion[idx]) commentsByQuestion[idx] = [];
+        commentsByQuestion[idx].push(String(val));
+      });
     });
 
     res.json({
