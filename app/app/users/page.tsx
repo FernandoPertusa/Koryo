@@ -48,6 +48,7 @@ export default function UsersPage() {
   const [showImportMenu, setShowImportMenu] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<{ created: number; updated: number; skipped: number; errors: string[] } | null>(null);
+  const [syncResult, setSyncResult] = useState<{ synced: number; new: number; deactivated: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const importMenuRef = useRef<HTMLDivElement>(null);
 
@@ -121,10 +122,15 @@ export default function UsersPage() {
 
   const syncUsers = async () => {
     setSyncing(true);
-    const res = await api.get('/api/users/sync');
-    setSyncing(false);
-    alert(`${res.data.synced} users synced`);
-    loadUsers();
+    try {
+      const res = await api.get('/api/users/sync');
+      setSyncResult({ synced: res.data.synced, new: res.data.new, deactivated: res.data.deactivated });
+      loadUsers();
+    } catch (error: any) {
+      alert(error?.response?.data?.error || 'Sync failed');
+    } finally {
+      setSyncing(false);
+    }
   };
 
   const addCustomField = async () => {
@@ -552,6 +558,19 @@ export default function UsersPage() {
           </div>
           <h1 className="text-2xl font-bold text-gray-900">Users</h1>
         </div>
+
+        {/* Sync result banner */}
+        {syncResult && (
+          <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: '10px', padding: '12px 16px', marginBottom: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+            <div>
+              <p style={{ fontWeight: 600, color: '#1D4ED8', fontSize: '0.875rem' }}>Sync complete</p>
+              <p style={{ fontSize: '0.8rem', color: '#1E40AF', marginTop: '2px' }}>
+                {syncResult.new} new · {syncResult.deactivated} deactivated · {syncResult.synced} total active
+              </p>
+            </div>
+            <button onClick={() => setSyncResult(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#6B7280', fontSize: '18px', lineHeight: 1 }}>×</button>
+          </div>
+        )}
 
         {/* Import result banner */}
         {importResult && (

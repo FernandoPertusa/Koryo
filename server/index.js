@@ -345,36 +345,59 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
 
     const botToken = await getBotToken(workspaceId);
     const result = await app.client.users.list({ token: botToken });
-    const users = result.members.filter(u => !u.is_bot && !u.deleted);
+    // Exclude bots, deleted accounts, and Slackbot
+    const users = result.members.filter(u => !u.is_bot && !u.deleted && u.id !== 'USLACKBOT' && u.name !== 'slackbot');
 
-    if (users.length === 0) return res.json({ synced: 0 });
+    // Get current active Slack-synced user IDs in this workspace
+    const existingResult = await pool.query(
+      'SELECT id FROM users WHERE workspace_id = $1 AND slack_workspace_id IS NOT NULL AND (active IS NULL OR active = true)',
+      [workspaceId]
+    );
+    const existingIds = new Set(existingResult.rows.map(r => r.id));
+    const activeSlackIds = new Set(users.map(u => u.id));
+    const newCount = users.filter(u => !existingIds.has(u.id)).length;
 
-    // Build user data with initial password hashes (parallel for speed)
-    const userData = await Promise.all(users.map(async user => {
-      const email = user.profile?.email || null;
-      const hash = email ? await bcrypt.hash(email, 10) : null;
-      return [user.id, user.team_id, user.real_name, email, hash, user.team_id];
-    }));
+    if (users.length > 0) {
+      // Build user data with initial password hashes (parallel for speed)
+      const userData = await Promise.all(users.map(async user => {
+        const email = user.profile?.email || null;
+        const hash = email ? await bcrypt.hash(email, 10) : null;
+        return [user.id, user.team_id, user.real_name, email, hash, user.team_id];
+      }));
 
-    // Batch INSERT in chunks of 1000 to stay within PostgreSQL parameter limits
-    const CHUNK_SIZE = 1000;
-    for (let i = 0; i < userData.length; i += CHUNK_SIZE) {
-      const chunk = userData.slice(i, i + CHUNK_SIZE);
-      const placeholders = chunk.map((_, j) => {
-        const base = j * 6;
-        return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6})`;
-      }).join(', ');
-      await pool.query(
-        `INSERT INTO users (id, slack_workspace_id, name, email, password_hash, workspace_id)
-         VALUES ${placeholders}
-         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email,
-           workspace_id = EXCLUDED.workspace_id,
-           password_hash = COALESCE(users.password_hash, EXCLUDED.password_hash)`,
-        chunk.flat()
-      );
+      // Batch INSERT/UPDATE in chunks of 1000
+      const CHUNK_SIZE = 1000;
+      for (let i = 0; i < userData.length; i += CHUNK_SIZE) {
+        const chunk = userData.slice(i, i + CHUNK_SIZE);
+        const placeholders = chunk.map((_, j) => {
+          const base = j * 6;
+          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6})`;
+        }).join(', ');
+        await pool.query(
+          `INSERT INTO users (id, slack_workspace_id, name, email, password_hash, workspace_id)
+           VALUES ${placeholders}
+           ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email,
+             workspace_id = EXCLUDED.workspace_id,
+             active = true,
+             password_hash = COALESCE(users.password_hash, EXCLUDED.password_hash)`,
+          chunk.flat()
+        );
+      }
     }
 
-    res.json({ synced: users.length });
+    // Soft-delete users who are no longer in the Slack workspace
+    const deactivatedResult = await pool.query(
+      `UPDATE users SET active = false
+       WHERE workspace_id = $1
+         AND slack_workspace_id IS NOT NULL
+         AND (active IS NULL OR active = true)
+         AND id != ALL($2::text[])
+       RETURNING id`,
+      [workspaceId, [...activeSlackIds]]
+    );
+    const deactivatedCount = deactivatedResult.rowCount ?? 0;
+
+    res.json({ synced: users.length, new: newCount, deactivated: deactivatedCount });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: error.message });
@@ -389,7 +412,7 @@ receiver.app.get('/api/users', requireAuth, requireRole('hr_admin'), async (req,
       `SELECT id,
               CASE WHEN slack_workspace_id IS NOT NULL THEN id ELSE NULL END AS slack_user_id,
               slack_workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data
-       FROM users WHERE workspace_id = $1 ORDER BY name`,
+       FROM users WHERE workspace_id = $1 AND (active IS NULL OR active = true) ORDER BY name`,
       [workspaceId]
     );
     res.json({ users: result.rows });
@@ -2175,6 +2198,10 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
       )
     `);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true`);
+
+    // Remove Slackbot from DB if it snuck in before this filter was added
+    await pool.query(`DELETE FROM users WHERE LOWER(name) = 'slackbot' OR id = 'USLACKBOT'`);
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS user_preferences (
