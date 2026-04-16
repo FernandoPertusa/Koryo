@@ -65,8 +65,10 @@ if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
 const JWT_SECRET = process.env.JWT_SECRET || 'koryo-dev-secret-change-in-production';
 
 function safeParseJSON(str, fallback = {}) {
+  if (!str) return fallback;
+  if (typeof str === 'object') return str; // pg auto-parses JSONB columns to objects
   try {
-    return str ? JSON.parse(str) : fallback;
+    return JSON.parse(str);
   } catch {
     return fallback;
   }
