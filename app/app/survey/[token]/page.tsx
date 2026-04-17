@@ -21,6 +21,7 @@ export default function PublicSurveyPage() {
   const [savedComments, setSavedComments] = useState<Set<number>>(new Set());
   const [shakingComments, setShakingComments] = useState<Set<number>>(new Set());
   const [shakeKeys, setShakeKeys] = useState<Record<number, number>>({});
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
   const shakeTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
   const cardRef = useRef<HTMLDivElement>(null);
 
@@ -94,6 +95,12 @@ export default function PublicSurveyPage() {
   const pageQuestions = survey?.questions.slice(pageStart, pageEnd) || [];
   const isLastPage = currentPage === totalPages - 1;
 
+  const handleBack = () => {
+    setErrorMsg('');
+    setCurrentPage(prev => prev - 1);
+    cardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   const handleNext = async () => {
     if (!survey) return;
     const missingOnPage = pageQuestions.reduce<number[]>((acc, _, pi) => {
@@ -111,7 +118,7 @@ export default function PublicSurveyPage() {
     cardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = () => {
     if (!survey) return;
     const missingAll = survey.questions.reduce<number[]>((acc, _, i) => {
       if (!answers[`answer_${i}`]) acc.push(i + 1);
@@ -123,6 +130,11 @@ export default function PublicSurveyPage() {
       return;
     }
     setErrorMsg('');
+    setShowConfirmModal(true);
+  };
+
+  const handleConfirmSubmit = async () => {
+    setShowConfirmModal(false);
     setSubmitting(true);
     try {
       const res = await fetch(`${API_URL}/api/survey/token/${token}/submit`, {
@@ -363,32 +375,98 @@ export default function PublicSurveyPage() {
           <p style={{ color: '#EF4444', fontSize: '0.85rem', marginTop: '16px', textAlign: 'center' }}>{errorMsg}</p>
         )}
 
-        {isLastPage ? (
-          <button
-            onClick={handleSubmit}
-            disabled={submitting}
-            style={{
-              marginTop: '28px', width: '100%', padding: '14px', borderRadius: '10px',
-              background: submitting ? '#9CA3AF' : '#818CF8',
-              color: 'white', fontWeight: 700, fontSize: '0.95rem',
-              border: 'none', cursor: submitting ? 'not-allowed' : 'pointer', transition: 'background .2s',
-            }}
-          >
-            {submitting ? 'Submitting...' : '→  Submit answers'}
-          </button>
-        ) : (
-          <button
-            onClick={handleNext}
-            style={{
-              marginTop: '28px', width: '100%', padding: '14px', borderRadius: '10px',
-              background: '#111827', color: 'white', fontWeight: 700, fontSize: '0.95rem',
-              border: 'none', cursor: 'pointer', transition: 'background .2s',
-            }}
-          >
-            Next &nbsp;→
-          </button>
-        )}
+        {/* Navigation buttons */}
+        <div style={{ marginTop: '28px', display: 'flex', gap: '10px' }}>
+          {currentPage > 0 && (
+            <button
+              onClick={handleBack}
+              style={{
+                flex: '0 0 auto', padding: '14px 20px', borderRadius: '10px',
+                background: 'white', color: '#374151', fontWeight: 600, fontSize: '0.95rem',
+                border: '1.5px solid #D1D5DB', cursor: 'pointer', transition: 'all .2s',
+              }}
+            >
+              ← Back
+            </button>
+          )}
+          {isLastPage ? (
+            <button
+              onClick={handleSubmit}
+              disabled={submitting}
+              style={{
+                flex: 1, padding: '14px', borderRadius: '10px',
+                background: submitting ? '#9CA3AF' : '#818CF8',
+                color: 'white', fontWeight: 700, fontSize: '0.95rem',
+                border: 'none', cursor: submitting ? 'not-allowed' : 'pointer', transition: 'background .2s',
+              }}
+            >
+              {submitting ? 'Submitting...' : '→  Submit answers'}
+            </button>
+          ) : (
+            <button
+              onClick={handleNext}
+              style={{
+                flex: 1, padding: '14px', borderRadius: '10px',
+                background: '#111827', color: 'white', fontWeight: 700, fontSize: '0.95rem',
+                border: 'none', cursor: 'pointer', transition: 'background .2s',
+              }}
+            >
+              Next &nbsp;→
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* Confirmation modal */}
+      {showConfirmModal && (
+        <div
+          onClick={() => setShowConfirmModal(false)}
+          style={{
+            position: 'fixed', inset: 0, background: 'rgba(17,24,39,0.5)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            zIndex: 1000, padding: '24px',
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            style={{
+              background: 'white', borderRadius: '16px', padding: '32px 28px',
+              maxWidth: '400px', width: '100%',
+              boxShadow: '0 20px 60px rgba(0,0,0,0.18)',
+            }}
+          >
+            <div style={{ textAlign: 'center', marginBottom: '8px', fontSize: '2rem' }}>📋</div>
+            <h2 style={{ fontSize: '1.15rem', fontWeight: 700, color: '#111827', textAlign: 'center', margin: '0 0 10px' }}>
+              Submit your answers?
+            </h2>
+            <p style={{ color: '#6B7280', fontSize: '0.88rem', textAlign: 'center', lineHeight: 1.6, margin: '0 0 24px' }}>
+              You've answered all {survey?.questions.length} questions. Once submitted, you won't be able to edit your responses.
+            </p>
+            <div style={{ display: 'flex', gap: '10px' }}>
+              <button
+                onClick={() => setShowConfirmModal(false)}
+                style={{
+                  flex: 1, padding: '12px', borderRadius: '9px',
+                  background: 'white', color: '#374151', fontWeight: 600, fontSize: '0.9rem',
+                  border: '1.5px solid #D1D5DB', cursor: 'pointer',
+                }}
+              >
+                Not yet
+              </button>
+              <button
+                onClick={handleConfirmSubmit}
+                style={{
+                  flex: 1, padding: '12px', borderRadius: '9px',
+                  background: '#818CF8', color: 'white', fontWeight: 700, fontSize: '0.9rem',
+                  border: 'none', cursor: 'pointer',
+                }}
+              >
+                Submit answers →
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

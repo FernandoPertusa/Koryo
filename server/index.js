@@ -1334,7 +1334,41 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
     return;
   }
 
+  // Last page — push confirmation modal before saving
+  const surveyResult2 = await pool.query('SELECT title FROM surveys WHERE id = $1 AND workspace_id = $2', [surveyId, workspaceId]);
+  const surveyTitle = surveyResult2.rows[0]?.title || 'Survey';
+  const answeredCount = Object.keys(currentAnswers).filter(k => k.startsWith('answer_')).length;
+
+  await ack({
+    response_action: 'push',
+    view: {
+      type: 'modal',
+      callback_id: `survey_confirm_${surveyId}`,
+      title: { type: 'plain_text', text: 'Submit answers?' },
+      submit: { type: 'plain_text', text: '📩 Confirm & submit' },
+      close: { type: 'plain_text', text: '← Back' },
+      private_metadata: JSON.stringify({ surveyId, answers: currentAnswers, workspaceId }),
+      blocks: [
+        {
+          type: 'section',
+          text: {
+            type: 'mrkdwn',
+            text: `*${surveyTitle}*\n\nYou've answered *${answeredCount} question${answeredCount !== 1 ? 's' : ''}*. Once submitted, your responses cannot be edited.\n\nReady to submit?`,
+          },
+        },
+      ],
+    },
+  });
+});
+
+// Confirmation modal submit — saves answers and sends thank-you
+app.view(/^survey_confirm_/, async ({ ack, view, body, client }) => {
   await ack();
+
+  const meta = safeParseJSON(view.private_metadata);
+  const { surveyId, answers: currentAnswers, workspaceId: metaWorkspaceId } = meta;
+  const userId = body.user.id;
+  const workspaceId = metaWorkspaceId || body.team?.id;
 
   await pool.query(
     `INSERT INTO responses (survey_id, user_id, answers, completed, workspace_id)
@@ -1343,7 +1377,7 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
     [surveyId, userId, JSON.stringify(currentAnswers), workspaceId]
   );
 
-  // Borrar el mensaje DM original
+  // Delete original DM
   try {
     const sends = await pool.query(
       'SELECT message_timestamps FROM survey_sends WHERE survey_id = $1 ORDER BY sent_at DESC LIMIT 1',
@@ -1352,10 +1386,7 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
     const timestamps = sends.rows[0]?.message_timestamps || [];
     const entry = timestamps.find(t => t.userId === userId);
     if (entry) {
-      await client.chat.delete({
-        channel: entry.channel,
-        ts: entry.ts,
-      });
+      await client.chat.delete({ channel: entry.channel, ts: entry.ts });
     }
   } catch (e) {
     console.log('Could not delete original message:', e.message);
