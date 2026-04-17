@@ -4,6 +4,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 import Sidebar from './Sidebar';
 import BottomNav from './BottomNav';
+import Tour from './Tour';
 
 export default function AuthShell({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -42,6 +43,9 @@ export default function AuthShell({ children }: { children: React.ReactNode }) {
 
       {/* Bottom nav: only visible on mobile via CSS class */}
       <BottomNav />
+
+      {/* First-time user onboarding tour */}
+      <Tour />
     </div>
   );
 }

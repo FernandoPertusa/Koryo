@@ -2103,6 +2103,75 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
       )
     `);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true`);
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS needs_setup BOOLEAN DEFAULT false`);
+
+    // Mark all existing users as having seen the tour (one-time migration for pre-tour deployments)
+    await pool.query(`
+      INSERT INTO user_preferences (user_id, workspace_id, key, value, updated_at)
+      SELECT id, workspace_id, 'tour_completed', 'true'::jsonb, NOW()
+      FROM users
+      WHERE (active IS NULL OR active = true)
+      ON CONFLICT (user_id, workspace_id, key) DO NOTHING
+    `);
+
+    // Core tables that may not exist on a fresh DB
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        id         SERIAL PRIMARY KEY,
+        token      TEXT UNIQUE NOT NULL,
+        user_id    TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        used       BOOLEAN DEFAULT false,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS responses (
+        id           SERIAL PRIMARY KEY,
+        survey_id    INTEGER NOT NULL,
+        user_id      TEXT NOT NULL,
+        answers      JSONB NOT NULL DEFAULT '{}',
+        completed    BOOLEAN DEFAULT false,
+        workspace_id VARCHAR(20),
+        created_at   TIMESTAMPTZ DEFAULT NOW(),
+        UNIQUE (survey_id, user_id)
+      )
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS response_comments (
+        id             SERIAL PRIMARY KEY,
+        survey_id      INTEGER NOT NULL,
+        user_id        TEXT NOT NULL,
+        question_index INTEGER NOT NULL,
+        comment        TEXT,
+        workspace_id   VARCHAR(20),
+        created_at     TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS groups (
+        id           SERIAL PRIMARY KEY,
+        name         TEXT NOT NULL,
+        member_ids   TEXT[] DEFAULT '{}',
+        workspace_id VARCHAR(20),
+        created_at   TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+
+    // Remove Slackbot from DB if it snuck in before this filter was added
+    await pool.query(`DELETE FROM users WHERE LOWER(name) = 'slackbot' OR id = 'USLACKBOT'`);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS user_preferences (
+        user_id     TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        key         TEXT NOT NULL,
+        value       JSONB NOT NULL DEFAULT '{}',
+        updated_at  TIMESTAMPTZ DEFAULT NOW(),
+        PRIMARY KEY (user_id, workspace_id, key)
+      )
+    `);
 
     await app.start(process.env.PORT || 3001);
     console.log('⚡️ Koryo bot corriendo en el puerto 3001');
