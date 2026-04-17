@@ -470,7 +470,7 @@ receiver.app.get('/api/users', requireAuth, requireRole('hr_admin'), async (req,
     const result = await pool.query(
       `SELECT id,
               CASE WHEN slack_workspace_id IS NOT NULL THEN id ELSE NULL END AS slack_user_id,
-              slack_workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data
+              slack_workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data, needs_setup
        FROM users WHERE workspace_id = $1 AND (active IS NULL OR active = true) ORDER BY name`,
       [workspaceId]
     );
@@ -1484,9 +1484,113 @@ receiver.app.put('/api/users/:id/app-role', requireAuth, requireRole('hr_admin')
     const { app_role } = req.body;
     const valid = ['hr_admin', 'polls_creator', 'end_user'];
     if (!valid.includes(app_role)) return res.status(400).json({ error: 'Invalid role' });
-    await pool.query('UPDATE users SET app_role = $1 WHERE id = $2 AND workspace_id = $3', [app_role, req.params.id, workspaceId]);
-    res.json({ updated: true });
+
+    const prevResult = await pool.query('SELECT app_role FROM users WHERE id = $1 AND workspace_id = $2', [req.params.id, workspaceId]);
+    if (!prevResult.rows[0]) return res.status(404).json({ error: 'User not found' });
+    const prevRole = prevResult.rows[0].app_role;
+
+    const elevated = ['hr_admin', 'polls_creator'];
+    const isUpgrade   = prevRole === 'end_user' && elevated.includes(app_role);
+    const isDowngrade = elevated.includes(prevRole) && app_role === 'end_user';
+
+    let needsSetup = undefined;
+    let clearPassword = false;
+    if (isUpgrade)   { needsSetup = true;  clearPassword = true; }
+    if (isDowngrade) { needsSetup = false; clearPassword = true; }
+
+    await pool.query(
+      `UPDATE users SET
+         app_role     = $1,
+         needs_setup  = COALESCE($2, needs_setup),
+         password_hash = CASE WHEN $3 THEN NULL ELSE password_hash END
+       WHERE id = $4 AND workspace_id = $5`,
+      [app_role, needsSetup ?? null, clearPassword, req.params.id, workspaceId]
+    );
+
+    res.json({ updated: true, needsSetup: needsSetup ?? null });
   } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── Send setup email to a dashboard user ─────────────────────────────────────
+receiver.app.post('/api/users/:id/send-setup-email', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+
+    const userResult = await pool.query(
+      'SELECT id, name, email, app_role FROM users WHERE id = $1 AND workspace_id = $2',
+      [req.params.id, workspaceId]
+    );
+    if (!userResult.rows[0]) return res.status(404).json({ error: 'User not found' });
+    const u = userResult.rows[0];
+
+    if (!u.email) return res.status(400).json({ error: 'User has no email address' });
+    if (u.app_role === 'end_user') return res.status(400).json({ error: 'User does not have dashboard access' });
+
+    // Invalidate any previous unused tokens for this user
+    await pool.query('UPDATE password_reset_tokens SET used = true WHERE user_id = $1 AND used = false', [u.id]);
+
+    const setupToken = crypto.randomBytes(32).toString('hex');
+    const expiresAt  = new Date(Date.now() + 72 * 60 * 60 * 1000);
+    await pool.query(
+      'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
+      [setupToken, u.id, expiresAt]
+    );
+
+    const appUrl    = process.env.APP_URL || 'https://koryo.vercel.app';
+    const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
+    const roleLabel = u.app_role === 'hr_admin' ? 'HR Admin' : 'Polls Creator';
+
+    await mailer.sendMail({
+      from: `"Koryo" <${process.env.GMAIL_USER}>`,
+      to: u.email,
+      subject: 'Welcome to Koryo — set your password',
+      html: `
+        <!DOCTYPE html>
+        <html>
+        <body style="margin:0;padding:0;background:#eeecfb;">
+        <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:480px;margin:0 auto;padding:40px 16px;">
+          <div style="text-align:center;margin-bottom:28px;">
+            <div style="display:inline-block;background:#111827;border-radius:12px;padding:10px 18px;">
+              <span style="color:#818CF8;font-size:1.15rem;font-weight:700;letter-spacing:-0.5px;">koryo</span>
+            </div>
+          </div>
+          <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
+            <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
+            <div style="padding:36px 32px 32px;">
+              <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">You've been invited, ${u.name}!</h1>
+              <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
+                Your access level has been updated to <strong>${roleLabel}</strong>.
+              </p>
+              <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
+                Click the button below to set your password and access the Koryo dashboard. This link expires in <strong>72 hours</strong>.
+              </p>
+              <a href="${setupLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:14px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;">
+                Set my password
+              </a>
+              <p style="color:#9CA3AF;font-size:0.72rem;text-align:center;margin-top:20px;">
+                If you didn't expect this invitation, you can safely ignore this email.
+              </p>
+            </div>
+          </div>
+          <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:20px;">
+            Sent by <a href="https://slack-apps-marketplace.vercel.app/" style="color:#A5B4FC;text-decoration:none;font-weight:600;">Koryo</a> &nbsp;&#183;&nbsp; Employee Experience
+          </p>
+        </div>
+        </body>
+        </html>
+      `,
+    });
+
+    // Mark setup as done
+    await pool.query('UPDATE users SET needs_setup = false WHERE id = $1 AND workspace_id = $2', [u.id, workspaceId]);
+
+    console.log(`Setup email sent to ${u.email} (${u.id})`);
+    res.json({ sent: true });
+  } catch (error) {
+    console.error('send-setup-email error:', error.message);
     res.status(500).json({ error: error.message });
   }
 });
@@ -1672,10 +1776,11 @@ receiver.app.post('/api/users', requireAuth, requireRole('hr_admin'), async (req
     const existing = await pool.query('SELECT id FROM users WHERE LOWER(email) = $1 AND workspace_id = $2', [email.trim().toLowerCase(), workspaceId]);
     if (existing.rows.length > 0) return res.status(400).json({ error: 'A user with this email already exists' });
     const userId = 'usr_' + crypto.randomBytes(8).toString('hex');
+    const needsSetup = ['hr_admin', 'polls_creator'].includes(app_role);
     const result = await pool.query(
-      `INSERT INTO users (id, workspace_id, name, email, role, join_date, app_role, survey_channel)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'email') RETURNING *`,
-      [userId, workspaceId, name?.trim() || email.trim(), email.trim().toLowerCase(), role?.trim() || null, join_date || null, app_role]
+      `INSERT INTO users (id, workspace_id, name, email, role, join_date, app_role, survey_channel, needs_setup)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'email', $8) RETURNING *`,
+      [userId, workspaceId, name?.trim() || email.trim(), email.trim().toLowerCase(), role?.trim() || null, join_date || null, app_role, needsSetup]
     );
     res.json({ user: result.rows[0] });
   } catch (error) {
@@ -2548,6 +2653,7 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
     `);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true`);
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS needs_setup BOOLEAN DEFAULT false`);
 
     // Core tables that may not exist on a fresh DB
     await pool.query(`

@@ -28,6 +28,7 @@ export default function UsersPage() {
     join_date: '', role: '', app_role: 'end_user', custom_data: {},
   });
   const [updatingChannel, setUpdatingChannel] = useState<string | null>(null);
+  const [sendingSetup, setSendingSetup] = useState<string | null>(null);
   const [deletingUser, setDeletingUser] = useState<string | null>(null);
   const [editingGroup, setEditingGroup] = useState<any | null>(null);
   const [expandedGroupMembers, setExpandedGroupMembers] = useState<number | null>(null);
@@ -293,6 +294,19 @@ export default function UsersPage() {
     }
   };
 
+  const sendSetupEmail = async (userId: string) => {
+    setSendingSetup(userId);
+    try {
+      await api.post(`/api/users/${userId}/send-setup-email`);
+      // Update local state immediately — no full reload needed
+      setUsers(prev => prev.map(u => u.id === userId ? { ...u, needs_setup: false } : u));
+    } catch (err: any) {
+      alert(err?.response?.data?.error || 'Could not send setup email');
+    } finally {
+      setSendingSetup(null);
+    }
+  };
+
   // ── Sort ────────────────────────────────────────────────────────────────────
   const handleSort = (col: ColId) => {
     if (sortCol === col) {
@@ -461,7 +475,33 @@ export default function UsersPage() {
         </select>
       </td>
     ) : (
-      <td key={col} className="p-3 text-gray-500 text-sm">{APP_ROLE_LABELS[user.app_role || 'end_user']}</td>
+      <td key={col} className="p-3 text-sm" style={{ whiteSpace: 'nowrap' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', alignItems: 'flex-start' }}>
+          <span style={{ color: '#6B7280' }}>{APP_ROLE_LABELS[user.app_role || 'end_user']}</span>
+          {user.needs_setup && (
+            <button
+              onClick={() => sendSetupEmail(user.id)}
+              disabled={sendingSetup === user.id}
+              title="Send password setup email to this user"
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: '4px',
+                padding: '2px 8px', borderRadius: '99px', border: '1px solid #FCD34D',
+                background: '#FFFBEB', color: '#92400E',
+                fontSize: '0.7rem', fontWeight: 600, cursor: sendingSetup === user.id ? 'not-allowed' : 'pointer',
+                opacity: sendingSetup === user.id ? 0.6 : 1,
+                fontFamily: 'inherit', transition: 'all 0.15s', lineHeight: 1.4,
+              }}
+              onMouseEnter={e => { if (sendingSetup !== user.id) { (e.currentTarget as HTMLButtonElement).style.background = '#FEF3C7'; } }}
+              onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = '#FFFBEB'; }}
+            >
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
+              </svg>
+              {sendingSetup === user.id ? 'Sending...' : 'Send setup'}
+            </button>
+          )}
+        </div>
+      </td>
     );
 
     if (col === 'survey_channel') return (
