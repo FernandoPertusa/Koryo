@@ -110,7 +110,7 @@
     return (
       <aside className="sidebar-desktop" style={{ width: '220px', minHeight: '100vh', backgroundColor: dark ? '#0F172A' : '#111827', color: 'white', flexDirection: 'column', padding: '2rem 1rem', flexShrink: 0, position: 'relative' }}>
         <div style={{ marginBottom: '2.5rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div id="tour-logo" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <svg width="32" height="32" viewBox="0 0 36 36" fill="none">
               <polyline points="2,18 8,18 11,8 14,26 17,14 20,22 23,18 34,18" stroke="#818CF8" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
               <circle cx="34" cy="18" r="2" fill="#4F46E5"/>
@@ -131,7 +131,7 @@
           `}</style>
 
           {links.map(l => (
-            <Link key={l.href} href={l.href} className={`nav-link${path.startsWith(l.href) ? ' active' : ''}`}>
+            <Link key={l.href} href={l.href} data-tour={l.href.slice(1)} className={`nav-link${path.startsWith(l.href) ? ' active' : ''}`}>
               {l.icon}
               {l.label}
             </Link>

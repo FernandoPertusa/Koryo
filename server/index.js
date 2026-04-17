@@ -2655,6 +2655,16 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true`);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS needs_setup BOOLEAN DEFAULT false`);
 
+    // Mark all existing users as having seen the tour (one-time migration for pre-tour deployments)
+    await pool.query(`
+      INSERT INTO user_preferences (user_id, workspace_id, key, value, updated_at)
+      SELECT id, workspace_id, 'tour_completed', 'true'::jsonb, NOW()
+      FROM users
+      WHERE (active IS NULL OR active = true)
+      ON CONFLICT (user_id, workspace_id, key) DO NOTHING
+    `);
+
+
     // Core tables that may not exist on a fresh DB
     await pool.query(`
       CREATE TABLE IF NOT EXISTS password_reset_tokens (
