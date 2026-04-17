@@ -146,7 +146,7 @@
             </Link>
           ))}
 
-          <button onClick={() => setShowSettings(!showSettings)} className="nav-link" style={{ border: 'none', cursor: 'pointer', textAlign: 'left' }}>
+          <button onClick={() => setShowSettings(!showSettings)} data-tour="settings" className="nav-link" style={{ border: 'none', cursor: 'pointer', textAlign: 'left' }}>
             {settingsIcon}
             Settings
           </button>
