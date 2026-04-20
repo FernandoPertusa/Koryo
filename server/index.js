@@ -1030,7 +1030,7 @@ receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin'
     }
     const survey = surveyResult.rows[0];
     const responsesResult = await pool.query(
-      'SELECT answers, user_id, comments FROM responses WHERE survey_id = $1 AND completed = true',
+      'SELECT answers, user_id FROM responses WHERE survey_id = $1 AND completed = true',
       [id]
     );
     const sendsResult = await pool.query(
