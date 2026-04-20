@@ -287,8 +287,15 @@ export default function ResultsPage() {
     setSelectedSurvey(survey); setLoading(true); setAnalysis(null);
     setOpenCategories({}); setAllExpanded(false); setActiveTab('categories');
     if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
-    const res = await api.get(`/api/surveys/${survey.id}/results`);
-    setData(res.data); setLoading(false);
+    try {
+      const res = await api.get(`/api/surveys/${survey.id}/results`);
+      setData(res.data);
+    } catch {
+      setSelectedSurvey(null);
+      setData(null);
+    } finally {
+      setLoading(false);
+    }
   };
 
   const toggleCategory = (cat: string) => setOpenCategories(prev => ({ ...prev, [cat]: !prev[cat] }));

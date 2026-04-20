@@ -166,13 +166,18 @@ export default function SurveysPage() {
   };
 
   const loadHistory = async (surveyId: number) => {
-    const res = await api.get(`/api/surveys/${surveyId}/results`);
-    setHistoryStats({
-      sent_to: res.data.sent_to,
-      responded: res.data.responded,
-      last_sent_at: res.data.last_sent_at,
-    });
-    setShowHistory(surveyId);
+    try {
+      const res = await api.get(`/api/surveys/${surveyId}/results`);
+      setHistoryStats({
+        sent_to: res.data.sent_to,
+        responded: res.data.responded,
+        last_sent_at: res.data.last_sent_at,
+      });
+      setShowHistory(surveyId);
+    } catch {
+      setShowHistory(null);
+      setHistoryStats(null);
+    }
   };
 
   const openReminderModal = (s: any) => {

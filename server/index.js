@@ -2397,6 +2397,46 @@ receiver.app.post('/api/stripe/webhook', async (req, res) => {
   res.json({ received: true });
 });
 
+receiver.app.post('/api/ai/suggest-questions', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+  try {
+    const { topic, existingQuestions = [] } = req.body;
+    if (!topic?.trim()) return res.status(400).json({ error: 'topic is required' });
+
+    const existingText = existingQuestions.length > 0
+      ? `\n\nAlready included questions (do NOT repeat these):\n${existingQuestions.map(q => `- ${q}`).join('\n')}`
+      : '';
+
+    const prompt = `You are an HR survey expert. Suggest 5 employee survey questions for the topic: "${topic}".${existingText}
+
+Each question should be measurable on a 1-10 scale (e.g. "On a scale of 1-10, how satisfied are you with...").
+Assign each question to a category and subcategory from this list:
+- Engagement: Engagement, Belief, Loyalty, Accomplishment, Autonomy, Flexibility, Freedom of Opinion, Team, Growth, Learning, Management Support, Caring, Openness, Meaningful Work, Mission, Strategy, Peer Relationships, Recognition, Reward, Workload
+- Diversity & Inclusion: Diversity and Inclusion, Equality, Inclusiveness, Belonging, Feeling valued, Non-discrimination, Fair opportunities
+- Health & Wellbeing: Health and Wellbeing, Balance, Mental Wellbeing, Role-related stress, Taking sick days, Social Wellbeing
+- Transformation & Change: Transformation and Change, Belief in Change, Communicating Change, Rationale for Change, Individual Input
+
+Respond ONLY with valid JSON, no markdown, no explanation:
+{"questions": [{"text": "question text", "category": "category name", "sub": "subcategory name"}]}`;
+
+    const message = await anthropic.messages.create({
+      model: 'claude-haiku-4-5-20251001',
+      max_tokens: 800,
+      messages: [{ role: 'user', content: prompt }],
+    });
+
+    const raw = message.content[0].text.replace(/```json\n?|\n?```/g, '').trim();
+    let result;
+    try { result = JSON.parse(raw); } catch {
+      console.error('suggest-questions: invalid JSON from AI:', raw);
+      return res.status(500).json({ error: 'Failed to parse AI response' });
+    }
+    res.json(result);
+  } catch (error) {
+    console.error('suggest-questions error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const { title, questions, scores, responseRate, responded, sentTo } = req.body;
