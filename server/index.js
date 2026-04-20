@@ -458,10 +458,16 @@ receiver.app.post('/api/super-admin/switch', requireAuth, requireSuperAdmin, asy
 // POST /api/super-admin/workspaces — manually create a workspace (no Slack OAuth)
 receiver.app.post('/api/super-admin/workspaces', requireAuth, requireSuperAdmin, async (req, res) => {
   try {
-    const { team_name, slack_team_id, plan_tier = 'standard' } = req.body;
-    if (!team_name || !slack_team_id) return res.status(400).json({ error: 'team_name and slack_team_id required' });
+    const { team_name, slack_team_id: rawId, plan_tier = 'standard', invite_email, invite_name } = req.body;
+    if (!team_name) return res.status(400).json({ error: 'team_name required' });
+
+    // Auto-generate workspace ID if not provided
+    const slack_team_id = rawId?.trim() ||
+      'ws_' + team_name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) + '_' + crypto.randomBytes(3).toString('hex');
+
     const existing = await masterPool.query('SELECT id FROM workspaces WHERE slack_team_id = $1', [slack_team_id]);
     if (existing.rows.length > 0) return res.status(409).json({ error: 'A workspace with this ID already exists' });
+
     const trial_ends = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
     const result = await masterPool.query(
       `INSERT INTO workspaces (slack_team_id, team_name, bot_token, plan, trial_ends_at, plan_tier, created_at)
@@ -469,7 +475,114 @@ receiver.app.post('/api/super-admin/workspaces', requireAuth, requireSuperAdmin,
        RETURNING id, slack_team_id, team_name, plan, trial_ends_at, plan_tier, created_at`,
       [slack_team_id, team_name, trial_ends, plan_tier]
     );
-    res.json({ workspace: { ...result.rows[0], user_count: 0, active_users: 0, can_switch: false } });
+    const workspace = result.rows[0];
+
+    // Create invited HR Admin user and send setup email
+    if (invite_email) {
+      try {
+        const userId = 'u_' + crypto.randomBytes(8).toString('hex');
+        const name = invite_name?.trim() || invite_email.split('@')[0];
+        await pool.query(
+          `INSERT INTO users (id, email, name, app_role, workspace_id, slack_workspace_id, active, needs_setup, created_at)
+           VALUES ($1, $2, $3, 'hr_admin', $4, $4, true, true, NOW())
+           ON CONFLICT DO NOTHING`,
+          [userId, invite_email, name, slack_team_id]
+        );
+        const userRes = await pool.query(
+          'SELECT id, name, email, app_role FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 LIMIT 1',
+          [invite_email, slack_team_id]
+        );
+        const u = userRes.rows[0];
+        if (u) {
+          const setupToken = crypto.randomBytes(32).toString('hex');
+          const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+          await pool.query(
+            'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
+            [setupToken, u.id, expiresAt]
+          );
+          const appUrl = process.env.APP_URL || 'https://koryo.vercel.app';
+          const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
+          await mailer.sendMail({
+            from: `"Koryo" <${process.env.GMAIL_USER}>`,
+            to: u.email,
+            subject: 'Welcome to Koryo — set your password',
+            html: `
+              <!DOCTYPE html>
+              <html>
+              <body style="margin:0;padding:0;background:#eeecfb;">
+              <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:480px;margin:0 auto;padding:40px 16px;">
+                <div style="text-align:center;margin-bottom:28px;">
+                  <div style="display:inline-block;background:#111827;border-radius:12px;padding:10px 18px;">
+                    <span style="color:#818CF8;font-size:1.15rem;font-weight:700;letter-spacing:-0.5px;">koryo</span>
+                  </div>
+                </div>
+                <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
+                  <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
+                  <div style="padding:36px 32px 32px;">
+                    <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">Welcome to Koryo, ${u.name}!</h1>
+                    <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
+                      You've been invited to manage the <strong>${workspace.team_name}</strong> workspace as <strong>HR Admin</strong>.
+                    </p>
+                    <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
+                      Click the button below to set your password and access the Koryo dashboard. This link expires in <strong>72 hours</strong>.
+                    </p>
+                    <a href="${setupLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:14px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;">
+                      Set my password
+                    </a>
+                    <p style="color:#9CA3AF;font-size:0.72rem;text-align:center;margin-top:20px;">
+                      If you didn't expect this invitation, you can safely ignore this email.
+                    </p>
+                  </div>
+                </div>
+                <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:20px;">
+                  Sent by <a href="https://slack-apps-marketplace.vercel.app/" style="color:#A5B4FC;text-decoration:none;font-weight:600;">Koryo</a> &nbsp;&#183;&nbsp; Employee Experience
+                </p>
+              </div>
+              </body>
+              </html>
+            `,
+          });
+          console.log(`Invite email sent to ${u.email} for workspace ${workspace.team_name}`);
+        }
+      } catch (emailErr) {
+        console.error('Failed to send invite email:', emailErr.message);
+        // Don't fail the whole request — workspace was created successfully
+      }
+    }
+
+    res.json({ workspace: { ...workspace, user_count: 0, active_users: 0, can_switch: false } });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// POST /api/super-admin/create-access — create super admin user in a workspace and switch to it
+receiver.app.post('/api/super-admin/create-access', requireAuth, requireSuperAdmin, async (req, res) => {
+  try {
+    const { slack_team_id } = req.body;
+    if (!slack_team_id) return res.status(400).json({ error: 'slack_team_id required' });
+
+    const ws = await masterPool.query('SELECT team_name FROM workspaces WHERE slack_team_id = $1', [slack_team_id]);
+    if (!ws.rows[0]) return res.status(404).json({ error: 'Workspace not found' });
+
+    const userId = 'sa_' + crypto.randomBytes(6).toString('hex');
+    await pool.query(
+      `INSERT INTO users (id, email, name, app_role, workspace_id, slack_workspace_id, active, created_at)
+       VALUES ($1, $2, 'Fernando Pertusa', 'hr_admin', $3, $3, true, NOW())
+       ON CONFLICT DO NOTHING`,
+      [userId, SUPER_ADMIN_EMAIL, slack_team_id]
+    );
+
+    const userRes = await pool.query(
+      'SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 LIMIT 1',
+      [SUPER_ADMIN_EMAIL, slack_team_id]
+    );
+    const user = userRes.rows[0];
+    if (!user) return res.status(500).json({ error: 'Failed to create user' });
+
+    const token = createToken(user);
+    res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: e.message });

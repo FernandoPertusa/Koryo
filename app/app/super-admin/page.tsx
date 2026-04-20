@@ -52,11 +52,15 @@ export default function SuperAdminPage() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [fetching, setFetching] = useState(true);
   const [switching, setSwitching] = useState<string | null>(null);
+  const [creatingAccess, setCreatingAccess] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
-  const [createForm, setCreateForm] = useState({ team_name: '', slack_team_id: '', plan_tier: 'standard' });
+  const [createForm, setCreateForm] = useState({
+    team_name: '', slack_team_id: '', plan_tier: 'standard', invite_email: '', invite_name: '',
+  });
   const [createError, setCreateError] = useState('');
   const [createLoading, setCreateLoading] = useState(false);
-  const [switchError, setSwitchError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [createSuccess, setCreateSuccess] = useState('');
 
   const loadWorkspaces = useCallback(async () => {
     try {
@@ -64,7 +68,7 @@ export default function SuperAdminPage() {
       const r = await api.get('/api/super-admin/workspaces');
       setWorkspaces(r.data.workspaces);
     } catch {
-      // handled by redirect
+      // handled by auth redirect
     } finally {
       setFetching(false);
     }
@@ -78,29 +82,47 @@ export default function SuperAdminPage() {
   }, [user, loading, router, loadWorkspaces]);
 
   const handleSwitch = async (slack_team_id: string) => {
-    setSwitchError('');
+    setActionError('');
     setSwitching(slack_team_id);
     try {
       const r = await api.post('/api/super-admin/switch', { slack_team_id });
       localStorage.setItem('koryo-token', r.data.token);
       localStorage.setItem('koryo-user', JSON.stringify(r.data.user));
-      // Force a full page reload so AuthContext picks up the new token
       window.location.href = '/';
     } catch (e: any) {
-      setSwitchError(e?.response?.data?.error || 'Switch failed');
+      setActionError(e?.response?.data?.error || 'Switch failed');
       setSwitching(null);
+    }
+  };
+
+  const handleCreateAccess = async (slack_team_id: string) => {
+    setActionError('');
+    setCreatingAccess(slack_team_id);
+    try {
+      const r = await api.post('/api/super-admin/create-access', { slack_team_id });
+      localStorage.setItem('koryo-token', r.data.token);
+      localStorage.setItem('koryo-user', JSON.stringify(r.data.user));
+      window.location.href = '/';
+    } catch (e: any) {
+      setActionError(e?.response?.data?.error || 'Failed to create access');
+      setCreatingAccess(null);
     }
   };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError('');
+    setCreateSuccess('');
     setCreateLoading(true);
     try {
       const r = await api.post('/api/super-admin/workspaces', createForm);
       setWorkspaces(prev => [r.data.workspace, ...prev]);
-      setShowCreate(false);
-      setCreateForm({ team_name: '', slack_team_id: '', plan_tier: 'standard' });
+      const msg = createForm.invite_email
+        ? `Workspace created and invite sent to ${createForm.invite_email}`
+        : 'Workspace created successfully';
+      setCreateSuccess(msg);
+      setCreateForm({ team_name: '', slack_team_id: '', plan_tier: 'standard', invite_email: '', invite_name: '' });
+      setTimeout(() => { setShowCreate(false); setCreateSuccess(''); }, 2000);
     } catch (e: any) {
       setCreateError(e?.response?.data?.error || 'Creation failed');
     } finally {
@@ -161,7 +183,7 @@ export default function SuperAdminPage() {
             </p>
           </div>
           <button
-            onClick={() => { setShowCreate(true); setCreateError(''); }}
+            onClick={() => { setShowCreate(true); setCreateError(''); setCreateSuccess(''); }}
             style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '9px 18px', borderRadius: '10px', border: 'none', background: '#4F46E5', color: 'white', fontSize: '0.85rem', fontWeight: 600, cursor: 'pointer', fontFamily: 'var(--font-sora), Arial, sans-serif' }}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -171,9 +193,9 @@ export default function SuperAdminPage() {
           </button>
         </div>
 
-        {switchError && (
+        {actionError && (
           <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '10px', padding: '10px 16px', marginBottom: '20px', fontSize: '0.82rem', color: '#DC2626' }}>
-            {switchError}
+            {actionError}
           </div>
         )}
 
@@ -185,8 +207,10 @@ export default function SuperAdminPage() {
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {workspaces.map(w => {
-              const days = daysLeft(w.trial_ends_at);
+              const isOnTrial = w.plan === 'trial';
+              const days = isOnTrial ? daysLeft(w.trial_ends_at) : null;
               const isExpired = days !== null && days < 0;
+              const isBusy = switching === w.slack_team_id || creatingAccess === w.slack_team_id;
               return (
                 <div
                   key={w.id}
@@ -214,34 +238,32 @@ export default function SuperAdminPage() {
                       <span style={{ fontSize: '0.72rem', color: '#9CA3AF' }}>
                         Created {formatDate(w.created_at)}
                       </span>
-                      {w.trial_ends_at && (
-                        <span style={{ fontSize: '0.72rem', color: isExpired ? '#DC2626' : days !== null && days <= 5 ? '#D97706' : '#6B7280' }}>
+                      {isOnTrial && days !== null && (
+                        <span style={{ fontSize: '0.72rem', color: isExpired ? '#DC2626' : days <= 5 ? '#D97706' : '#6B7280' }}>
                           {isExpired
-                            ? `Trial expired ${Math.abs(days!)} day${Math.abs(days!) !== 1 ? 's' : ''} ago`
+                            ? `Trial expired ${Math.abs(days)} day${Math.abs(days) !== 1 ? 's' : ''} ago`
                             : `Trial ends in ${days} day${days !== 1 ? 's' : ''}`}
                         </span>
                       )}
                     </div>
                   </div>
 
-                  {/* Switch button */}
+                  {/* Action button */}
                   <div style={{ flexShrink: 0 }}>
                     {w.can_switch ? (
                       <button
                         onClick={() => handleSwitch(w.slack_team_id)}
-                        disabled={switching === w.slack_team_id}
+                        disabled={isBusy}
                         style={{
                           padding: '8px 18px', borderRadius: '9px', border: 'none',
-                          background: switching === w.slack_team_id ? '#C7D2FE' : '#4F46E5',
+                          background: isBusy ? '#C7D2FE' : '#4F46E5',
                           color: 'white', fontSize: '0.82rem', fontWeight: 600,
-                          cursor: switching === w.slack_team_id ? 'not-allowed' : 'pointer',
+                          cursor: isBusy ? 'not-allowed' : 'pointer',
                           fontFamily: 'var(--font-sora), Arial, sans-serif',
                           display: 'flex', alignItems: 'center', gap: '6px',
                         }}
                       >
-                        {switching === w.slack_team_id ? (
-                          'Switching...'
-                        ) : (
+                        {isBusy ? 'Loading...' : (
                           <>
                             Enter
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -251,7 +273,32 @@ export default function SuperAdminPage() {
                         )}
                       </button>
                     ) : (
-                      <span style={{ fontSize: '0.75rem', color: '#D1D5DB', fontStyle: 'italic' }}>No account</span>
+                      <button
+                        onClick={() => handleCreateAccess(w.slack_team_id)}
+                        disabled={isBusy}
+                        style={{
+                          padding: '8px 16px', borderRadius: '9px',
+                          border: '1.5px solid #E5E7EB',
+                          background: isBusy ? '#F9FAFB' : 'white',
+                          color: isBusy ? '#9CA3AF' : '#4F46E5',
+                          fontSize: '0.82rem', fontWeight: 600,
+                          cursor: isBusy ? 'not-allowed' : 'pointer',
+                          fontFamily: 'var(--font-sora), Arial, sans-serif',
+                          display: 'flex', alignItems: 'center', gap: '6px',
+                        }}
+                      >
+                        {isBusy ? 'Creating...' : (
+                          <>
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                              <circle cx="8.5" cy="7" r="4"/>
+                              <line x1="20" y1="8" x2="20" y2="14"/>
+                              <line x1="23" y1="11" x2="17" y2="11"/>
+                            </svg>
+                            Create user
+                          </>
+                        )}
+                      </button>
                     )}
                   </div>
                 </div>
@@ -264,7 +311,7 @@ export default function SuperAdminPage() {
       {/* Create workspace modal */}
       {showCreate && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200, padding: '24px' }}>
-          <div style={{ background: 'white', borderRadius: '18px', padding: '36px 32px', width: '100%', maxWidth: '440px', boxShadow: '0 20px 60px rgba(0,0,0,0.2)' }}>
+          <div style={{ background: 'white', borderRadius: '18px', padding: '36px 32px', width: '100%', maxWidth: '460px', boxShadow: '0 20px 60px rgba(0,0,0,0.2)', maxHeight: '90vh', overflowY: 'auto' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
               <h2 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#111827', margin: 0 }}>New workspace</h2>
               <button onClick={() => setShowCreate(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#9CA3AF', lineHeight: 1 }}>
@@ -277,8 +324,9 @@ export default function SuperAdminPage() {
               Create a workspace manually — useful for clients without Slack. Note: surveys via Slack DM will not be available.
             </p>
             <form onSubmit={handleCreate} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+
               <div>
-                <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '6px' }}>Workspace name</label>
+                <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '6px' }}>Workspace name *</label>
                 <input
                   value={createForm.team_name}
                   onChange={e => setCreateForm(f => ({ ...f, team_name: e.target.value }))}
@@ -289,19 +337,22 @@ export default function SuperAdminPage() {
                   onBlur={e => (e.currentTarget.style.borderColor = '#E5E7EB')}
                 />
               </div>
+
               <div>
-                <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '6px' }}>Workspace ID</label>
+                <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '6px' }}>
+                  Workspace ID
+                  <span style={{ fontWeight: 400, color: '#9CA3AF', marginLeft: '6px' }}>— optional, auto-generated if empty</span>
+                </label>
                 <input
                   value={createForm.slack_team_id}
                   onChange={e => setCreateForm(f => ({ ...f, slack_team_id: e.target.value }))}
-                  placeholder="e.g. T0123ABCDE or custom-acme"
-                  required
+                  placeholder="e.g. T0123ABCDE (leave empty to auto-generate)"
                   style={{ ...inputStyle, fontFamily: 'monospace' }}
                   onFocus={e => (e.currentTarget.style.borderColor = '#818CF8')}
                   onBlur={e => (e.currentTarget.style.borderColor = '#E5E7EB')}
                 />
-                <p style={{ fontSize: '0.7rem', color: '#9CA3AF', marginTop: '4px' }}>Use the Slack team ID if available, or a unique identifier.</p>
               </div>
+
               <div>
                 <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '6px' }}>Plan tier</label>
                 <select
@@ -313,11 +364,51 @@ export default function SuperAdminPage() {
                   <option value="ai">AI</option>
                 </select>
               </div>
+
+              {/* Divider */}
+              <div style={{ borderTop: '1px solid #F3F4F6', paddingTop: '4px' }}>
+                <p style={{ fontSize: '0.75rem', fontWeight: 600, color: '#374151', margin: '0 0 4px' }}>Invite HR Admin</p>
+                <p style={{ fontSize: '0.72rem', color: '#9CA3AF', margin: '0 0 14px' }}>
+                  Optional — creates an HR Admin user and sends them a setup email.
+                </p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div>
+                    <label style={{ fontSize: '0.72rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '6px' }}>Name</label>
+                    <input
+                      value={createForm.invite_name}
+                      onChange={e => setCreateForm(f => ({ ...f, invite_name: e.target.value }))}
+                      placeholder="Jane Smith"
+                      style={inputStyle}
+                      onFocus={e => (e.currentTarget.style.borderColor = '#818CF8')}
+                      onBlur={e => (e.currentTarget.style.borderColor = '#E5E7EB')}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.72rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '6px' }}>Email</label>
+                    <input
+                      type="email"
+                      value={createForm.invite_email}
+                      onChange={e => setCreateForm(f => ({ ...f, invite_email: e.target.value }))}
+                      placeholder="jane@acmecorp.com"
+                      style={inputStyle}
+                      onFocus={e => (e.currentTarget.style.borderColor = '#818CF8')}
+                      onBlur={e => (e.currentTarget.style.borderColor = '#E5E7EB')}
+                    />
+                  </div>
+                </div>
+              </div>
+
               {createError && (
                 <p style={{ fontSize: '0.78rem', color: '#DC2626', background: '#FEF2F2', padding: '8px 12px', borderRadius: '8px', border: '1px solid #FECACA', margin: 0 }}>
                   {createError}
                 </p>
               )}
+              {createSuccess && (
+                <p style={{ fontSize: '0.78rem', color: '#16A34A', background: '#F0FDF4', padding: '8px 12px', borderRadius: '8px', border: '1px solid #BBF7D0', margin: 0 }}>
+                  {createSuccess}
+                </p>
+              )}
+
               <div style={{ display: 'flex', gap: '10px', marginTop: '4px' }}>
                 <button
                   type="button"
