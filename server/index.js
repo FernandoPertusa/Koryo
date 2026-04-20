@@ -145,6 +145,30 @@ receiver.app.get('/api/workspace/info', async (req, res) => {
   }
 });
 
+// Auth: look up workspaces for a given email (step 1 of email-first login)
+receiver.app.post('/api/auth/lookup-email', async (req, res) => {
+  try {
+    const { email } = req.body;
+    if (!email) return res.status(400).json({ error: 'Email required' });
+    const result = await pool.query(
+      `SELECT DISTINCT workspace_id FROM users
+       WHERE LOWER(email) = LOWER($1) AND app_role != 'end_user' AND workspace_id IS NOT NULL`,
+      [email.trim()]
+    );
+    if (result.rows.length === 0) return res.json({ workspaces: [] });
+    const workspaceIds = result.rows.map(r => r.workspace_id);
+    const masterResult = await masterPool.query(
+      `SELECT slack_team_id AS id, team_name AS name FROM workspaces WHERE slack_team_id = ANY($1)`,
+      [workspaceIds]
+    );
+    const masterMap = new Map(masterResult.rows.map(r => [r.id, r.name]));
+    const workspaces = workspaceIds.map(id => ({ id, name: masterMap.get(id) || id }));
+    res.json({ workspaces });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // Auth: login
 receiver.app.post('/api/auth/login', async (req, res) => {
   try {
@@ -156,12 +180,7 @@ receiver.app.post('/api/auth/login', async (req, res) => {
     const user = result.rows[0];
     if (!user) return res.status(401).json({ error: 'Invalid credentials' });
     if (user.app_role === 'end_user') return res.status(403).json({ error: 'No access to the web app' });
-    // If no password_hash yet, initialize from email
-    if (!user.password_hash) {
-      const hash = await bcrypt.hash(user.email, 10);
-      await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, user.id]);
-      user.password_hash = hash;
-    }
+    if (!user.password_hash) return res.status(401).json({ error: 'Please check your email to set your password first.' });
     const valid = await bcrypt.compare(password, user.password_hash);
     if (!valid) return res.status(401).json({ error: 'Invalid credentials' });
     const token = createToken(user);
@@ -205,14 +224,16 @@ receiver.app.put('/api/auth/password', requireAuth, async (req, res) => {
 // Auth: forgot password — send reset email
 receiver.app.post('/api/auth/forgot-password', async (req, res) => {
   try {
-    const { email } = req.body;
+    const { email, workspace_id } = req.body;
     if (!email) return res.status(400).json({ error: 'Email is required' });
-    const result = await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1)', [email]);
+    const result = workspace_id
+      ? await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 LIMIT 1', [email, workspace_id])
+      : await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1', [email]);
     // Always return success to avoid email enumeration
     if (!result.rows[0]) return res.json({ sent: true });
     const user = result.rows[0];
     const token = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
     await pool.query(
       'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
       [token, user.id, expiresAt]
@@ -232,7 +253,7 @@ receiver.app.post('/api/auth/forgot-password', async (req, res) => {
           </div>
           <h2 style="color:#111827;font-size:1.1rem;margin-bottom:8px;">Reset your password</h2>
           <p style="color:#6B7280;font-size:0.9rem;line-height:1.6;margin-bottom:24px;">
-            Hi ${user.name},<br/>Click the button below to reset your password. This link expires in <strong>30 minutes</strong>.
+            Hi ${user.name},<br/>Click the button below to reset your password. This link expires in <strong>24 hours</strong>.
           </p>
           <a href="${resetLink}" style="display:block;text-align:center;background:#4F46E5;color:white;padding:12px 24px;border-radius:10px;text-decoration:none;font-weight:600;font-size:0.9rem;margin-bottom:24px;">
             Reset password
