@@ -542,6 +542,8 @@ receiver.app.post('/api/super-admin/workspaces', requireAuth, requireSuperAdmin,
               </html>
             `,
           });
+          // Mark needs_setup as false — email already sent, no pending badge needed
+          await pool.query('UPDATE users SET needs_setup = false WHERE id = $1', [u.id]);
           console.log(`Invite email sent to ${u.email} for workspace ${workspace.team_name}`);
         }
       } catch (emailErr) {
@@ -583,6 +585,65 @@ receiver.app.post('/api/super-admin/create-access', requireAuth, requireSuperAdm
 
     const token = createToken(user);
     res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// PUT /api/super-admin/workspaces/:slack_team_id/plan — change workspace plan
+receiver.app.put('/api/super-admin/workspaces/:slack_team_id/plan', requireAuth, requireSuperAdmin, async (req, res) => {
+  try {
+    const { slack_team_id } = req.params;
+    const { plan_option } = req.body; // 'trial_standard' | 'active_standard' | 'active_ai'
+    const planMap = {
+      trial_standard: { plan: 'trial',  plan_tier: 'standard' },
+      active_standard: { plan: 'active', plan_tier: 'standard' },
+      active_ai:       { plan: 'active', plan_tier: 'ai' },
+    };
+    const mapped = planMap[plan_option];
+    if (!mapped) return res.status(400).json({ error: 'Invalid plan_option' });
+    await masterPool.query(
+      'UPDATE workspaces SET plan = $1, plan_tier = $2 WHERE slack_team_id = $3',
+      [mapped.plan, mapped.plan_tier, slack_team_id]
+    );
+    res.json({ updated: true, ...mapped });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// DELETE /api/super-admin/workspaces/:slack_team_id — delete workspace and all its data
+receiver.app.delete('/api/super-admin/workspaces/:slack_team_id', requireAuth, requireSuperAdmin, async (req, res) => {
+  try {
+    const { slack_team_id } = req.params;
+    const ws = await masterPool.query('SELECT id FROM workspaces WHERE slack_team_id = $1', [slack_team_id]);
+    if (!ws.rows[0]) return res.status(404).json({ error: 'Workspace not found' });
+
+    // Get all user IDs to clean password_reset_tokens (linked by user_id not workspace_id)
+    const userIds = await pool.query('SELECT id FROM users WHERE workspace_id = $1', [slack_team_id]);
+    if (userIds.rows.length > 0) {
+      const ids = userIds.rows.map(r => r.id);
+      await pool.query('DELETE FROM password_reset_tokens WHERE user_id = ANY($1)', [ids]);
+    }
+
+    // Delete all workspace data in order (respect FK dependencies where they exist)
+    const wid = slack_team_id;
+    await pool.query('DELETE FROM response_comments  WHERE workspace_id = $1', [wid]);
+    await pool.query('DELETE FROM email_survey_tokens WHERE survey_id IN (SELECT id FROM surveys WHERE workspace_id = $1)', [wid]);
+    await pool.query('DELETE FROM responses           WHERE workspace_id = $1', [wid]);
+    await pool.query('DELETE FROM survey_sends        WHERE workspace_id = $1', [wid]);
+    await pool.query('DELETE FROM surveys             WHERE workspace_id = $1', [wid]);
+    await pool.query('DELETE FROM user_preferences    WHERE workspace_id = $1', [wid]);
+    await pool.query('DELETE FROM groups              WHERE workspace_id = $1', [wid]);
+    await pool.query('DELETE FROM custom_fields       WHERE workspace_id = $1', [wid]);
+    await pool.query('DELETE FROM users               WHERE workspace_id = $1', [wid]);
+
+    // Delete from master DB
+    await masterPool.query('DELETE FROM workspaces WHERE slack_team_id = $1', [slack_team_id]);
+
+    res.json({ deleted: true });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: e.message });
@@ -2111,7 +2172,7 @@ receiver.app.get('/api/workspace/trial', requireAuth, async (req, res) => {
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const result = await masterPool.query(
-      'SELECT plan, plan_tier, trial_ends_at FROM workspaces WHERE slack_team_id = $1',
+      'SELECT plan, plan_tier, trial_ends_at, bot_token FROM workspaces WHERE slack_team_id = $1',
       [workspaceId]
     );
     if (!result.rows[0]) return res.status(404).json({ error: 'Workspace not found' });
@@ -2125,7 +2186,8 @@ receiver.app.get('/api/workspace/trial', requireAuth, async (req, res) => {
       : null;
     // plan_tier column holds 'ai' for AI-enabled workspaces; fall back to parsing plan string
     const planTier = ws.plan_tier || (ws.plan?.includes('ai') ? 'ai' : 'standard');
-    res.json({ plan: ws.plan || 'trial', planTier, daysLeft, expired });
+    const hasSlack = !!(ws.bot_token && ws.bot_token.length > 0);
+    res.json({ plan: ws.plan || 'trial', planTier, daysLeft, expired, hasSlack });
   } catch (error) {
     console.error('workspace/trial error:', error);
     res.status(500).json({ error: error.message });

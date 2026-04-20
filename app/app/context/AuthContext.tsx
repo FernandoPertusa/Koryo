@@ -17,6 +17,7 @@ interface AuthContextValue {
   loading: boolean;
   planTier: PlanTier;
   isAIEnabled: boolean;
+  hasSlack: boolean;
   login: (email: string, password: string) => Promise<void>;
   logout: () => void;
   refreshPlanTier: () => void;
@@ -29,12 +30,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [planTier, setPlanTier] = useState<PlanTier>(null);
   const [isAIEnabled, setIsAIEnabled] = useState(false);
+  const [hasSlack, setHasSlack] = useState(true);
 
   const logout = useCallback(() => {
     localStorage.removeItem('koryo-token');
     localStorage.removeItem('koryo-user');
     setUser(null);
     setPlanTier(null);
+    setHasSlack(true);
   }, []);
 
   const refreshPlanTier = useCallback(() => {
@@ -44,6 +47,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const plan = r.data.plan || 'trial';
         setPlanTier(tier);
         setIsAIEnabled(plan === 'trial' || tier === 'ai');
+        setHasSlack(r.data.hasSlack !== false); // default true if not returned
       })
       .catch(() => {});
   }, []);
@@ -68,7 +72,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, planTier, isAIEnabled, login, logout, refreshPlanTier }}>
+    <AuthContext.Provider value={{ user, loading, planTier, isAIEnabled, hasSlack, login, logout, refreshPlanTier }}>
       {children}
     </AuthContext.Provider>
   );

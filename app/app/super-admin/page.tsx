@@ -53,6 +53,7 @@ export default function SuperAdminPage() {
   const [fetching, setFetching] = useState(true);
   const [switching, setSwitching] = useState<string | null>(null);
   const [creatingAccess, setCreatingAccess] = useState<string | null>(null);
+  const [changingPlan, setChangingPlan] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [createForm, setCreateForm] = useState({
     team_name: '', slack_team_id: '', plan_tier: 'standard', invite_email: '', invite_name: '',
@@ -61,6 +62,8 @@ export default function SuperAdminPage() {
   const [createLoading, setCreateLoading] = useState(false);
   const [actionError, setActionError] = useState('');
   const [createSuccess, setCreateSuccess] = useState('');
+  const [deleteConfirm, setDeleteConfirm] = useState<Workspace | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const loadWorkspaces = useCallback(async () => {
     try {
@@ -106,6 +109,41 @@ export default function SuperAdminPage() {
     } catch (e: any) {
       setActionError(e?.response?.data?.error || 'Failed to create access');
       setCreatingAccess(null);
+    }
+  };
+
+  const handlePlanChange = async (slack_team_id: string, plan_option: string) => {
+    setChangingPlan(slack_team_id);
+    try {
+      await api.put(`/api/super-admin/workspaces/${slack_team_id}/plan`, { plan_option });
+      const planMap: Record<string, { plan: string; plan_tier: string }> = {
+        trial_standard:  { plan: 'trial',  plan_tier: 'standard' },
+        active_standard: { plan: 'active', plan_tier: 'standard' },
+        active_ai:       { plan: 'active', plan_tier: 'ai' },
+      };
+      const mapped = planMap[plan_option];
+      setWorkspaces(prev => prev.map(w =>
+        w.slack_team_id === slack_team_id ? { ...w, plan: mapped.plan, plan_tier: mapped.plan_tier } : w
+      ));
+    } catch (e: any) {
+      setActionError(e?.response?.data?.error || 'Plan change failed');
+    } finally {
+      setChangingPlan(null);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!deleteConfirm) return;
+    setDeleting(true);
+    try {
+      await api.delete(`/api/super-admin/workspaces/${deleteConfirm.slack_team_id}`);
+      setWorkspaces(prev => prev.filter(w => w.slack_team_id !== deleteConfirm.slack_team_id));
+      setDeleteConfirm(null);
+    } catch (e: any) {
+      setActionError(e?.response?.data?.error || 'Delete failed');
+      setDeleteConfirm(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -248,7 +286,31 @@ export default function SuperAdminPage() {
                     </div>
                   </div>
 
-                  {/* Action button */}
+                  {/* Plan selector */}
+                  <div style={{ flexShrink: 0 }}>
+                    <select
+                      value={
+                        w.plan === 'trial' ? 'trial_standard'
+                        : w.plan_tier === 'ai' ? 'active_ai'
+                        : 'active_standard'
+                      }
+                      onChange={e => handlePlanChange(w.slack_team_id, e.target.value)}
+                      disabled={changingPlan === w.slack_team_id}
+                      style={{
+                        padding: '6px 10px', borderRadius: '8px',
+                        border: '1.5px solid #E5E7EB', background: 'white',
+                        fontSize: '0.78rem', color: '#374151', cursor: 'pointer',
+                        fontFamily: 'var(--font-sora), Arial, sans-serif',
+                        opacity: changingPlan === w.slack_team_id ? 0.5 : 1,
+                      }}
+                    >
+                      <option value="trial_standard">Standard Trial</option>
+                      <option value="active_standard">Standard</option>
+                      <option value="active_ai">AI</option>
+                    </select>
+                  </div>
+
+                  {/* Enter / Create user button */}
                   <div style={{ flexShrink: 0 }}>
                     {w.can_switch ? (
                       <button
@@ -301,12 +363,73 @@ export default function SuperAdminPage() {
                       </button>
                     )}
                   </div>
+
+                  {/* Delete button */}
+                  <button
+                    onClick={() => setDeleteConfirm(w)}
+                    title="Delete workspace"
+                    style={{
+                      flexShrink: 0, padding: '8px', borderRadius: '9px',
+                      border: '1.5px solid #FEE2E2', background: 'white',
+                      color: '#EF4444', cursor: 'pointer', display: 'flex', alignItems: 'center',
+                    }}
+                    onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = '#FEF2F2'; }}
+                    onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'white'; }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="3 6 5 6 21 6"/>
+                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+                      <path d="M10 11v6M14 11v6"/>
+                      <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+                    </svg>
+                  </button>
                 </div>
               );
             })}
           </div>
         )}
       </main>
+
+      {/* Delete confirmation modal */}
+      {deleteConfirm && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200, padding: '24px' }}>
+          <div style={{ background: 'white', borderRadius: '18px', padding: '36px 32px', width: '100%', maxWidth: '420px', boxShadow: '0 20px 60px rgba(0,0,0,0.2)' }}>
+            <div style={{ width: '48px', height: '48px', borderRadius: '12px', background: '#FEF2F2', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '20px' }}>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#EF4444" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="3 6 5 6 21 6"/>
+                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+                <path d="M10 11v6M14 11v6"/>
+                <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+              </svg>
+            </div>
+            <h2 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#111827', margin: '0 0 8px' }}>
+              Delete workspace?
+            </h2>
+            <p style={{ fontSize: '0.85rem', color: '#6B7280', margin: '0 0 6px' }}>
+              You are about to permanently delete <strong style={{ color: '#111827' }}>{deleteConfirm.team_name}</strong>.
+            </p>
+            <p style={{ fontSize: '0.82rem', color: '#EF4444', margin: '0 0 28px', background: '#FEF2F2', padding: '10px 14px', borderRadius: '8px', border: '1px solid #FECACA' }}>
+              This will delete all users, surveys, responses, and settings associated with this workspace. This action cannot be undone.
+            </p>
+            <div style={{ display: 'flex', gap: '10px' }}>
+              <button
+                onClick={() => setDeleteConfirm(null)}
+                disabled={deleting}
+                style={{ flex: 1, padding: '10px', borderRadius: '9px', border: '1.5px solid #E5E7EB', background: 'white', fontSize: '0.85rem', cursor: 'pointer', color: '#374151', fontFamily: 'var(--font-sora), Arial, sans-serif' }}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleDelete}
+                disabled={deleting}
+                style={{ flex: 1, padding: '10px', borderRadius: '9px', border: 'none', background: deleting ? '#FCA5A5' : '#EF4444', color: 'white', fontSize: '0.85rem', fontWeight: 600, cursor: deleting ? 'not-allowed' : 'pointer', fontFamily: 'var(--font-sora), Arial, sans-serif' }}
+              >
+                {deleting ? 'Deleting...' : 'Delete workspace'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Create workspace modal */}
       {showCreate && (

@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import api from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 
 type CustomField = { id: number; field_key: string; field_label: string };
 type ColId = 'name' | 'email' | 'role' | 'app_role' | 'survey_channel' | 'join_date' | string;
@@ -16,6 +17,7 @@ const APP_ROLE_LABELS: Record<string, string> = {
 const PREF_KEY = 'users_col_order';
 
 export default function UsersPage() {
+  const { hasSlack } = useAuth();
   const [users, setUsers] = useState<any[]>([]);
   const [groups, setGroups] = useState<any[]>([]);
   const [customFields, setCustomFields] = useState<CustomField[]>([]);
@@ -508,14 +510,14 @@ export default function UsersPage() {
       <td key={col} className="p-2">
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
           <button
-            onClick={() => !isImported && updateSurveyChannel(user.id, 'slack')}
-            disabled={updatingChannel === user.id || isImported}
-            title={isImported ? 'Manually created users can only receive via email' : 'Send via Slack'}
+            onClick={() => (!isImported && hasSlack) && updateSurveyChannel(user.id, 'slack')}
+            disabled={updatingChannel === user.id || isImported || !hasSlack}
+            title={!hasSlack ? 'Workspace not connected to Slack — email only' : isImported ? 'Manually created users can only receive via email' : 'Send via Slack'}
             style={{
               padding: '5px 7px', borderRadius: '7px 0 0 7px',
               border: '1px solid #e5e7eb', borderRight: 'none', background: '#f9fafb',
-              cursor: isImported ? 'not-allowed' : 'pointer',
-              opacity: isImported ? 0.35 : 1, display: 'flex', alignItems: 'center',
+              cursor: (isImported || !hasSlack) ? 'not-allowed' : 'pointer',
+              opacity: (isImported || !hasSlack) ? 0.35 : 1, display: 'flex', alignItems: 'center',
             }}
           >
             <svg width="15" height="15" viewBox="0 0 54 54" xmlns="http://www.w3.org/2000/svg" style={{ opacity: (user.survey_channel || 'slack') === 'slack' ? 1 : 0.3 }}>
@@ -706,7 +708,13 @@ export default function UsersPage() {
               >
                 + Create user
               </button>
-              <button onClick={syncUsers} disabled={syncing} className="btn-liquid">
+              <button
+                onClick={syncUsers}
+                disabled={syncing || !hasSlack}
+                className="btn-liquid"
+                title={!hasSlack ? 'This workspace is not connected to Slack' : undefined}
+                style={!hasSlack ? { opacity: 0.4, cursor: 'not-allowed' } : undefined}
+              >
                 {syncing ? 'Syncing...' : 'Sync from Slack'}
               </button>
             </div>
