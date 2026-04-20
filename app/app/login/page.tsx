@@ -60,6 +60,7 @@ function LoginContent() {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [shaking, setShaking] = useState(false);
+  const [redirectTo, setRedirectTo] = useState('/');
 
   // Resolve workspace name from ?workspace= param
   useEffect(() => {
@@ -82,7 +83,7 @@ function LoginContent() {
     setSubmitting(true);
     try {
       await login(email.trim(), password, workspaceParam || undefined);
-      router.replace('/');
+      router.replace(redirectTo);
     } catch (err: any) {
       setError(err?.response?.data?.error || 'Login failed');
       setShaking(true);
@@ -307,17 +308,25 @@ function LoginContent() {
         {/* Temp super admin link — only shown without workspace context */}
         {!workspaceParam && (
           <div style={{ marginTop: '20px', textAlign: 'center' }}>
-            <a
-              href="/super-admin"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.7rem', color: '#6B7280', textDecoration: 'none', opacity: 0.6 }}
+            <button
+              type="button"
+              onClick={() => setRedirectTo('/super-admin')}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: '5px',
+                fontSize: '0.7rem', background: 'none', border: 'none', cursor: 'pointer',
+                color: redirectTo === '/super-admin' ? '#7C3AED' : '#6B7280',
+                fontFamily: 'var(--font-sora), Arial, sans-serif',
+                opacity: redirectTo === '/super-admin' ? 1 : 0.6,
+                transition: 'all 0.15s',
+              }}
               onMouseEnter={e => (e.currentTarget.style.opacity = '1')}
-              onMouseLeave={e => (e.currentTarget.style.opacity = '0.6')}
+              onMouseLeave={e => { if (redirectTo !== '/super-admin') e.currentTarget.style.opacity = '0.6'; }}
             >
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
               </svg>
-              Super admin
-            </a>
+              {redirectTo === '/super-admin' ? 'Sign in → Super admin' : 'Super admin'}
+            </button>
           </div>
         )}
       </div>
