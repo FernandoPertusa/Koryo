@@ -2082,8 +2082,8 @@ receiver.app.post('/api/users', requireAuth, requireRole('hr_admin'), async (req
     const userId = 'usr_' + crypto.randomBytes(8).toString('hex');
     const needsSetup = ['hr_admin', 'polls_creator'].includes(app_role);
     const result = await pool.query(
-      `INSERT INTO users (id, workspace_id, name, email, role, join_date, app_role, survey_channel, needs_setup)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'email', $8) RETURNING *`,
+      `INSERT INTO users (id, workspace_id, slack_workspace_id, name, email, role, join_date, app_role, survey_channel, needs_setup)
+       VALUES ($1, $2, $2, $3, $4, $5, $6, $7, 'email', $8) RETURNING *`,
       [userId, workspaceId, name?.trim() || email.trim(), email.trim().toLowerCase(), role?.trim() || null, join_date || null, app_role, needsSetup]
     );
     res.json({ user: result.rows[0] });
@@ -2172,8 +2172,8 @@ receiver.app.post('/api/users/import', requireAuth, requireRole('hr_admin'), upl
         const newUserId = 'usr_' + crypto.randomBytes(8).toString('hex');
         const newCustomData = customPatch;
         await pool.query(
-          `INSERT INTO users (id, workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 'email', $8)`,
+          `INSERT INTO users (id, workspace_id, slack_workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data)
+           VALUES ($1, $2, $2, $3, $4, $5, $6, $7, 'email', $8)`,
           [newUserId, workspaceId, name || email, email, jobRole || null, startDate, appRole || 'end_user', JSON.stringify(newCustomData)]
         );
         created++;
