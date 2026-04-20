@@ -18,7 +18,7 @@ interface AuthContextValue {
   planTier: PlanTier;
   isAIEnabled: boolean;
   hasSlack: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string, workspace_id?: string) => Promise<void>;
   logout: () => void;
   refreshPlanTier: () => void;
 }
@@ -64,8 +64,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .finally(() => setLoading(false));
   }, [refreshPlanTier]);
 
-  const login = async (email: string, password: string) => {
-    const res = await api.post('/api/auth/login', { email, password });
+  const login = async (email: string, password: string, workspace_id?: string) => {
+    const res = await api.post('/api/auth/login', { email, password, ...(workspace_id && { workspace_id }) });
     localStorage.setItem('koryo-token', res.data.token);
     setUser(res.data.user);
     refreshPlanTier();

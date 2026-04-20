@@ -49,6 +49,9 @@ function LoginContent() {
   const searchParams = useSearchParams();
   const installedTeam = searchParams.get('installed') === '1' ? (searchParams.get('team') || 'Your workspace') : null;
   const oauthError = searchParams.get('error');
+  const workspaceParam = searchParams.get('workspace');
+  const [workspaceName, setWorkspaceName] = useState<string | null>(null);
+  const [workspaceNotFound, setWorkspaceNotFound] = useState(false);
   const [view, setView] = useState<View>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -57,6 +60,14 @@ function LoginContent() {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [shaking, setShaking] = useState(false);
+
+  // Resolve workspace name from ?workspace= param
+  useEffect(() => {
+    if (!workspaceParam) return;
+    api.get(`/api/workspace/info?id=${encodeURIComponent(workspaceParam)}`)
+      .then(r => setWorkspaceName(r.data.team_name))
+      .catch(() => setWorkspaceNotFound(true));
+  }, [workspaceParam]);
 
   useEffect(() => {
     if (!loading && user) router.replace('/');
@@ -70,7 +81,7 @@ function LoginContent() {
     if (!password) { setError('Please enter your password.'); setShaking(true); setTimeout(() => setShaking(false), 800); return; }
     setSubmitting(true);
     try {
-      await login(email.trim(), password);
+      await login(email.trim(), password, workspaceParam || undefined);
       router.replace('/');
     } catch (err: any) {
       setError(err?.response?.data?.error || 'Login failed');
@@ -134,6 +145,37 @@ function LoginContent() {
       }}>
         <Logo />
 
+        {/* Workspace context badge */}
+        {workspaceParam && !workspaceNotFound && (
+          <div style={{
+            background: 'rgba(79,70,229,0.10)', border: '1px solid rgba(79,70,229,0.25)',
+            borderRadius: '10px', padding: '10px 14px', marginBottom: '20px',
+            display: 'flex', alignItems: 'center', gap: '8px',
+          }}>
+            <div style={{ width: '28px', height: '28px', background: '#111827', borderRadius: '7px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+              <svg width="16" height="16" viewBox="0 0 36 36" fill="none">
+                <polyline points="2,18 8,18 11,8 14,26 17,14 20,22 23,18 34,18" stroke="#818CF8" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
+                <circle cx="34" cy="18" r="2" fill="#4F46E5"/>
+              </svg>
+            </div>
+            <div>
+              <p style={{ fontSize: '0.72rem', color: '#6366F1', fontWeight: 700, margin: 0, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Signing into</p>
+              <p style={{ fontSize: '0.88rem', color: '#3730A3', fontWeight: 700, margin: 0 }}>
+                {workspaceName || '...'}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Workspace not found error */}
+        {workspaceNotFound && (
+          <div style={{ background: 'rgba(220,38,38,0.08)', border: '1px solid rgba(220,38,38,0.25)', borderRadius: '10px', padding: '11px 14px', marginBottom: '20px', textAlign: 'center' }}>
+            <span style={{ fontSize: '0.82rem', color: '#991B1B', fontWeight: 500 }}>
+              Workspace not found. Check your link or contact your administrator.
+            </span>
+          </div>
+        )}
+
         {/* OAuth success banner */}
         {installedTeam && (
           <div style={{ background: 'rgba(79,70,229,0.12)', border: '1px solid rgba(79,70,229,0.3)', borderRadius: '10px', padding: '11px 14px', marginBottom: '20px', textAlign: 'center' }}>
@@ -156,7 +198,9 @@ function LoginContent() {
         {view === 'login' && (
           <>
             <h1 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#111827', marginBottom: '6px', textAlign: 'center' }}>Sign in</h1>
-            <p style={{ fontSize: '0.8rem', color: '#9CA3AF', textAlign: 'center', marginBottom: '28px' }}>Use your work email and password</p>
+            <p style={{ fontSize: '0.8rem', color: '#9CA3AF', textAlign: 'center', marginBottom: '28px' }}>
+              {workspaceName ? `Use your ${workspaceName} credentials` : 'Use your work email and password'}
+            </p>
             <form onSubmit={handleLogin} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div>
                 <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '5px' }}>Email</label>

@@ -64,6 +64,7 @@ export default function SuperAdminPage() {
   const [createSuccess, setCreateSuccess] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState<Workspace | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const loadWorkspaces = useCallback(async () => {
     try {
@@ -110,6 +111,14 @@ export default function SuperAdminPage() {
       setActionError(e?.response?.data?.error || 'Failed to create access');
       setCreatingAccess(null);
     }
+  };
+
+  const handleCopyLink = (slack_team_id: string) => {
+    const url = `${window.location.origin}/login?workspace=${slack_team_id}`;
+    navigator.clipboard.writeText(url).then(() => {
+      setCopiedId(slack_team_id);
+      setTimeout(() => setCopiedId(null), 2000);
+    });
   };
 
   const handlePlanChange = async (slack_team_id: string, plan_option: string) => {
@@ -363,6 +372,39 @@ export default function SuperAdminPage() {
                       </button>
                     )}
                   </div>
+
+                  {/* Copy login link */}
+                  <button
+                    onClick={() => handleCopyLink(w.slack_team_id)}
+                    title="Copy workspace login link"
+                    style={{
+                      flexShrink: 0, padding: '8px 12px', borderRadius: '9px',
+                      border: '1.5px solid #E5E7EB',
+                      background: copiedId === w.slack_team_id ? '#F0FDF4' : 'white',
+                      color: copiedId === w.slack_team_id ? '#16A34A' : '#6B7280',
+                      cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px',
+                      fontSize: '0.75rem', fontWeight: 500,
+                      fontFamily: 'var(--font-sora), Arial, sans-serif',
+                      transition: 'all 0.15s',
+                    }}
+                  >
+                    {copiedId === w.slack_team_id ? (
+                      <>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                          <polyline points="20 6 9 17 4 12"/>
+                        </svg>
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+                          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+                        </svg>
+                        Copy link
+                      </>
+                    )}
+                  </button>
 
                   {/* Delete button */}
                   <button

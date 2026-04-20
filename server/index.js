@@ -130,12 +130,29 @@ receiver.app.get('/health', (req, res) => {
   res.json({ status: 'ok' });
 });
 
+// Public: get workspace display name by ID (used by login page to show workspace context)
+receiver.app.get('/api/workspace/info', async (req, res) => {
+  try {
+    const { id } = req.query;
+    if (!id) return res.status(400).json({ error: 'id required' });
+    const result = await masterPool.query(
+      'SELECT team_name FROM workspaces WHERE slack_team_id = $1', [id]
+    );
+    if (!result.rows[0]) return res.status(404).json({ error: 'Workspace not found' });
+    res.json({ team_name: result.rows[0].team_name });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // Auth: login
 receiver.app.post('/api/auth/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password, workspace_id } = req.body;
     if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
-    const result = await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1)', [email]);
+    const result = workspace_id
+      ? await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 LIMIT 1', [email, workspace_id])
+      : await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1', [email]);
     const user = result.rows[0];
     if (!user) return res.status(401).json({ error: 'Invalid credentials' });
     if (user.app_role === 'end_user') return res.status(403).json({ error: 'No access to the web app' });
