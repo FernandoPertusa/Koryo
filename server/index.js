@@ -265,7 +265,11 @@ receiver.app.post('/api/auth/reset-password', async (req, res) => {
     const hash = await bcrypt.hash(new_password, 10);
     await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, user_id]);
     await pool.query('UPDATE password_reset_tokens SET used = true WHERE token = $1', [token]);
-    res.json({ reset: true });
+    // Return a JWT so the client can auto-login to the correct workspace
+    const userResult = await pool.query('SELECT * FROM users WHERE id = $1', [user_id]);
+    const user = userResult.rows[0];
+    const jwtToken = user ? createToken(user) : null;
+    res.json({ reset: true, token: jwtToken, user: user ? { id: user.id, name: user.name, email: user.email, app_role: user.app_role } : null });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -478,9 +482,9 @@ receiver.app.post('/api/super-admin/workspaces', requireAuth, requireSuperAdmin,
     const { team_name, slack_team_id: rawId, plan_tier = 'standard', invite_email, invite_name } = req.body;
     if (!team_name) return res.status(400).json({ error: 'team_name required' });
 
-    // Auto-generate workspace ID if not provided
+    // Auto-generate workspace ID if not provided (max ~20 chars even on old DBs)
     const slack_team_id = rawId?.trim() ||
-      'ws_' + team_name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) + '_' + crypto.randomBytes(3).toString('hex');
+      'ws_' + team_name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) + '_' + crypto.randomBytes(3).toString('hex');
 
     const existing = await masterPool.query('SELECT id FROM workspaces WHERE slack_team_id = $1', [slack_team_id]);
     if (existing.rows.length > 0) return res.status(409).json({ error: 'A workspace with this ID already exists' });
@@ -2927,6 +2931,15 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true`);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS needs_setup BOOLEAN DEFAULT false`);
+
+    // Widen workspace ID columns to VARCHAR(50) to support auto-generated IDs
+    await pool.query(`ALTER TABLE users ALTER COLUMN workspace_id TYPE VARCHAR(50)`);
+    await pool.query(`ALTER TABLE users ALTER COLUMN slack_workspace_id TYPE VARCHAR(50)`);
+    const wideTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups', 'custom_fields', 'user_preferences', 'email_survey_tokens'];
+    for (const t of wideTables) {
+      await pool.query(`ALTER TABLE ${t} ALTER COLUMN workspace_id TYPE VARCHAR(50)`).catch(() => {});
+    }
+    await masterPool.query(`ALTER TABLE workspaces ALTER COLUMN slack_team_id TYPE VARCHAR(50)`).catch(() => {});
 
     // Mark all existing users as having seen the tour (one-time migration for pre-tour deployments)
     await pool.query(`

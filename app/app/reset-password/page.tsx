@@ -25,9 +25,14 @@ function ResetPasswordForm() {
     if (newPassword.length < 6) { setError('Password must be at least 6 characters'); return; }
     setSubmitting(true);
     try {
-      await api.post('/api/auth/reset-password', { token, new_password: newPassword });
+      const r = await api.post('/api/auth/reset-password', { token, new_password: newPassword });
+      // Auto-login to the correct workspace
+      if (r.data.token) {
+        localStorage.setItem('koryo-token', r.data.token);
+        localStorage.setItem('koryo-user', JSON.stringify(r.data.user));
+      }
       setDone(true);
-      setTimeout(() => router.replace('/login'), 2500);
+      setTimeout(() => router.replace('/'), 2500);
     } catch (err: any) {
       setError(err?.response?.data?.error || 'Invalid or expired link');
     } finally {
@@ -95,7 +100,7 @@ function ResetPasswordForm() {
           <div style={{ textAlign: 'center' }}>
             <div style={{ fontSize: '2.5rem', marginBottom: '16px' }}>✅</div>
             <h1 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#111827', marginBottom: '8px' }}>Password updated</h1>
-            <p style={{ fontSize: '0.82rem', color: '#6B7280', lineHeight: 1.6 }}>Redirecting you to sign in...</p>
+            <p style={{ fontSize: '0.82rem', color: '#6B7280', lineHeight: 1.6 }}>Redirecting you to your workspace...</p>
           </div>
         )}
       </div>

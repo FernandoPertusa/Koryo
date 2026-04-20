@@ -534,12 +534,12 @@ export default function UsersPage() {
             style={{
               padding: '5px 7px', borderRadius: '0 7px 7px 0',
               border: '1px solid #e5e7eb',
-              background: user.survey_channel === 'email' ? '#4F46E5' : '#f9fafb',
+              background: (!hasSlack || user.survey_channel === 'email') ? '#4F46E5' : '#f9fafb',
               cursor: user.email ? 'pointer' : 'not-allowed',
               opacity: user.email ? 1 : 0.4, display: 'flex', alignItems: 'center',
             }}
           >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={user.survey_channel === 'email' ? 'white' : '#9ca3af'} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={(!hasSlack || user.survey_channel === 'email') ? 'white' : '#9ca3af'} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
             </svg>
           </button>
