@@ -33,7 +33,7 @@
   export default function Sidebar() {
     const path = usePathname();
     const router = useRouter();
-    const { user, logout } = useAuth();
+    const { user, logout, workspaceName } = useAuth();
     const [dark, setDark] = useState(false);
     const [showChangePw, setShowChangePw] = useState(false);
     const [pwForm, setPwForm] = useState({ current: '', next: '', confirm: '' });
@@ -120,6 +120,11 @@
             <span style={{ fontSize: '1.25rem', fontWeight: 700, color: '#818CF8', letterSpacing: '-0.3px' }}>koryo</span>
           </div>
           <p style={{ fontSize: '0.75rem', color: '#9CA3AF', marginTop: '6px', marginLeft: '42px' }}>Employee Experience</p>
+          {workspaceName && (
+            <p style={{ fontSize: '0.7rem', color: '#6B7280', marginTop: '4px', marginLeft: '42px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '140px' }}>
+              {workspaceName}
+            </p>
+          )}
         </div>
 
         <nav style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: 1 }}>

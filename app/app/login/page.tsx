@@ -71,8 +71,8 @@ function LoginContent() {
   }, [workspaceParam]);
 
   useEffect(() => {
-    if (!loading && user) router.replace('/');
-  }, [user, loading, router]);
+    if (!loading && user) router.replace(redirectTo);
+  }, [user, loading, router, redirectTo]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();

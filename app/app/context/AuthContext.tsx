@@ -18,6 +18,7 @@ interface AuthContextValue {
   planTier: PlanTier;
   isAIEnabled: boolean;
   hasSlack: boolean;
+  workspaceName: string | null;
   login: (email: string, password: string, workspace_id?: string) => Promise<void>;
   logout: () => void;
   refreshPlanTier: () => void;
@@ -31,6 +32,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [planTier, setPlanTier] = useState<PlanTier>(null);
   const [isAIEnabled, setIsAIEnabled] = useState(false);
   const [hasSlack, setHasSlack] = useState(true);
+  const [workspaceName, setWorkspaceName] = useState<string | null>(null);
 
   const logout = useCallback(() => {
     localStorage.removeItem('koryo-token');
@@ -38,6 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
     setPlanTier(null);
     setHasSlack(true);
+    setWorkspaceName(null);
   }, []);
 
   const refreshPlanTier = useCallback(() => {
@@ -47,7 +50,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const plan = r.data.plan || 'trial';
         setPlanTier(tier);
         setIsAIEnabled(plan === 'trial' || tier === 'ai');
-        setHasSlack(r.data.hasSlack !== false); // default true if not returned
+        setHasSlack(r.data.hasSlack !== false);
+        setWorkspaceName(r.data.teamName || null);
       })
       .catch(() => {});
   }, []);
@@ -72,7 +76,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, planTier, isAIEnabled, hasSlack, login, logout, refreshPlanTier }}>
+    <AuthContext.Provider value={{ user, loading, planTier, isAIEnabled, hasSlack, workspaceName, login, logout, refreshPlanTier }}>
       {children}
     </AuthContext.Provider>
   );

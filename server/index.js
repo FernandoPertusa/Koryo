@@ -2189,7 +2189,7 @@ receiver.app.get('/api/workspace/trial', requireAuth, async (req, res) => {
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const result = await masterPool.query(
-      'SELECT plan, plan_tier, trial_ends_at, bot_token FROM workspaces WHERE slack_team_id = $1',
+      'SELECT plan, plan_tier, trial_ends_at, bot_token, team_name FROM workspaces WHERE slack_team_id = $1',
       [workspaceId]
     );
     if (!result.rows[0]) return res.status(404).json({ error: 'Workspace not found' });
@@ -2204,7 +2204,7 @@ receiver.app.get('/api/workspace/trial', requireAuth, async (req, res) => {
     // plan_tier column holds 'ai' for AI-enabled workspaces; fall back to parsing plan string
     const planTier = ws.plan_tier || (ws.plan?.includes('ai') ? 'ai' : 'standard');
     const hasSlack = !!(ws.bot_token && ws.bot_token.length > 0);
-    res.json({ plan: ws.plan || 'trial', planTier, daysLeft, expired, hasSlack });
+    res.json({ plan: ws.plan || 'trial', planTier, daysLeft, expired, hasSlack, teamName: ws.team_name || null });
   } catch (error) {
     console.error('workspace/trial error:', error);
     res.status(500).json({ error: error.message });
