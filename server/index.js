@@ -898,11 +898,18 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
     const userMap = {};
     for (const u of usersResult.rows) userMap[u.id] = u;
 
-    const slackUsers = user_ids.filter(uid => (userMap[uid]?.survey_channel || 'slack') === 'slack');
-    const emailUsers = user_ids.filter(uid => userMap[uid]?.survey_channel === 'email');
+    // Fetch bot token first — if none, route all users to email regardless of preference
+    const botToken = await getBotToken(workspaceId);
+    const hasSlackBot = !!botToken;
+
+    const slackUsers = hasSlackBot
+      ? user_ids.filter(uid => (userMap[uid]?.survey_channel || 'slack') === 'slack')
+      : [];
+    const emailUsers = hasSlackBot
+      ? user_ids.filter(uid => userMap[uid]?.survey_channel === 'email')
+      : user_ids; // no Slack bot → everyone gets email
 
     // --- Slack delivery ---
-    const botToken = await getBotToken(workspaceId);
     const messageTimestamps = [];
     for (const userId of slackUsers) {
       const blocks = buildSurveyBlocks(survey, id);
