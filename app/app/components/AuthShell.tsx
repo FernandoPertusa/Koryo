@@ -12,6 +12,7 @@ export default function AuthShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const isPublicPage = pathname === '/login' || pathname === '/reset-password' || pathname.startsWith('/survey/') || pathname === '/install-success';
+  const isSuperAdminPage = pathname === '/super-admin';
 
   useEffect(() => {
     if (loading) return;
@@ -27,6 +28,11 @@ export default function AuthShell({ children }: { children: React.ReactNode }) {
 
   // Loading: blank screen (avoids flash)
   if (loading || !user) return null;
+
+  // Super admin page: full screen, no sidebar, no tour
+  if (isSuperAdminPage) {
+    return <>{children}</>;
+  }
 
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>

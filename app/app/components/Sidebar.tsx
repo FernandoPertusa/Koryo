@@ -53,6 +53,8 @@
       if (main) { main.style.background = ''; main.style.backgroundColor = ''; main.style.backgroundImage = ''; main.style.backgroundSize = ''; }
     }, [dark]);
 
+    const isSuperAdmin = user?.email === 'fernandopertusa@gmail.com';
+
     const allLinks = [
       {
         href: '/users', label: 'Users', roles: ['hr_admin'],
@@ -146,6 +148,17 @@
               <p style={{ fontSize: '0.75rem', fontWeight: 600, color: '#E5E7EB', margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{user.name}</p>
               <p style={{ fontSize: '0.65rem', color: '#9CA3AF', margin: '2px 0 8px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{user.email}</p>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                {isSuperAdmin && (
+                  <button
+                    onClick={() => router.push('/super-admin')}
+                    style={{ fontSize: '0.7rem', color: '#A78BFA', background: 'none', border: 'none', cursor: 'pointer', padding: 0, textAlign: 'left', fontFamily: 'var(--font-sora), Arial, sans-serif', display: 'flex', alignItems: 'center', gap: '4px' }}
+                  >
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                    </svg>
+                    Super admin
+                  </button>
+                )}
                 <button
                   onClick={() => { setPwError(''); setPwSuccess(false); setShowPwFields(false); setShowChangePw(true); }}
                   style={{ fontSize: '0.7rem', color: '#A5B4FC', background: 'none', border: 'none', cursor: 'pointer', padding: 0, textAlign: 'left', fontFamily: 'var(--font-sora), Arial, sans-serif' }}

@@ -101,6 +101,12 @@ function requireRole(...roles) {
   };
 }
 
+const SUPER_ADMIN_EMAIL = 'fernandopertusa@gmail.com';
+function requireSuperAdmin(req, res, next) {
+  if (req.user?.email !== SUPER_ADMIN_EMAIL) return res.status(403).json({ error: 'Forbidden' });
+  next();
+}
+
 
 
 const { App, ExpressReceiver } = require('@slack/bolt');
@@ -396,6 +402,81 @@ receiver.app.get('/api/slack/install-url', (req, res) => {
   const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${scopes}&redirect_uri=${encodeURIComponent(`${process.env.APP_URL}/api/slack/oauth/callback`)}`;
   res.json({ url });
 });
+
+// ─── Super Admin ────────────────────────────────────────────────────────────
+
+// GET /api/super-admin/workspaces — list all workspaces with user counts
+receiver.app.get('/api/super-admin/workspaces', requireAuth, requireSuperAdmin, async (req, res) => {
+  try {
+    const workspaces = await masterPool.query('SELECT id, slack_team_id, team_name, plan, trial_ends_at, plan_tier, stripe_customer_id, created_at FROM workspaces ORDER BY created_at DESC');
+    const userCounts = await pool.query(`
+      SELECT workspace_id,
+             COUNT(*) AS user_count,
+             COUNT(*) FILTER (WHERE active = true) AS active_count
+      FROM users GROUP BY workspace_id
+    `);
+    const userMap = {};
+    for (const r of userCounts.rows) { userMap[r.workspace_id] = r; }
+    // Check which workspaces the super admin has an account in
+    const myAccounts = await pool.query(
+      'SELECT workspace_id FROM users WHERE LOWER(email) = LOWER($1)',
+      [SUPER_ADMIN_EMAIL]
+    );
+    const myWorkspaces = new Set(myAccounts.rows.map(r => r.workspace_id));
+    const result = workspaces.rows.map(w => ({
+      ...w,
+      user_count: parseInt(userMap[w.slack_team_id]?.user_count || '0'),
+      active_users: parseInt(userMap[w.slack_team_id]?.active_count || '0'),
+      can_switch: myWorkspaces.has(w.slack_team_id),
+    }));
+    res.json({ workspaces: result });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// POST /api/super-admin/switch — get a JWT token scoped to another workspace
+receiver.app.post('/api/super-admin/switch', requireAuth, requireSuperAdmin, async (req, res) => {
+  try {
+    const { slack_team_id } = req.body;
+    if (!slack_team_id) return res.status(400).json({ error: 'slack_team_id required' });
+    const result = await pool.query(
+      'SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 LIMIT 1',
+      [SUPER_ADMIN_EMAIL, slack_team_id]
+    );
+    const user = result.rows[0];
+    if (!user) return res.status(404).json({ error: 'No account found in this workspace' });
+    const token = createToken(user);
+    res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// POST /api/super-admin/workspaces — manually create a workspace (no Slack OAuth)
+receiver.app.post('/api/super-admin/workspaces', requireAuth, requireSuperAdmin, async (req, res) => {
+  try {
+    const { team_name, slack_team_id, plan_tier = 'standard' } = req.body;
+    if (!team_name || !slack_team_id) return res.status(400).json({ error: 'team_name and slack_team_id required' });
+    const existing = await masterPool.query('SELECT id FROM workspaces WHERE slack_team_id = $1', [slack_team_id]);
+    if (existing.rows.length > 0) return res.status(409).json({ error: 'A workspace with this ID already exists' });
+    const trial_ends = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+    const result = await masterPool.query(
+      `INSERT INTO workspaces (slack_team_id, team_name, bot_token, plan, trial_ends_at, plan_tier, created_at)
+       VALUES ($1, $2, '', 'trial', $3, $4, NOW())
+       RETURNING id, slack_team_id, team_name, plan, trial_ends_at, plan_tier, created_at`,
+      [slack_team_id, team_name, trial_ends, plan_tier]
+    );
+    res.json({ workspace: { ...result.rows[0], user_count: 0, active_users: 0, can_switch: false } });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ────────────────────────────────────────────────────────────────────────────
 
 receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async (req, res) => {
   try {
