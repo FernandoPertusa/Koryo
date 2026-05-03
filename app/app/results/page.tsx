@@ -44,6 +44,16 @@ export default function ResultsPage() {
   const [loading, setLoading] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysis, setAnalysis] = useState<string | null>(null);
+  const [analysisMode, setAnalysisMode] = useState<string | null>(null);
+  const [savedAnalysis, setSavedAnalysis] = useState<{ content: string; created_at: string; created_by_name: string; mode: string } | null>(null);
+  const [savingAnalysis, setSavingAnalysis] = useState(false);
+  const [analysisCopied, setAnalysisCopied] = useState(false);
+  const [showEmailModal, setShowEmailModal] = useState(false);
+  const [showSlackModal, setShowSlackModal] = useState(false);
+  const [emailRecipients, setEmailRecipients] = useState('');
+  const [slackChannelId, setSlackChannelId] = useState('');
+  const [sendingEmail, setSendingEmail] = useState(false);
+  const [sendingSlack, setSendingSlack] = useState(false);
   const [sentiment, setSentiment] = useState<{ label: string; score: number } | null>(null);
   const [trends, setTrends] = useState<any>(null);
   const [loadingTrends, setLoadingTrends] = useState(false);
@@ -280,16 +290,20 @@ export default function ResultsPage() {
 
   const loadResults = async (survey: any) => {
     if (selectedSurvey?.id === survey.id) {
-      setSelectedSurvey(null); setData(null); setAnalysis(null);
+      setSelectedSurvey(null); setData(null); setAnalysis(null); setSavedAnalysis(null); setAnalysisMode(null);
       if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
       return;
     }
-    setSelectedSurvey(survey); setLoading(true); setAnalysis(null);
+    setSelectedSurvey(survey); setLoading(true); setAnalysis(null); setSavedAnalysis(null); setAnalysisMode(null);
     setOpenCategories({}); setAllExpanded(false); setActiveTab('categories');
     if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
     try {
-      const res = await api.get(`/api/surveys/${survey.id}/results`);
-      setData(res.data);
+      const [resultsRes, analysisRes] = await Promise.all([
+        api.get(`/api/surveys/${survey.id}/results`),
+        api.get(`/api/surveys/${survey.id}/analysis`).catch(() => ({ data: { analysis: null } })),
+      ]);
+      setData(resultsRes.data);
+      if (analysisRes.data.analysis) setSavedAnalysis(analysisRes.data.analysis);
     } catch {
       setSelectedSurvey(null);
       setData(null);
@@ -420,7 +434,7 @@ export default function ResultsPage() {
 
   const analyzeWithAI = async () => {
     if (!data) return;
-    setAnalyzing(true); setAnalysis(null); setSentiment(null);
+    setAnalyzing(true); setAnalysis(null); setSentiment(null); setAnalysisMode(null);
     try {
       const scores: Record<string, string> = {};
       sortedCategories.forEach(([cat, subs]) => {
@@ -432,12 +446,78 @@ export default function ResultsPage() {
       }).sort((a: any, b: any) => parseFloat(a.score) - parseFloat(b.score));
       const res = await api.post('/api/analyze', { title: data.title, questions: questionScores, scores, responseRate, responded: data.responded, sentTo: data.sent_to });
       setAnalysis(res.data.analysis);
+      setAnalysisMode(res.data.mode || 'standard');
       if (res.data.sentiment) setSentiment({ label: res.data.sentiment, score: res.data.sentimentScore ?? 50 });
     } catch (e: any) {
       if (e?.response?.status === 403) setAnalysis('_upgrade_');
       else setAnalysis('Something went wrong. Try again.');
     } finally {
       setAnalyzing(false);
+    }
+  };
+
+  const saveAnalysis = async () => {
+    if (!analysis || !selectedSurvey) return;
+    setSavingAnalysis(true);
+    try {
+      const res = await api.post(`/api/surveys/${selectedSurvey.id}/analysis`, {
+        content: analysis,
+        mode: analysisMode,
+        responded: data?.responded,
+        sentTo: data?.sent_to,
+      });
+      setSavedAnalysis(res.data.analysis);
+    } catch {
+      // silent fail — user can retry
+    } finally {
+      setSavingAnalysis(false);
+    }
+  };
+
+  const copyAnalysis = () => {
+    const content = analysis || savedAnalysis?.content;
+    if (!content) return;
+    navigator.clipboard.writeText(content);
+    setAnalysisCopied(true);
+    setTimeout(() => setAnalysisCopied(false), 2000);
+  };
+
+  const sendAnalysisEmail = async () => {
+    const content = analysis || savedAnalysis?.content;
+    if (!content || !emailRecipients.trim() || !selectedSurvey) return;
+    setSendingEmail(true);
+    try {
+      const recipients = emailRecipients.split(',').map((e: string) => e.trim()).filter(Boolean);
+      await api.post(`/api/surveys/${selectedSurvey.id}/analysis/email`, {
+        content,
+        surveyTitle: data?.title || selectedSurvey.title,
+        recipients,
+      });
+      setShowEmailModal(false);
+      setEmailRecipients('');
+    } catch {
+      // silent fail
+    } finally {
+      setSendingEmail(false);
+    }
+  };
+
+  const sendAnalysisSlack = async () => {
+    const content = analysis || savedAnalysis?.content;
+    if (!content || !slackChannelId.trim() || !selectedSurvey) return;
+    setSendingSlack(true);
+    try {
+      await api.post(`/api/surveys/${selectedSurvey.id}/analysis/slack`, {
+        content,
+        surveyTitle: data?.title || selectedSurvey.title,
+        channelId: slackChannelId.trim(),
+      });
+      setShowSlackModal(false);
+      setSlackChannelId('');
+    } catch {
+      // silent fail
+    } finally {
+      setSendingSlack(false);
     }
   };
 
@@ -960,25 +1040,135 @@ ${categoriesHtml}
                         </div>
 
                         {/* AI ANALYSIS */}
-                        {analysis && analysis !== '_upgrade_' && (
-                          <div className="mb-5 bg-indigo-50 border border-indigo-100 rounded-lg p-4">
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
-                              <p className="text-xs font-semibold text-indigo-400 uppercase tracking-wide" style={{ margin: 0 }}>✦ AI Summary</p>
-                              {sentiment && (
-                                <span style={{
-                                  display: 'inline-flex', alignItems: 'center', gap: 5,
-                                  padding: '3px 10px', borderRadius: 99, fontSize: '0.72rem', fontWeight: 700,
-                                  background: sentiment.label === 'positive' ? '#DCFCE7' : sentiment.label === 'negative' ? '#FEE2E2' : '#FEF9C3',
-                                  color: sentiment.label === 'positive' ? '#15803D' : sentiment.label === 'negative' ? '#B91C1C' : '#A16207',
-                                }}>
-                                  {sentiment.label === 'positive' ? '😊' : sentiment.label === 'negative' ? '😟' : '😐'}
-                                  {' '}{sentiment.label.charAt(0).toUpperCase() + sentiment.label.slice(1)} sentiment · {sentiment.score}%
-                                </span>
-                              )}
+                        {(() => {
+                          const activeContent = analysis && analysis !== '_upgrade_' ? analysis : null;
+                          const displayContent = activeContent || savedAnalysis?.content || null;
+                          const isSaved = !activeContent && !!savedAnalysis;
+                          const modeBadge = (mode: string | null) => {
+                            if (!mode || mode === 'standard') return null;
+                            const map: Record<string, { label: string; bg: string; color: string }> = {
+                              low_sample: { label: 'Low sample', bg: '#FEF9C3', color: '#92400E' },
+                              high_performance: { label: 'High performance', bg: '#D1FAE5', color: '#065F46' },
+                              critical: { label: 'Critical', bg: '#FEE2E2', color: '#991B1B' },
+                            };
+                            const m = map[mode];
+                            if (!m) return null;
+                            return <span style={{ fontSize: '0.7rem', fontWeight: 700, padding: '2px 8px', borderRadius: 99, background: m.bg, color: m.color }}>{m.label}</span>;
+                          };
+                          if (!displayContent) return null;
+                          return (
+                            <div className="mb-5 bg-indigo-50 border border-indigo-100 rounded-xl p-4">
+                              {/* Header row */}
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                  <p className="text-xs font-semibold text-indigo-400 uppercase tracking-wide" style={{ margin: 0 }}>✦ AI Analysis</p>
+                                  {modeBadge(activeContent ? analysisMode : savedAnalysis?.mode || null)}
+                                </div>
+                                {isSaved && savedAnalysis && (
+                                  <span style={{ fontSize: '0.72rem', color: '#9CA3AF' }}>
+                                    Saved {new Date(savedAnalysis.created_at).toLocaleDateString()} by {savedAnalysis.created_by_name || 'you'}
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Content */}
+                              <div style={{ marginBottom: 14 }}>
+                                {displayContent.split('\n').filter((line: string) => line.trim()).map((line: string, i: number) => {
+                                  if (line.startsWith('**') && line.endsWith('**')) {
+                                    return <p key={i} style={{ fontWeight: 700, color: '#1E1B4B', fontSize: '0.82rem', margin: '10px 0 4px' }}>{line.replace(/\*\*/g, '')}</p>;
+                                  }
+                                  if (/^\*\*(.+)\*\*/.test(line)) {
+                                    return <p key={i} style={{ fontSize: '0.84rem', color: '#374151', margin: '2px 0' }} dangerouslySetInnerHTML={{ __html: line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>') }} />;
+                                  }
+                                  return <p key={i} className="text-sm text-gray-700" style={{ margin: '2px 0', lineHeight: 1.6 }}>{line}</p>;
+                                })}
+                              </div>
+
+                              {/* Action bar */}
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', borderTop: '1px solid #E0E7FF', paddingTop: 12 }}>
+                                {activeContent && (
+                                  <button
+                                    onClick={saveAnalysis}
+                                    disabled={savingAnalysis}
+                                    style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: '0.75rem', fontWeight: 600, padding: '5px 12px', borderRadius: 7, background: savingAnalysis ? '#E0E7FF' : '#4F46E5', color: 'white', border: 'none', cursor: savingAnalysis ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}
+                                  >
+                                    {savingAnalysis ? 'Saving...' : '💾 Save'}
+                                  </button>
+                                )}
+                                <button
+                                  onClick={copyAnalysis}
+                                  style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: '0.75rem', fontWeight: 600, padding: '5px 12px', borderRadius: 7, background: analysisCopied ? '#D1FAE5' : 'white', color: analysisCopied ? '#065F46' : '#374151', border: '1px solid #E0E7FF', cursor: 'pointer', fontFamily: 'inherit' }}
+                                >
+                                  {analysisCopied ? '✓ Copied' : '📋 Copy'}
+                                </button>
+                                <button
+                                  onClick={() => setShowEmailModal(true)}
+                                  style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: '0.75rem', fontWeight: 600, padding: '5px 12px', borderRadius: 7, background: 'white', color: '#374151', border: '1px solid #E0E7FF', cursor: 'pointer', fontFamily: 'inherit' }}
+                                >
+                                  ✉️ Email
+                                </button>
+                                <button
+                                  onClick={() => setShowSlackModal(true)}
+                                  style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: '0.75rem', fontWeight: 600, padding: '5px 12px', borderRadius: 7, background: 'white', color: '#374151', border: '1px solid #E0E7FF', cursor: 'pointer', fontFamily: 'inherit' }}
+                                >
+                                  💬 Slack
+                                </button>
+                                {activeContent && (
+                                  <button
+                                    onClick={analyzeWithAI}
+                                    style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: '0.75rem', fontWeight: 600, padding: '5px 12px', borderRadius: 7, background: 'white', color: '#6366F1', border: '1px solid #C7D2FE', cursor: 'pointer', fontFamily: 'inherit', marginLeft: 'auto' }}
+                                  >
+                                    ↺ Regenerate
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                            {analysis.split('\n').filter((line: string) => line.trim()).map((line: string, i: number) => (
-                              <p key={i} className="text-sm text-gray-700 mb-1">{line}</p>
-                            ))}
+                          );
+                        })()}
+
+                        {/* EMAIL MODAL */}
+                        {showEmailModal && (
+                          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+                            <div style={{ background: 'white', borderRadius: 16, padding: 28, width: '100%', maxWidth: 420, boxShadow: '0 20px 60px rgba(0,0,0,0.2)' }}>
+                              <h3 style={{ margin: '0 0 6px', fontSize: '1rem', fontWeight: 700, color: '#111827' }}>Send analysis by email</h3>
+                              <p style={{ margin: '0 0 16px', fontSize: '0.82rem', color: '#6B7280' }}>Separate multiple addresses with commas.</p>
+                              <input
+                                type="text"
+                                value={emailRecipients}
+                                onChange={(e) => setEmailRecipients(e.target.value)}
+                                placeholder="hr@company.com, ceo@company.com"
+                                style={{ width: '100%', padding: '10px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: '0.87rem', fontFamily: 'inherit', boxSizing: 'border-box', marginBottom: 16 }}
+                              />
+                              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                                <button onClick={() => setShowEmailModal(false)} style={{ padding: '8px 16px', borderRadius: 8, border: '1px solid #E5E7EB', background: 'white', fontSize: '0.85rem', cursor: 'pointer', fontFamily: 'inherit' }}>Cancel</button>
+                                <button onClick={sendAnalysisEmail} disabled={sendingEmail || !emailRecipients.trim()} style={{ padding: '8px 16px', borderRadius: 8, border: 'none', background: sendingEmail ? '#C7D2FE' : '#4F46E5', color: 'white', fontSize: '0.85rem', fontWeight: 600, cursor: sendingEmail ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>
+                                  {sendingEmail ? 'Sending...' : 'Send'}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* SLACK MODAL */}
+                        {showSlackModal && (
+                          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+                            <div style={{ background: 'white', borderRadius: 16, padding: 28, width: '100%', maxWidth: 420, boxShadow: '0 20px 60px rgba(0,0,0,0.2)' }}>
+                              <h3 style={{ margin: '0 0 6px', fontSize: '1rem', fontWeight: 700, color: '#111827' }}>Post to Slack</h3>
+                              <p style={{ margin: '0 0 16px', fontSize: '0.82rem', color: '#6B7280' }}>Enter the Slack channel ID (e.g. <code>C0123ABCDEF</code>).</p>
+                              <input
+                                type="text"
+                                value={slackChannelId}
+                                onChange={(e) => setSlackChannelId(e.target.value)}
+                                placeholder="C0123ABCDEF"
+                                style={{ width: '100%', padding: '10px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: '0.87rem', fontFamily: 'inherit', boxSizing: 'border-box', marginBottom: 16 }}
+                              />
+                              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                                <button onClick={() => setShowSlackModal(false)} style={{ padding: '8px 16px', borderRadius: 8, border: '1px solid #E5E7EB', background: 'white', fontSize: '0.85rem', cursor: 'pointer', fontFamily: 'inherit' }}>Cancel</button>
+                                <button onClick={sendAnalysisSlack} disabled={sendingSlack || !slackChannelId.trim()} style={{ padding: '8px 16px', borderRadius: 8, border: 'none', background: sendingSlack ? '#C7D2FE' : '#4F46E5', color: 'white', fontSize: '0.85rem', fontWeight: 600, cursor: sendingSlack ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>
+                                  {sendingSlack ? 'Posting...' : 'Post'}
+                                </button>
+                              </div>
+                            </div>
                           </div>
                         )}
 

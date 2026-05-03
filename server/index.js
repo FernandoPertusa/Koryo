@@ -2441,28 +2441,206 @@ receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_cr
   try {
     const { title, questions, scores, responseRate, responded, sentTo } = req.body;
 
-    const prompt = `You are an HR analyst. Analyze this employee survey and give exactly 3 short bullet points (max 20 words each) in English. Be direct and actionable.
+    const respondedNum = Number(responded) || 0;
+    const sentToNum = Number(sentTo) || 0;
+    const avgScore = Object.values(scores).length
+      ? Object.values(scores).reduce((sum, s) => sum + parseFloat(s), 0) / Object.values(scores).length
+      : 0;
 
-Survey: "${title}"
-Response rate: ${responseRate}% (${responded} of ${sentTo} people responded)
+    const criticalDimensions = ['Mental Wellbeing', 'Role-related stress', 'Non-discrimination', 'Taking sick days'];
+    const criticalFlags = questions.filter(q =>
+      parseFloat(q.score) < 5 && criticalDimensions.some(d => q.text?.toLowerCase().includes(d.toLowerCase()))
+    );
 
-Scores by category (out of 10):
+    let mode = 'standard';
+    if (respondedNum < 3) mode = 'low_sample';
+    else if (avgScore >= 8.5) mode = 'high_performance';
+    else if (avgScore < 4.5) mode = 'critical';
+
+    const topStrengths = [...questions].sort((a, b) => parseFloat(b.score) - parseFloat(a.score))
+      .filter(q => parseFloat(q.score) >= 7.5).slice(0, 3);
+    const bottomAreas = [...questions].sort((a, b) => parseFloat(a.score) - parseFloat(b.score)).slice(0, 3);
+
+    const systemPrompt = `You are an expert HR organizational psychologist analyzing employee survey data.
+Your job is to help HR managers take meaningful, human-centered action.
+You adapt your tone and depth based on the context provided.
+Never invent trends or problems that aren't supported by the data.
+If the sample is too small for statistical conclusions, say so clearly and focus on qualitative signals.
+Always write in the same language as the survey title.`;
+
+    const userPrompt = `Survey: "${title}"
+Analysis mode: ${mode}
+Responses: ${respondedNum} of ${sentToNum} employees responded (${responseRate}% response rate)
+${mode === 'low_sample' ? '⚠️ Low sample size — treat results as directional signals, not statistically significant findings.' : ''}
+${mode === 'high_performance' ? '✅ High performance context — scores are strong overall.' : ''}
+${mode === 'critical' ? '🚨 Critical context — overall scores are very low, urgent attention needed.' : ''}
+
+SCORES BY CATEGORY (out of 10):
 ${Object.entries(scores).map(([cat, score]) => `- ${cat}: ${score}`).join('\n')}
 
-Lowest scoring questions:
-${questions.slice(0, 3).map(q => `- ${q.text}: ${q.score}/10`).join('\n')}
+ALL QUESTION SCORES (sorted lowest first):
+${bottomAreas.map(q => `- "${q.text}": ${q.score}/10`).join('\n')}
 
-Respond with exactly 3 bullet points starting with •`;
+${topStrengths.length > 0 ? `TOP STRENGTHS (score ≥ 7.5):\n${topStrengths.map(q => `- "${q.text}": ${q.score}/10`).join('\n')}` : ''}
+
+${criticalFlags.length > 0 ? `⚠️ CRITICAL FLAGS (sensitive dimension with score < 5):\n${criticalFlags.map(q => `- "${q.text}": ${q.score}/10`).join('\n')}` : ''}
+
+Deliver a structured analysis with these sections:
+**Situation** (2–3 sentences: honest summary of overall results, acknowledge data limitations if low sample)
+**What's working** (1–2 specific strengths worth acknowledging — skip this section if no strengths above 7.5)
+**Priority actions** (2–3 concrete, specific steps tied to the lowest-scoring dimensions — each action should be something an HR manager can do next week)
+${criticalFlags.length > 0 ? '**⚠️ Urgent attention** (clear, direct flag about the sensitive dimension scores and recommended immediate steps)' : ''}
+
+Use plain language. Be direct. Avoid generic advice.`;
 
     const message = await anthropic.messages.create({
       model: 'claude-haiku-4-5-20251001',
-      max_tokens: 300,
-      messages: [{ role: 'user', content: prompt }],
+      max_tokens: 800,
+      system: systemPrompt,
+      messages: [{ role: 'user', content: userPrompt }],
     });
 
-    res.json({ analysis: message.content[0].text });
+    res.json({ analysis: message.content[0].text, mode });
   } catch (error) {
     console.error('AI analysis error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Save analysis result for a survey
+receiver.app.post('/api/surveys/:id/analysis', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    const { content, mode, responded, sentTo } = req.body;
+    if (!content) return res.status(400).json({ error: 'content required' });
+    const result = await pool.query(
+      `INSERT INTO survey_analyses (survey_id, workspace_id, content, mode, responded, sent_to, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+      [req.params.id, workspaceId, content, mode || 'standard', responded || null, sentTo || null, req.user.id]
+    );
+    res.json({ analysis: result.rows[0] });
+  } catch (error) {
+    console.error('Save analysis error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Get latest saved analysis for a survey
+receiver.app.get('/api/surveys/:id/analysis', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    const result = await pool.query(
+      `SELECT sa.*, u.name as created_by_name
+       FROM survey_analyses sa
+       LEFT JOIN users u ON u.id::text = sa.created_by::text AND u.workspace_id = $2
+       WHERE sa.survey_id = $1 AND sa.workspace_id = $2
+       ORDER BY sa.created_at DESC LIMIT 1`,
+      [req.params.id, workspaceId]
+    );
+    if (result.rows.length === 0) return res.json({ analysis: null });
+    res.json({ analysis: result.rows[0] });
+  } catch (error) {
+    console.error('Get analysis error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Send analysis by email
+receiver.app.post('/api/surveys/:id/analysis/email', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    const { content, surveyTitle, recipients } = req.body;
+    if (!content || !recipients?.length) return res.status(400).json({ error: 'content and recipients required' });
+
+    const htmlContent = content
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/^(#{1,3})\s+(.+)$/gm, (_, h, text) => `<h3 style="color:#111827;font-size:1rem;margin:20px 0 8px;">${text}</h3>`)
+      .replace(/^•\s+(.+)$/gm, '<li style="margin:6px 0;color:#374151;line-height:1.6;">$1</li>')
+      .replace(/(<li.*<\/li>)/gs, '<ul style="padding-left:20px;margin:8px 0;">$1</ul>')
+      .replace(/\n\n/g, '</p><p style="color:#374151;font-size:0.9rem;line-height:1.7;margin:0 0 12px;">')
+      .replace(/\n/g, '<br/>');
+
+    const appUrl = process.env.APP_URL || 'https://koryo.vercel.app';
+
+    await mailer.sendMail({
+      from: `"Koryo" <${process.env.GMAIL_USER}>`,
+      to: recipients.join(', '),
+      subject: `AI Analysis: ${surveyTitle}`,
+      html: `
+        <!DOCTYPE html>
+        <html>
+        <body style="margin:0;padding:0;background:#eeecfb;">
+        <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:560px;margin:0 auto;padding:40px 16px;">
+          <div style="text-align:center;margin-bottom:28px;">
+            <div style="display:inline-block;background:#111827;border-radius:12px;padding:10px 18px;">
+              <span style="color:#818CF8;font-size:1.15rem;font-weight:700;letter-spacing:-0.5px;">koryo</span>
+            </div>
+          </div>
+          <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
+            <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
+            <div style="padding:36px 32px 32px;">
+              <p style="color:#6B7280;font-size:0.78rem;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;margin:0 0 8px;">AI Analysis</p>
+              <h1 style="color:#111827;font-size:1.2rem;font-weight:700;margin:0 0 24px;">${surveyTitle}</h1>
+              <div style="background:#F8F7FF;border-radius:10px;padding:24px;border-left:3px solid #6366F1;">
+                <p style="color:#374151;font-size:0.9rem;line-height:1.7;margin:0 0 12px;">${htmlContent}</p>
+              </div>
+              <p style="color:#9CA3AF;font-size:0.78rem;margin:24px 0 0;text-align:center;">
+                Sent from <a href="${appUrl}" style="color:#6366F1;text-decoration:none;">Koryo</a>
+              </p>
+            </div>
+          </div>
+        </div>
+        </body>
+        </html>
+      `,
+    });
+
+    res.json({ sent: true });
+  } catch (error) {
+    console.error('Analysis email error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Send analysis to Slack
+receiver.app.post('/api/surveys/:id/analysis/slack', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    const { content, surveyTitle, channelId } = req.body;
+    if (!content || !channelId) return res.status(400).json({ error: 'content and channelId required' });
+
+    const botToken = await getBotToken(req.user.slack_team_id);
+    if (!botToken) return res.status(400).json({ error: 'No Slack bot token configured for this workspace' });
+
+    const slackText = content.replace(/\*\*(.+?)\*\*/g, '*$1*');
+
+    await app.client.chat.postMessage({
+      token: botToken,
+      channel: channelId,
+      text: `✦ AI Analysis: *${surveyTitle}*`,
+      blocks: [
+        {
+          type: 'header',
+          text: { type: 'plain_text', text: `✦ AI Analysis: ${surveyTitle}`, emoji: true },
+        },
+        {
+          type: 'section',
+          text: { type: 'mrkdwn', text: slackText },
+        },
+        {
+          type: 'context',
+          elements: [{ type: 'mrkdwn', text: `Sent from Koryo by <@${req.user.id}>` }],
+        },
+      ],
+    });
+
+    res.json({ sent: true });
+  } catch (error) {
+    console.error('Analysis Slack error:', error);
     res.status(500).json({ error: error.message });
   }
 });
@@ -3074,6 +3252,20 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         value       JSONB NOT NULL DEFAULT '{}',
         updated_at  TIMESTAMPTZ DEFAULT NOW(),
         PRIMARY KEY (user_id, workspace_id, key)
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS survey_analyses (
+        id           SERIAL PRIMARY KEY,
+        survey_id    INTEGER NOT NULL,
+        workspace_id VARCHAR(20) NOT NULL,
+        content      TEXT NOT NULL,
+        mode         VARCHAR(20) NOT NULL DEFAULT 'standard',
+        responded    INTEGER,
+        sent_to      INTEGER,
+        created_by   INTEGER,
+        created_at   TIMESTAMPTZ DEFAULT NOW()
       )
     `);
 
