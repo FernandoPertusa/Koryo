@@ -1168,13 +1168,19 @@ ${categoriesHtml}
                               {/* Content */}
                               <div style={{ marginBottom: 14 }}>
                                 {displayContent.split('\n').filter((line: string) => line.trim()).map((line: string, i: number) => {
-                                  if (line.startsWith('**') && line.endsWith('**')) {
-                                    return <p key={i} style={{ fontWeight: 700, color: '#1E1B4B', fontSize: '0.82rem', margin: '10px 0 4px' }}>{line.replace(/\*\*/g, '')}</p>;
+                                  // Section headers: **Title** alone on a line
+                                  if (/^\*\*[^*]+\*\*$/.test(line.trim())) {
+                                    return <p key={i} style={{ fontWeight: 700, color: '#1E1B4B', fontSize: '0.82rem', margin: '12px 0 4px', borderTop: i > 0 ? '1px solid #E0E7FF' : 'none', paddingTop: i > 0 ? 10 : 0 }}>{line.replace(/\*\*/g, '')}</p>;
                                   }
-                                  if (/^\*\*(.+)\*\*/.test(line)) {
-                                    return <p key={i} style={{ fontSize: '0.84rem', color: '#374151', margin: '2px 0' }} dangerouslySetInnerHTML={{ __html: line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>') }} />;
+                                  // Bullet points
+                                  if (line.trim().startsWith('•') || line.trim().startsWith('-')) {
+                                    return <p key={i} style={{ fontSize: '0.84rem', color: '#374151', margin: '3px 0', paddingLeft: 14, lineHeight: 1.6 }} dangerouslySetInnerHTML={{ __html: line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>') }} />;
                                   }
-                                  return <p key={i} className="text-sm text-gray-700" style={{ margin: '2px 0', lineHeight: 1.6 }}>{line}</p>;
+                                  // Inline bold
+                                  if (/\*\*(.+?)\*\*/.test(line)) {
+                                    return <p key={i} style={{ fontSize: '0.84rem', color: '#374151', margin: '3px 0', lineHeight: 1.6 }} dangerouslySetInnerHTML={{ __html: line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>') }} />;
+                                  }
+                                  return <p key={i} className="text-sm text-gray-700" style={{ margin: '3px 0', lineHeight: 1.6 }}>{line}</p>;
                                 })}
                               </div>
 
@@ -1233,14 +1239,19 @@ ${categoriesHtml}
                                       <div className="mb-4">
                                         <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Groups</p>
                                         <div className="divide-y border rounded-lg">
-                                          {emailGroups.map((g: any) => (
-                                            <label key={g.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
-                                              <input type="checkbox" className="accent-indigo-600"
-                                                onChange={() => toggleEmailUser(g.id, g.member_ids || [])} />
-                                              <span className="text-gray-700 text-sm font-medium">{g.name}</span>
-                                              <span className="text-gray-400 text-xs">{g.member_ids?.length} members</span>
-                                            </label>
-                                          ))}
+                                          {emailGroups.map((g: any) => {
+                                              const groupMemberIds = (g.member_ids || []).filter((mid: string) => emailUsers.some((u: any) => u.id === mid));
+                                              const allChecked = groupMemberIds.length > 0 && groupMemberIds.every((mid: string) => emailSelectedUserIds.includes(mid));
+                                              return (
+                                                <label key={g.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
+                                                  <input type="checkbox" className="accent-indigo-600"
+                                                    checked={allChecked}
+                                                    onChange={() => toggleEmailUser(g.id, g.member_ids || [])} />
+                                                  <span className="text-gray-700 text-sm font-medium">{g.name}</span>
+                                                  <span className="text-gray-400 text-xs">{g.member_ids?.length} members</span>
+                                                </label>
+                                              );
+                                            })}
                                         </div>
                                       </div>
                                     )}
@@ -1316,14 +1327,19 @@ ${categoriesHtml}
                                       <div className="mb-4">
                                         <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Groups</p>
                                         <div className="divide-y border rounded-lg">
-                                          {slackData.groups.map((g: any) => (
-                                            <label key={g.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
-                                              <input type="checkbox" className="accent-indigo-600"
-                                                onChange={() => toggleSlack(g.id, g.member_ids || [])} />
-                                              <span className="text-gray-700 text-sm font-medium">{g.name}</span>
-                                              <span className="text-gray-400 text-xs">{g.member_ids?.length} members</span>
-                                            </label>
-                                          ))}
+                                          {slackData.groups.map((g: any) => {
+                                              const memberIds = g.member_ids || [];
+                                              const allChecked = memberIds.length > 0 && memberIds.every((mid: string) => slackSelectedIds.includes(mid));
+                                              return (
+                                                <label key={g.id} className="flex items-center gap-3 px-3 py-2 hover:bg-blue-50 cursor-pointer">
+                                                  <input type="checkbox" className="accent-indigo-600"
+                                                    checked={allChecked}
+                                                    onChange={() => toggleSlack(g.id, memberIds)} />
+                                                  <span className="text-gray-700 text-sm font-medium">{g.name}</span>
+                                                  <span className="text-gray-400 text-xs">{memberIds.length} members</span>
+                                                </label>
+                                              );
+                                            })}
                                         </div>
                                       </div>
                                     )}

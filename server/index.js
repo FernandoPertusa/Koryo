@@ -760,7 +760,7 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
   }
 });
 
-receiver.app.get('/api/users', requireAuth, requireRole('hr_admin'), async (req, res) => {
+receiver.app.get('/api/users', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
@@ -1704,7 +1704,7 @@ app.view(/^survey_confirm_/, async ({ ack, view, body, client }) => {
   console.log(`Survey ${surveyId} completed by ${userId}: ${JSON.stringify(currentAnswers)}`);
 });
 
-receiver.app.get("/api/groups", requireAuth, requireRole('hr_admin'), async (req, res) => {
+receiver.app.get("/api/groups", requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
@@ -2447,9 +2447,9 @@ receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_cr
       ? Object.values(scores).reduce((sum, s) => sum + parseFloat(s), 0) / Object.values(scores).length
       : 0;
 
-    const criticalDimensions = ['Mental Wellbeing', 'Role-related stress', 'Non-discrimination', 'Taking sick days'];
+    const criticalKeywords = ['mental health', 'stress', 'discriminat', 'sick', 'unwell', 'wellbeing', 'harass', 'burnout'];
     const criticalFlags = questions.filter(q =>
-      parseFloat(q.score) < 5 && criticalDimensions.some(d => q.text?.toLowerCase().includes(d.toLowerCase()))
+      parseFloat(q.score) < 5 && criticalKeywords.some(k => q.text?.toLowerCase().includes(k))
     );
 
     let mode = 'standard';
@@ -2568,7 +2568,7 @@ receiver.app.post('/api/surveys/:id/analysis/email', requireAuth, requireRole('h
     await mailer.sendMail({
       from: `"Koryo" <${process.env.GMAIL_USER}>`,
       to: recipients.join(', '),
-      subject: `AI Analysis: ${surveyTitle}`,
+      subject: `Survey results: ${surveyTitle}`,
       html: `
         <!DOCTYPE html>
         <html>
@@ -2582,10 +2582,10 @@ receiver.app.post('/api/surveys/:id/analysis/email', requireAuth, requireRole('h
           <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
             <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
             <div style="padding:36px 32px 32px;">
-              <p style="color:#6B7280;font-size:0.78rem;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;margin:0 0 8px;">AI Analysis</p>
+              <p style="color:#6B7280;font-size:0.78rem;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;margin:0 0 8px;">Survey Results</p>
               <h1 style="color:#111827;font-size:1.2rem;font-weight:700;margin:0 0 24px;">${surveyTitle}</h1>
               <div style="background:#F8F7FF;border-radius:10px;padding:24px;border-left:3px solid #6366F1;">
-                <p style="color:#374151;font-size:0.9rem;line-height:1.7;margin:0 0 12px;">${htmlContent}</p>
+                <p style="color:#374151;font-size:0.9rem;line-height:1.7;margin:0 0 12px;white-space:pre-line;">${htmlContent}</p>
               </div>
               <p style="color:#9CA3AF;font-size:0.78rem;margin:24px 0 0;text-align:center;">
                 Sent from <a href="${appUrl}" style="color:#6366F1;text-decoration:none;">Koryo</a>
@@ -2619,7 +2619,7 @@ receiver.app.post('/api/surveys/:id/analysis/slack', requireAuth, requireRole('h
     // Resolve all targets: direct channel/user IDs pass through as-is
     const targetIds = [...new Set(channelIds)];
 
-    const slackText = content.replace(/\*\*(.+?)\*\*/g, '*$1*');
+    const slackText = content.replace(/\*\*(.+?)\*\*/g, '*$1*').slice(0, 2900);
 
     await Promise.all(targetIds.map(target =>
       app.client.chat.postMessage({
