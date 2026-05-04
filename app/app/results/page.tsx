@@ -51,9 +51,16 @@ export default function ResultsPage() {
   const [showEmailModal, setShowEmailModal] = useState(false);
   const [showSlackModal, setShowSlackModal] = useState(false);
   const [emailRecipients, setEmailRecipients] = useState('');
+  const [emailMessage, setEmailMessage] = useState('');
   const [slackChannelId, setSlackChannelId] = useState('');
+  const [slackMessage, setSlackMessage] = useState('');
+  const [slackRecipients, setSlackRecipients] = useState<{ channels: any[]; users: any[]; groups: any[] } | null>(null);
+  const [loadingSlackRecipients, setLoadingSlackRecipients] = useState(false);
+  const [slackSearch, setSlackSearch] = useState('');
   const [sendingEmail, setSendingEmail] = useState(false);
   const [sendingSlack, setSendingSlack] = useState(false);
+  const [emailSent, setEmailSent] = useState(false);
+  const [slackSent, setSlackSent] = useState(false);
   const [sentiment, setSentiment] = useState<{ label: string; score: number } | null>(null);
   const [trends, setTrends] = useState<any>(null);
   const [loadingTrends, setLoadingTrends] = useState(false);
@@ -482,19 +489,57 @@ export default function ResultsPage() {
     setTimeout(() => setAnalysisCopied(false), 2000);
   };
 
+  const buildShareMessage = () => {
+    if (!data || !selectedSurvey) return '';
+    const title = data.title || selectedSurvey.title;
+    const rate = responseRate;
+    const responded = data.responded;
+    const sentTo = data.sent_to;
+    const overallScore = globalScore ? globalScore.toFixed(1) : '—';
+    const categoryLines = sortedCategories.map(([cat, subs]: any) => {
+      const s = avg(Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores)));
+      return `• ${cat}: ${s.toFixed(1)}/10`;
+    }).join('\n');
+    return `📊 Survey results: ${title}\n\nResponse rate: ${rate}% (${responded} of ${sentTo} employees responded)\nOverall score: ${overallScore}/10\n\nScores by category:\n${categoryLines}`;
+  };
+
+  const openEmailModal = () => {
+    setEmailMessage(buildShareMessage());
+    setEmailSent(false);
+    setShowEmailModal(true);
+  };
+
+  const openSlackModal = async () => {
+    setSlackMessage(buildShareMessage());
+    setSlackSent(false);
+    setSlackSearch('');
+    setSlackChannelId('');
+    setShowSlackModal(true);
+    if (!slackRecipients) {
+      setLoadingSlackRecipients(true);
+      try {
+        const res = await api.get('/api/slack/recipients');
+        setSlackRecipients(res.data);
+      } catch {
+        setSlackRecipients({ channels: [], users: [], groups: [] });
+      } finally {
+        setLoadingSlackRecipients(false);
+      }
+    }
+  };
+
   const sendAnalysisEmail = async () => {
-    const content = analysis || savedAnalysis?.content;
-    if (!content || !emailRecipients.trim() || !selectedSurvey) return;
+    if (!emailRecipients.trim() || !selectedSurvey) return;
     setSendingEmail(true);
     try {
       const recipients = emailRecipients.split(',').map((e: string) => e.trim()).filter(Boolean);
       await api.post(`/api/surveys/${selectedSurvey.id}/analysis/email`, {
-        content,
+        content: emailMessage,
         surveyTitle: data?.title || selectedSurvey.title,
         recipients,
       });
-      setShowEmailModal(false);
-      setEmailRecipients('');
+      setEmailSent(true);
+      setTimeout(() => { setShowEmailModal(false); setEmailSent(false); setEmailRecipients(''); }, 1500);
     } catch {
       // silent fail
     } finally {
@@ -503,17 +548,16 @@ export default function ResultsPage() {
   };
 
   const sendAnalysisSlack = async () => {
-    const content = analysis || savedAnalysis?.content;
-    if (!content || !slackChannelId.trim() || !selectedSurvey) return;
+    if (!slackChannelId || !selectedSurvey) return;
     setSendingSlack(true);
     try {
       await api.post(`/api/surveys/${selectedSurvey.id}/analysis/slack`, {
-        content,
+        content: slackMessage,
         surveyTitle: data?.title || selectedSurvey.title,
-        channelId: slackChannelId.trim(),
+        channelId: slackChannelId,
       });
-      setShowSlackModal(false);
-      setSlackChannelId('');
+      setSlackSent(true);
+      setTimeout(() => { setShowSlackModal(false); setSlackSent(false); setSlackChannelId(''); }, 1500);
     } catch {
       // silent fail
     } finally {
@@ -1102,25 +1146,17 @@ ${categoriesHtml}
                                   {analysisCopied ? '✓ Copied' : '📋 Copy'}
                                 </button>
                                 <button
-                                  onClick={() => setShowEmailModal(true)}
+                                  onClick={openEmailModal}
                                   style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: '0.75rem', fontWeight: 600, padding: '5px 12px', borderRadius: 7, background: 'white', color: '#374151', border: '1px solid #E0E7FF', cursor: 'pointer', fontFamily: 'inherit' }}
                                 >
                                   ✉️ Email
                                 </button>
                                 <button
-                                  onClick={() => setShowSlackModal(true)}
+                                  onClick={openSlackModal}
                                   style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: '0.75rem', fontWeight: 600, padding: '5px 12px', borderRadius: 7, background: 'white', color: '#374151', border: '1px solid #E0E7FF', cursor: 'pointer', fontFamily: 'inherit' }}
                                 >
                                   💬 Slack
                                 </button>
-                                {activeContent && (
-                                  <button
-                                    onClick={analyzeWithAI}
-                                    style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: '0.75rem', fontWeight: 600, padding: '5px 12px', borderRadius: 7, background: 'white', color: '#6366F1', border: '1px solid #C7D2FE', cursor: 'pointer', fontFamily: 'inherit', marginLeft: 'auto' }}
-                                  >
-                                    ↺ Regenerate
-                                  </button>
-                                )}
                               </div>
                             </div>
                           );
@@ -1128,21 +1164,32 @@ ${categoriesHtml}
 
                         {/* EMAIL MODAL */}
                         {showEmailModal && (
-                          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-                            <div style={{ background: 'white', borderRadius: 16, padding: 28, width: '100%', maxWidth: 420, boxShadow: '0 20px 60px rgba(0,0,0,0.2)' }}>
-                              <h3 style={{ margin: '0 0 6px', fontSize: '1rem', fontWeight: 700, color: '#111827' }}>Send analysis by email</h3>
-                              <p style={{ margin: '0 0 16px', fontSize: '0.82rem', color: '#6B7280' }}>Separate multiple addresses with commas.</p>
-                              <input
-                                type="text"
-                                value={emailRecipients}
-                                onChange={(e) => setEmailRecipients(e.target.value)}
-                                placeholder="hr@company.com, ceo@company.com"
-                                style={{ width: '100%', padding: '10px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: '0.87rem', fontFamily: 'inherit', boxSizing: 'border-box', marginBottom: 16 }}
-                              />
-                              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                                <button onClick={() => setShowEmailModal(false)} style={{ padding: '8px 16px', borderRadius: 8, border: '1px solid #E5E7EB', background: 'white', fontSize: '0.85rem', cursor: 'pointer', fontFamily: 'inherit' }}>Cancel</button>
-                                <button onClick={sendAnalysisEmail} disabled={sendingEmail || !emailRecipients.trim()} style={{ padding: '8px 16px', borderRadius: 8, border: 'none', background: sendingEmail ? '#C7D2FE' : '#4F46E5', color: 'white', fontSize: '0.85rem', fontWeight: 600, cursor: sendingEmail ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>
-                                  {sendingEmail ? 'Sending...' : 'Send'}
+                          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+                            <div style={{ background: 'white', borderRadius: 16, width: '100%', maxWidth: 520, boxShadow: '0 20px 60px rgba(0,0,0,0.2)', overflow: 'hidden' }}>
+                              <div style={{ padding: '20px 24px 16px', borderBottom: '1px solid #F3F4F6' }}>
+                                <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: '#111827' }}>✉️ Send by email</h3>
+                              </div>
+                              <div style={{ padding: '20px 24px' }}>
+                                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#6B7280', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Recipients</label>
+                                <input
+                                  type="text"
+                                  value={emailRecipients}
+                                  onChange={(e) => setEmailRecipients(e.target.value)}
+                                  placeholder="hr@company.com, ceo@company.com"
+                                  style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: '0.87rem', fontFamily: 'inherit', boxSizing: 'border-box', marginBottom: 16 }}
+                                />
+                                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#6B7280', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Message</label>
+                                <textarea
+                                  value={emailMessage}
+                                  onChange={(e) => setEmailMessage(e.target.value)}
+                                  rows={8}
+                                  style={{ width: '100%', padding: '10px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: '0.85rem', fontFamily: 'inherit', boxSizing: 'border-box', resize: 'vertical', lineHeight: 1.6, color: '#374151' }}
+                                />
+                              </div>
+                              <div style={{ padding: '12px 24px 20px', display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                                <button onClick={() => setShowEmailModal(false)} style={{ padding: '8px 16px', borderRadius: 8, border: '1px solid #E5E7EB', background: 'white', fontSize: '0.85rem', cursor: 'pointer', fontFamily: 'inherit', color: '#374151' }}>Cancel</button>
+                                <button onClick={sendAnalysisEmail} disabled={sendingEmail || emailSent || !emailRecipients.trim()} style={{ padding: '8px 20px', borderRadius: 8, border: 'none', background: emailSent ? '#D1FAE5' : sendingEmail ? '#C7D2FE' : '#4F46E5', color: emailSent ? '#065F46' : 'white', fontSize: '0.85rem', fontWeight: 600, cursor: (sendingEmail || emailSent) ? 'default' : 'pointer', fontFamily: 'inherit', transition: 'background 0.2s' }}>
+                                  {emailSent ? '✓ Sent' : sendingEmail ? 'Sending...' : 'Send'}
                                 </button>
                               </div>
                             </div>
@@ -1151,21 +1198,60 @@ ${categoriesHtml}
 
                         {/* SLACK MODAL */}
                         {showSlackModal && (
-                          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-                            <div style={{ background: 'white', borderRadius: 16, padding: 28, width: '100%', maxWidth: 420, boxShadow: '0 20px 60px rgba(0,0,0,0.2)' }}>
-                              <h3 style={{ margin: '0 0 6px', fontSize: '1rem', fontWeight: 700, color: '#111827' }}>Post to Slack</h3>
-                              <p style={{ margin: '0 0 16px', fontSize: '0.82rem', color: '#6B7280' }}>Enter the Slack channel ID (e.g. <code>C0123ABCDEF</code>).</p>
-                              <input
-                                type="text"
-                                value={slackChannelId}
-                                onChange={(e) => setSlackChannelId(e.target.value)}
-                                placeholder="C0123ABCDEF"
-                                style={{ width: '100%', padding: '10px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: '0.87rem', fontFamily: 'inherit', boxSizing: 'border-box', marginBottom: 16 }}
-                              />
-                              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                                <button onClick={() => setShowSlackModal(false)} style={{ padding: '8px 16px', borderRadius: 8, border: '1px solid #E5E7EB', background: 'white', fontSize: '0.85rem', cursor: 'pointer', fontFamily: 'inherit' }}>Cancel</button>
-                                <button onClick={sendAnalysisSlack} disabled={sendingSlack || !slackChannelId.trim()} style={{ padding: '8px 16px', borderRadius: 8, border: 'none', background: sendingSlack ? '#C7D2FE' : '#4F46E5', color: 'white', fontSize: '0.85rem', fontWeight: 600, cursor: sendingSlack ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>
-                                  {sendingSlack ? 'Posting...' : 'Post'}
+                          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+                            <div style={{ background: 'white', borderRadius: 16, width: '100%', maxWidth: 560, boxShadow: '0 20px 60px rgba(0,0,0,0.2)', overflow: 'hidden', display: 'flex', flexDirection: 'column', maxHeight: '90vh' }}>
+                              <div style={{ padding: '20px 24px 16px', borderBottom: '1px solid #F3F4F6', flexShrink: 0 }}>
+                                <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: '#111827' }}>💬 Post to Slack</h3>
+                              </div>
+                              <div style={{ padding: '20px 24px', overflowY: 'auto', flex: 1 }}>
+                                {/* Recipient selector */}
+                                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#6B7280', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Send to</label>
+                                <input
+                                  type="text"
+                                  value={slackSearch}
+                                  onChange={(e) => setSlackSearch(e.target.value)}
+                                  placeholder="Search channels, groups, or people..."
+                                  style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: '0.87rem', fontFamily: 'inherit', boxSizing: 'border-box', marginBottom: 8 }}
+                                />
+                                {loadingSlackRecipients ? (
+                                  <p style={{ fontSize: '0.82rem', color: '#9CA3AF', padding: '8px 0' }}>Loading...</p>
+                                ) : slackRecipients ? (() => {
+                                  const q = slackSearch.toLowerCase();
+                                  const allItems = [
+                                    ...slackRecipients.channels.filter(c => c.name.toLowerCase().includes(q)).map(c => ({ ...c, label: `${c.icon} #${c.name}` })),
+                                    ...slackRecipients.groups.filter(g => g.name.toLowerCase().includes(q)).map(g => ({ ...g, label: `${g.icon} ${g.name}` })),
+                                    ...slackRecipients.users.filter(u => u.name.toLowerCase().includes(q)).map(u => ({ ...u, label: `${u.icon} ${u.name}` })),
+                                  ];
+                                  return (
+                                    <div style={{ maxHeight: 180, overflowY: 'auto', border: '1px solid #E5E7EB', borderRadius: 8, marginBottom: 16 }}>
+                                      {allItems.length === 0 ? (
+                                        <p style={{ padding: '12px 16px', margin: 0, fontSize: '0.82rem', color: '#9CA3AF' }}>No results</p>
+                                      ) : allItems.map(item => (
+                                        <button
+                                          key={item.id}
+                                          onClick={() => { setSlackChannelId(item.id); setSlackSearch(item.label.replace(/^[^\w]+/, '')); }}
+                                          style={{ display: 'block', width: '100%', textAlign: 'left', padding: '9px 14px', border: 'none', background: slackChannelId === item.id ? '#EEF2FF' : 'white', color: slackChannelId === item.id ? '#4F46E5' : '#374151', fontSize: '0.85rem', cursor: 'pointer', fontFamily: 'inherit', borderBottom: '1px solid #F9FAFB' }}
+                                        >
+                                          {item.label}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  );
+                                })() : null}
+
+                                {/* Message preview */}
+                                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#6B7280', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Message</label>
+                                <textarea
+                                  value={slackMessage}
+                                  onChange={(e) => setSlackMessage(e.target.value)}
+                                  rows={8}
+                                  style={{ width: '100%', padding: '10px 12px', borderRadius: 8, border: '1px solid #E5E7EB', fontSize: '0.85rem', fontFamily: 'inherit', boxSizing: 'border-box', resize: 'vertical', lineHeight: 1.6, color: '#374151' }}
+                                />
+                              </div>
+                              <div style={{ padding: '12px 24px 20px', display: 'flex', gap: 8, justifyContent: 'flex-end', borderTop: '1px solid #F3F4F6', flexShrink: 0 }}>
+                                <button onClick={() => setShowSlackModal(false)} style={{ padding: '8px 16px', borderRadius: 8, border: '1px solid #E5E7EB', background: 'white', fontSize: '0.85rem', cursor: 'pointer', fontFamily: 'inherit', color: '#374151' }}>Cancel</button>
+                                <button onClick={sendAnalysisSlack} disabled={sendingSlack || slackSent || !slackChannelId} style={{ padding: '8px 20px', borderRadius: 8, border: 'none', background: slackSent ? '#D1FAE5' : sendingSlack ? '#C7D2FE' : '#4F46E5', color: slackSent ? '#065F46' : 'white', fontSize: '0.85rem', fontWeight: 600, cursor: (sendingSlack || slackSent) ? 'default' : 'pointer', fontFamily: 'inherit', transition: 'background 0.2s' }}>
+                                  {slackSent ? '✓ Posted' : sendingSlack ? 'Posting...' : 'Post'}
                                 </button>
                               </div>
                             </div>

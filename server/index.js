@@ -2616,31 +2616,72 @@ receiver.app.post('/api/surveys/:id/analysis/slack', requireAuth, requireRole('h
     const botToken = await getBotToken(req.user.slack_team_id);
     if (!botToken) return res.status(400).json({ error: 'No Slack bot token configured for this workspace' });
 
+    // Resolve koryo_group recipients to individual Slack user DMs
+    let targetIds = [];
+    if (channelId.startsWith('koryo_group_')) {
+      const groupId = channelId.replace('koryo_group_', '');
+      const groupRes = await pool.query('SELECT member_ids FROM groups WHERE id = $1 AND workspace_id = $2', [groupId, workspaceId]);
+      targetIds = groupRes.rows[0]?.member_ids || [];
+    } else {
+      targetIds = [channelId];
+    }
+
     const slackText = content.replace(/\*\*(.+?)\*\*/g, '*$1*');
 
-    await app.client.chat.postMessage({
-      token: botToken,
-      channel: channelId,
-      text: `✦ AI Analysis: *${surveyTitle}*`,
-      blocks: [
-        {
-          type: 'header',
-          text: { type: 'plain_text', text: `✦ AI Analysis: ${surveyTitle}`, emoji: true },
-        },
-        {
-          type: 'section',
-          text: { type: 'mrkdwn', text: slackText },
-        },
-        {
-          type: 'context',
-          elements: [{ type: 'mrkdwn', text: `Sent from Koryo by <@${req.user.id}>` }],
-        },
-      ],
-    });
+    await Promise.all(targetIds.map(target =>
+      app.client.chat.postMessage({
+        token: botToken,
+        channel: target,
+        text: `📊 Survey update: *${surveyTitle}*`,
+        blocks: [
+          {
+            type: 'section',
+            text: { type: 'mrkdwn', text: slackText },
+          },
+          {
+            type: 'context',
+            elements: [{ type: 'mrkdwn', text: `Sent from Koryo by <@${req.user.id}>` }],
+          },
+        ],
+      })
+    ));
 
     res.json({ sent: true });
   } catch (error) {
     console.error('Analysis Slack error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Fetch Slack recipients: channels, Koryo groups, and Slack users
+receiver.app.get('/api/slack/recipients', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+  try {
+    const workspaceId = req.workspaceId;
+    if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
+
+    const botToken = await getBotToken(req.user.slack_team_id);
+    if (!botToken) return res.status(400).json({ error: 'No Slack bot token configured' });
+
+    const [channelsRes, usersRes, groupsRes] = await Promise.all([
+      app.client.conversations.list({ token: botToken, types: 'public_channel,private_channel', limit: 200, exclude_archived: true }),
+      app.client.users.list({ token: botToken, limit: 200 }),
+      pool.query('SELECT id, name FROM groups WHERE workspace_id = $1 ORDER BY name', [workspaceId]),
+    ]);
+
+    const channels = (channelsRes.channels || [])
+      .filter(c => !c.is_archived)
+      .map(c => ({ id: c.id, name: c.name, type: 'channel', icon: c.is_private ? '🔒' : '#' }));
+
+    const users = (usersRes.members || [])
+      .filter(u => !u.is_bot && !u.deleted && u.id !== 'USLACKBOT' && u.name !== 'slackbot')
+      .map(u => ({ id: u.id, name: u.real_name || u.name, type: 'user', icon: '👤' }));
+
+    const groups = (groupsRes.rows || [])
+      .map(g => ({ id: `koryo_group_${g.id}`, name: g.name, type: 'koryo_group', icon: '👥' }));
+
+    res.json({ channels, users, groups });
+  } catch (error) {
+    console.error('Slack recipients error:', error);
     res.status(500).json({ error: error.message });
   }
 });
@@ -3264,10 +3305,13 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         mode         VARCHAR(20) NOT NULL DEFAULT 'standard',
         responded    INTEGER,
         sent_to      INTEGER,
-        created_by   INTEGER,
+        created_by   TEXT,
         created_at   TIMESTAMPTZ DEFAULT NOW()
       )
     `);
+    await pool.query(`
+      ALTER TABLE survey_analyses ALTER COLUMN created_by TYPE TEXT USING created_by::text
+    `).catch(() => {});
 
     await app.start(process.env.PORT || 3001);
     console.log('⚡️ Koryo bot corriendo en el puerto 3001');
