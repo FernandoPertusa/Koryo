@@ -2610,21 +2610,14 @@ receiver.app.post('/api/surveys/:id/analysis/slack', requireAuth, requireRole('h
   try {
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
-    const { content, surveyTitle, channelId } = req.body;
-    if (!content || !channelId) return res.status(400).json({ error: 'content and channelId required' });
+    const { content, surveyTitle, channelIds } = req.body;
+    if (!content || !channelIds?.length) return res.status(400).json({ error: 'content and channelIds required' });
 
     const botToken = await getBotToken(req.user.slack_team_id);
     if (!botToken) return res.status(400).json({ error: 'No Slack bot token configured for this workspace' });
 
-    // Resolve koryo_group recipients to individual Slack user DMs
-    let targetIds = [];
-    if (channelId.startsWith('koryo_group_')) {
-      const groupId = channelId.replace('koryo_group_', '');
-      const groupRes = await pool.query('SELECT member_ids FROM groups WHERE id = $1 AND workspace_id = $2', [groupId, workspaceId]);
-      targetIds = groupRes.rows[0]?.member_ids || [];
-    } else {
-      targetIds = [channelId];
-    }
+    // Resolve all targets: direct channel/user IDs pass through as-is
+    const targetIds = [...new Set(channelIds)];
 
     const slackText = content.replace(/\*\*(.+?)\*\*/g, '*$1*');
 
