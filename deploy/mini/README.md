@@ -25,9 +25,11 @@ Edit `.env`:
 - `POSTGRES_PASSWORD` — anything; Postgres only runs inside this Docker network.
 - `JWT_SECRET` — anything long and random (`openssl rand -hex 32`). Also used to derive the
   encryption key for Slack bot tokens at rest, so don't change it after you have real data.
-- `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_APP_URL` / `APP_URL` / `ALLOWED_ORIGIN` — the URL(s) this
-  deployment will actually be reached at. If you're not using Tailscale, this is
-  `http://<this-machine's-IP-or-domain>:<port>`.
+- `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_APP_URL` / `APP_URL` / `ALLOWED_ORIGIN` — the one URL this
+  deployment will actually be reached at, with no port. If you're not using Tailscale, this is
+  `http://<this-machine's-IP-or-domain>`. Use a bare host on the standard HTTPS port (443): some
+  networks silently block outbound traffic to non-standard ports, which just looks like the app
+  never finishes loading for anyone on them.
 - `SLACK_*` — from your Slack App's "Basic Information" and "OAuth & Permissions" pages, if
   you're using Slack. Leave blank to skip Slack entirely.
 - `SMTP_*` — any mailbox (Gmail with an app password, your own hosting provider, etc.). Needed
@@ -53,23 +55,29 @@ imports its members and switches survey delivery to Slack DMs for anyone who wan
 
 ## Exposing it beyond localhost
 
-With Tailscale installed and logged in on this machine:
+With Tailscale installed and logged in on this machine, serve both the frontend and the backend
+on the same standard HTTPS port (443), routed by path — one URL, no ports to remember or get
+blocked by a restrictive network:
 
 ```bash
-sudo tailscale serve --bg --https=9443 3000   # frontend — reachable from your tailnet
-sudo tailscale serve --bg --https=10000 3001  # backend — reachable from your tailnet
+sudo tailscale serve --bg --https=443 --set-path=/api http://127.0.0.1:3001  # backend
+sudo tailscale serve --bg --https=443 --set-path=/    http://127.0.0.1:3000  # frontend
 ```
 
-To make either of those reachable from the public internet (e.g. to share a demo link), swap
-`serve` for `funnel`:
+This makes it reachable from your tailnet only. To make it reachable from the public internet
+(e.g. to share a demo link), swap `serve` for `funnel` (reusing the same paths you just set):
 
 ```bash
-sudo tailscale funnel --bg --https=9443 3000
+sudo tailscale funnel --bg --https=443 --set-path=/ http://127.0.0.1:3000
 ```
 
 Funnel needs to be enabled once for your Tailscale account (see the "Funnel" section of the
 Tailscale admin console if the command errors asking for it). Treat a Funnel'd instance as a
 public demo, not production: anyone can sign up and create a company.
+
+Tailscale's path-mounted proxy strips the `/api` prefix before forwarding to the backend — the
+backend restores it (see the comment above the matching middleware in `server/index.js`), so
+don't remove that without also changing how this is exposed.
 
 ## Updating
 

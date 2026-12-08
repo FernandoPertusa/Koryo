@@ -154,6 +154,16 @@ receiver.app.use((req, res, next) => {
   next();
 });
 
+// Tailscale Serve/Funnel's path-mounted proxy (used to share one host:443 between this API and
+// the frontend) strips the /api prefix it mounts on before forwarding. Every real route here is
+// under /api except /health, so put it back when it's missing.
+receiver.app.use((req, res, next) => {
+  if (req.url !== '/health' && !req.url.startsWith('/api/')) {
+    req.url = '/api' + req.url;
+  }
+  next();
+});
+
 receiver.app.get('/health', (req, res) => {
   res.json({ status: 'ok' });
 });

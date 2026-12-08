@@ -4,7 +4,7 @@ Koryo is an employee engagement platform for small teams. HR admins create and s
 surveys from a web dashboard; employees receive them as Slack DMs (or email) and respond using a
 short, native survey UI — no external links, no survey fatigue.
 
-**Try the self-hosted demo:** [claudia-bot.tail2b4d3d.ts.net:9443](https://claudia-bot.tail2b4d3d.ts.net:9443) —
+**Try the self-hosted demo:** [claudia-bot.tail2b4d3d.ts.net](https://claudia-bot.tail2b4d3d.ts.net) —
 sign up and create your own company, no Slack required. This is a demo instance (see
 [Self-hosting](#self-hosting) below) — don't put real company data in it.
 
