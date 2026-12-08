@@ -2,9 +2,11 @@
 import { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import api from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 
 function ResetPasswordForm() {
   const router = useRouter();
+  const { setSession } = useAuth();
   const searchParams = useSearchParams();
   const token = searchParams.get('token');
 
@@ -28,8 +30,7 @@ function ResetPasswordForm() {
       const r = await api.post('/api/auth/reset-password', { token, new_password: newPassword });
       // Auto-login to the correct workspace
       if (r.data.token) {
-        localStorage.setItem('koryo-token', r.data.token);
-        localStorage.setItem('koryo-user', JSON.stringify(r.data.user));
+        setSession(r.data.token, r.data.user);
       }
       setDone(true);
       setTimeout(() => router.replace('/'), 2500);

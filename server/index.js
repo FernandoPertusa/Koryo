@@ -296,6 +296,45 @@ receiver.app.post('/api/auth/reset-password', async (req, res) => {
   }
 });
 
+// Auth: public self-service signup — creates a new workspace and its first
+// hr_admin in one step, with full permanent access (no Slack, no billing).
+receiver.app.post('/api/auth/signup', async (req, res) => {
+  try {
+    const { company_name, name, email, password } = req.body;
+    if (!company_name?.trim() || !name?.trim() || !email?.trim() || !password) {
+      return res.status(400).json({ error: 'company_name, name, email and password are required' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters' });
+    }
+
+    const slug = company_name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'co';
+    const slack_team_id = `ws_${slug}_${crypto.randomBytes(3).toString('hex')}`;
+
+    await masterPool.query(
+      `INSERT INTO workspaces (slack_team_id, team_name, bot_token, plan, plan_tier, trial_ends_at, created_at)
+       VALUES ($1, $2, '', 'active', 'ai', NULL, NOW())`,
+      [slack_team_id, company_name.trim()]
+    );
+
+    const userId = 'u_' + crypto.randomBytes(8).toString('hex');
+    const passwordHash = await bcrypt.hash(password, 10);
+    await pool.query(
+      `INSERT INTO users (id, email, name, password_hash, app_role, workspace_id, slack_workspace_id, active, created_at)
+       VALUES ($1, $2, $3, $4, 'hr_admin', $5, $5, true, NOW())`,
+      [userId, email.trim(), name.trim(), passwordHash, slack_team_id]
+    );
+
+    const userResult = await pool.query('SELECT * FROM users WHERE id = $1', [userId]);
+    const user = userResult.rows[0];
+    const token = createToken(user);
+    res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
+  } catch (error) {
+    console.error('Signup error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // ─── Multi-tenant: provision a new workspace ────────────────────────────────
 async function provisionWorkspace({ teamId, teamName, botToken }) {
   const existing = await masterPool.query(

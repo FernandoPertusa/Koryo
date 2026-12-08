@@ -4,10 +4,10 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 import api from '../lib/api';
 
-type View = 'email' | 'workspace-select' | 'password' | 'forgot' | 'forgot-sent';
+type View = 'email' | 'workspace-select' | 'password' | 'forgot' | 'forgot-sent' | 'signup';
 
 function LoginContent() {
-  const { login, user, loading } = useAuth();
+  const { login, setSession, user, loading } = useAuth();
   const containerRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
 
@@ -61,6 +61,12 @@ function LoginContent() {
   const [submitting, setSubmitting] = useState(false);
   const [shaking, setShaking] = useState(false);
   const [redirectTo, setRedirectTo] = useState('/');
+
+  // Public self-service signup
+  const [companyName, setCompanyName] = useState('');
+  const [signupName, setSignupName] = useState('');
+  const [signupEmail, setSignupEmail] = useState('');
+  const [signupPassword, setSignupPassword] = useState('');
 
   // Workspace resolved from ?workspace= param or email-first lookup
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(workspaceParam || null);
@@ -131,6 +137,31 @@ function LoginContent() {
       router.replace(redirectTo);
     } catch (err: any) {
       setError(err?.response?.data?.error || 'Login failed');
+      shake();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSignup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!companyName.trim() || !signupName.trim() || !signupEmail.trim() || !signupPassword) {
+      setError('Please fill in every field.'); shake(); return;
+    }
+    if (signupPassword.length < 6) { setError('Password must be at least 6 characters.'); shake(); return; }
+    setSubmitting(true);
+    try {
+      const r = await api.post('/api/auth/signup', {
+        company_name: companyName.trim(),
+        name: signupName.trim(),
+        email: signupEmail.trim(),
+        password: signupPassword,
+      });
+      setSession(r.data.token, r.data.user);
+      router.replace('/');
+    } catch (err: any) {
+      setError(err?.response?.data?.error || 'Something went wrong. Please try again.');
       shake();
     } finally {
       setSubmitting(false);
@@ -390,6 +421,55 @@ function LoginContent() {
           </>
         )}
 
+        {/* ── CREATE YOUR COMPANY (public self-service signup) ── */}
+        {view === 'signup' && (
+          <>
+            <h1 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#111827', marginBottom: '6px', textAlign: 'center' }}>Create your company</h1>
+            <p style={{ fontSize: '0.8rem', color: '#9CA3AF', textAlign: 'center', marginBottom: '28px' }}>
+              Try Koryo with your own fictitious company — no Slack required
+            </p>
+            <form onSubmit={handleSignup} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div>
+                <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '5px' }}>Company name</label>
+                <input type="text" value={companyName} onChange={e => setCompanyName(e.target.value)} required placeholder="Acme Inc."
+                  style={inputStyle}
+                  onFocus={e => (e.currentTarget.style.borderColor = '#818CF8')}
+                  onBlur={e => (e.currentTarget.style.borderColor = '#E5E7EB')} />
+              </div>
+              <div>
+                <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '5px' }}>Your name</label>
+                <input type="text" value={signupName} onChange={e => setSignupName(e.target.value)} required placeholder="Jane Doe"
+                  style={inputStyle}
+                  onFocus={e => (e.currentTarget.style.borderColor = '#818CF8')}
+                  onBlur={e => (e.currentTarget.style.borderColor = '#E5E7EB')} />
+              </div>
+              <div>
+                <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '5px' }}>Email</label>
+                <input type="email" value={signupEmail} onChange={e => setSignupEmail(e.target.value)} required placeholder="you@company.com"
+                  style={inputStyle}
+                  onFocus={e => (e.currentTarget.style.borderColor = '#818CF8')}
+                  onBlur={e => (e.currentTarget.style.borderColor = '#E5E7EB')} />
+              </div>
+              <div>
+                <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#374151', display: 'block', marginBottom: '5px' }}>Password</label>
+                <input type="password" value={signupPassword} onChange={e => setSignupPassword(e.target.value)} required placeholder="••••••••"
+                  style={inputStyle}
+                  onFocus={e => (e.currentTarget.style.borderColor = '#818CF8')}
+                  onBlur={e => (e.currentTarget.style.borderColor = '#E5E7EB')} />
+              </div>
+              {error && <ErrorBox msg={error} />}
+              <button type="submit" disabled={submitting}
+                style={{ marginTop: '6px', padding: '12px', borderRadius: '10px', border: 'none', background: submitting ? '#C7D2FE' : '#4F46E5', color: 'white', fontSize: '0.875rem', fontWeight: 600, cursor: submitting ? 'not-allowed' : 'pointer', fontFamily: 'var(--font-sora), Arial, sans-serif' }}>
+                {submitting ? 'Creating...' : 'Create company & sign in'}
+              </button>
+              <button type="button" onClick={() => { setError(''); setView('email'); }}
+                style={{ padding: '10px', borderRadius: '10px', border: '1.5px solid #E5E7EB', background: 'white', fontSize: '0.85rem', cursor: 'pointer', color: '#6B7280', fontFamily: 'var(--font-sora), Arial, sans-serif' }}>
+                ← Back to sign in
+              </button>
+            </form>
+          </>
+        )}
+
         {/* ── FORGOT PASSWORD ── */}
         {view === 'forgot' && (
           <>
@@ -433,9 +513,26 @@ function LoginContent() {
           </div>
         )}
 
-        {/* Temp super admin link — only shown in email step (no workspace context) */}
+        {/* Create your company — only shown in email step (no workspace context) */}
         {view === 'email' && (
           <div style={{ marginTop: '20px', textAlign: 'center' }}>
+            <button
+              type="button"
+              onClick={() => { setError(''); setView('signup'); }}
+              style={{
+                fontSize: '0.78rem', background: 'none', border: 'none', cursor: 'pointer',
+                color: '#4F46E5', fontWeight: 600,
+                fontFamily: 'var(--font-sora), Arial, sans-serif',
+              }}
+            >
+              Create your company →
+            </button>
+          </div>
+        )}
+
+        {/* Temp super admin link — only shown in email step (no workspace context) */}
+        {view === 'email' && (
+          <div style={{ marginTop: '10px', textAlign: 'center' }}>
             <button
               type="button"
               onClick={() => setRedirectTo('/super-admin')}
