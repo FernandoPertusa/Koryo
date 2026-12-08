@@ -1,20 +1,33 @@
-# Koryo — Employee Pulse Surveys for Slack
+# Koryo — Employee Pulse Surveys for Slack (or email)
 
-Koryo is a Slack-native employee engagement platform for tech teams. HR admins create and schedule pulse surveys from a web dashboard; employees receive them as Slack DMs and respond in under 90 seconds using native Slack UI — no external links, no survey fatigue.
+Koryo is an employee engagement platform for small teams. HR admins create and schedule pulse
+surveys from a web dashboard; employees receive them as Slack DMs (or email) and respond using a
+short, native survey UI — no external links, no survey fatigue.
 
-**Live:** [koryo-blush.vercel.app](https://koryo-blush.vercel.app)
+**Try the self-hosted demo:** [claudia-bot.tail2b4d3d.ts.net:9443](https://claudia-bot.tail2b4d3d.ts.net:9443) —
+sign up and create your own company, no Slack required. This is a demo instance (see
+[Self-hosting](#self-hosting) below) — don't put real company data in it.
 
 ---
 
 ## Features
 
+### Onboarding
+- **Public self-signup** — anyone can create a company and start using Koryo immediately, no
+  Slack workspace required
+- **Connect Slack later** — a self-signup company can connect a real Slack workspace at any time
+  from the Users page; this imports its members and enables Slack DM delivery, while keeping all
+  surveys, responses and users already created
+- Or install straight from Slack (`/api/slack/install-url`) if you'd rather start there
+
 ### Surveys
-- **Engagement surveys** — multi-page modal with 60+ questions across 4 categories (Engagement, Diversity & Inclusion, Health & Wellbeing, Transformation & Change)
-- **Polls** — single-page Slack modal with custom questions, multiple choice or rating scale
-- **Email delivery** — surveys can be sent via Slack DM or email
+- **Engagement surveys** — multi-page modal with 60+ questions across 4 categories (Engagement,
+  Diversity & Inclusion, Health & Wellbeing, Transformation & Change)
+- **Polls** — single-page modal with custom questions, multiple choice or rating scale
+- **Delivery by Slack DM or email**, per user
 - **Scheduled sends** — pick a date and time, Koryo delivers automatically
 - **24h reminders** — automatic follow-up to non-responders
-- **Partial answer saving** — answers saved on each page; modal pre-fills if the user re-opens mid-survey
+- **Partial answer saving** — answers saved on each page; the survey pre-fills if reopened mid-way
 
 ### Results dashboard
 - Response rate, average score, and per-category breakdown
@@ -22,23 +35,25 @@ Koryo is a Slack-native employee engagement platform for tech teams. HR admins c
 - Score-over-time timeline (global, by category, or eNPS view)
 - CSV export
 
-### AI features _(Standard + AI plan / free trial)_
+### AI features
 - **AI Summary** — 3-bullet executive summary of each survey result
 - **Sentiment analysis** — positive / neutral / negative label with a 0–100 score
 - **Trend predictions** — compares the last two surveys and surfaces significant changes by category
-- **AI question suggestions** — generates 5 questions from a survey title, auto-assigns category and subcategory, inline-editable before adding
+- **AI question suggestions** — generates 5 questions from a survey title, auto-assigns category
+  and subcategory, inline-editable before adding
+- Runs against a **local model via [Ollama](https://ollama.com)** — no external AI API key needed.
+  A deployment can also share its model with other Koryo deployments through a keyed
+  `/api/ai-gateway/generate` endpoint instead of each one running its own.
 
 ### Users & roles
 - Three roles: `hr_admin`, `polls_creator`, `end_user`
-- Bulk Slack user import with one click
-- Manual user management and role assignment
+- Bulk Slack member import, with re-sync (deactivates members who left Slack)
+- Manual user management, CSV import, and custom fields
 
-### Billing _(Stripe)_
-- 14-day free trial, no credit card required
-- **Standard** — $2 / user / month
-- **Standard + AI** — $3 / user / month
-- Stripe Checkout + Customer Portal integrated into the Settings page
-- Webhook handlers for subscription lifecycle (activate, cancel, past-due, plan upgrade)
+### Billing (optional, hidden by default)
+- Stripe Checkout + Customer Portal, 14-day trial, per-seat pricing
+- Off by default (no trial banner, no Billing tab) — set `NEXT_PUBLIC_SHOW_BILLING=true` at build
+  time to enable it for a deployment that actually charges for seats
 
 ---
 
@@ -46,126 +61,77 @@ Koryo is a Slack-native employee engagement platform for tech teams. HR admins c
 
 ```
 Koryo/
-├── app/          ← Next.js 14 frontend (admin dashboard) — deployed on Vercel
-└── server/       ← Node.js backend (REST API + Slack bot) — deployed on Google Cloud Run
+├── app/            ← Next.js frontend (admin dashboard)
+├── server/         ← Node.js backend (REST API + Slack bot)
+└── deploy/mini/    ← Docker Compose stack for self-hosting both of the above + Postgres + Ollama
 ```
-
-### Tech stack
 
 | Layer | Technology |
 |---|---|
-| Frontend | Next.js 14 (App Router), TypeScript, Tailwind CSS 4, Chart.js |
+| Frontend | Next.js (App Router), TypeScript, Chart.js |
 | Backend | Node.js, Express, Slack Bolt SDK |
-| Database (per-workspace) | PostgreSQL via Neon (`DATABASE_URL`) |
-| Database (master / billing) | PostgreSQL via Neon (`MASTER_DATABASE_URL`) |
-| AI | Local model via Ollama (e.g. `qwen2.5:7b-instruct`) — optionally shared with other deployments through a keyed `/api/ai-gateway/generate` endpoint |
-| Payments | Stripe (Subscriptions, Checkout, Billing Portal, Webhooks) |
+| Database | PostgreSQL — one shared database for client data (`users`, `surveys`, `responses`, …), one master database for workspace/billing metadata |
+| AI | Local model via Ollama (e.g. `qwen2.5:7b-instruct`), optionally shared with other deployments through a keyed AI gateway endpoint |
+| Payments | Stripe (optional — see Billing above) |
 | Auth | JWT (7-day tokens), bcrypt password hashing |
-| Encryption | AES-256-CBC for Slack OAuth tokens at rest |
-| Hosting (frontend) | Vercel |
-| Hosting (backend) | Google Cloud Run — europe-west1 + us-central1 |
+| Encryption | AES-256-CBC for Slack bot tokens at rest, key derived from `JWT_SECRET` |
 
 ### Multi-tenancy model
 
-- Each Slack workspace gets its own isolated PostgreSQL database (`DATABASE_URL` per install)
-- A shared **master database** (`MASTER_DATABASE_URL`) stores workspace metadata: `slack_team_id`, `bot_token` (encrypted), `plan`, `plan_tier`, `stripe_customer_id`
-- All API routes are scoped to `workspace_id` derived from the JWT
-
-### Plan gate middleware
-
-```
-requireAuth → requireRole → requireAITier (AI endpoints only)
-```
-
-`requireAITier` allows access if `plan === 'trial'` OR `plan_tier === 'ai'`. Standard paid users see locked UI with an upgrade prompt.
+- Every table that holds company data carries a `workspace_id` column; all API routes are scoped
+  to the `workspace_id` on the caller's JWT
+- A company created through self-signup gets a synthetic `workspace_id` (`ws_...`); connecting
+  Slack migrates every row for that company from the synthetic id to the real Slack `team_id`, in
+  one transaction, and reissues the admin's session against the new id
+- A shared **master database** stores one row per company (`workspaces`): `slack_team_id` (the
+  `workspace_id` used everywhere else), `team_name`, `bot_token` (encrypted, empty until Slack is
+  connected), `plan` / `plan_tier`, `stripe_customer_id`
 
 ---
 
-## Local Development
+## Self-hosting
 
-### Prerequisites
+The supported way to run your own instance is the Docker Compose stack in
+[`deploy/mini/`](deploy/mini/README.md) — Postgres, Ollama, the backend and the frontend, all on
+one machine. See that README for setup, environment variables, and how to expose it beyond
+`localhost` (including a public URL via Tailscale Funnel, which is how the demo above is served).
 
-- Node.js 18+
-- ngrok (for Slack event routing)
-- A Slack App with the scopes listed below
-- Two Neon PostgreSQL databases (client + master)
-- Stripe account (for billing features)
-- Ollama (for AI features) — `ollama pull qwen2.5:7b-instruct`, or point `OLLAMA_URL` at another Koryo deployment's AI gateway
-
-### 1. Clone
+Quick version:
 
 ```bash
 git clone https://github.com/FernandoPertusa/Koryo.git
-cd Koryo
+cd Koryo/deploy/mini
+cp .env.example .env   # fill in values — see deploy/mini/README.md
+docker compose up -d --build
+docker exec koryo-ollama ollama pull qwen2.5:7b-instruct
 ```
 
-### 2. Backend setup
+---
+
+## Developing on the code
+
+If you want to work on the frontend or backend directly rather than running them in containers:
+
+### Backend
 
 ```bash
 cd server
 npm install
 ```
 
-Create `server/.env`:
-
-```env
-# Slack
-SLACK_BOT_TOKEN=xoxb-...
-SLACK_SIGNING_SECRET=...
-SLACK_CLIENT_ID=...
-SLACK_CLIENT_SECRET=...
-
-# Databases
-DATABASE_URL=postgresql://...         # per-workspace client DB
-MASTER_DATABASE_URL=postgresql://...  # shared master DB
-
-# Auth
-JWT_SECRET=your-secret-here
-
-# Stripe
-STRIPE_SECRET_KEY=sk_...
-STRIPE_WEBHOOK_SECRET=whsec_...
-STRIPE_STANDARD_PRICE_ID=price_...
-STRIPE_AI_PRICE_ID=price_...
-
-# Local AI (Ollama) — OLLAMA_URL can point at a container on this same box,
-# or at another Koryo deployment's AI gateway (with AI_GATEWAY_KEY set to match)
-OLLAMA_URL=http://localhost:11434/api/generate
-OLLAMA_MODEL=qwen2.5:7b-instruct
-AI_GATEWAY_KEY=
-
-# Email (any standard SMTP account)
-SMTP_HOST=...
-SMTP_PORT=465
-SMTP_SECURE=true
-SMTP_USER=...
-SMTP_PASSWORD=...
-
-# CORS
-ALLOWED_ORIGIN=http://localhost:3000
-
-# App
-PORT=3001
-```
-
-Start the server:
+Create `server/.env` (see [`deploy/mini/.env.example`](deploy/mini/.env.example) for the full
+list of variables — `DATABASE_URL` / `MASTER_DATABASE_URL` point at any Postgres instance instead
+of the Docker one). Then:
 
 ```bash
 node index.js
 ```
 
-### 3. ngrok tunnel
+For real Slack events while developing, tunnel the backend (e.g. `ngrok http 3001`) and point your
+Slack App's **OAuth Redirect URL** and **Interactivity Request URL** at the tunnel's
+`/slack/oauth_redirect` and `/slack/events`.
 
-```bash
-ngrok http 3001
-```
-
-Update in your Slack App config:
-- **OAuth Redirect URL:** `https://YOUR-NGROK-URL/slack/oauth_redirect`
-- **Interactivity Request URL:** `https://YOUR-NGROK-URL/slack/events`
-- **Stripe Webhook endpoint:** `https://YOUR-NGROK-URL/api/stripe/webhook`
-
-### 4. Frontend setup
+### Frontend
 
 ```bash
 cd app
@@ -175,10 +141,8 @@ npm install
 Create `app/.env.local`:
 
 ```env
-NEXT_PUBLIC_API_URL=https://YOUR-NGROK-URL
+NEXT_PUBLIC_API_URL=http://localhost:3001
 ```
-
-Start the frontend:
 
 ```bash
 npm run dev
@@ -195,8 +159,8 @@ Open [http://localhost:3000](http://localhost:3000)
 | `chat:write` | Send survey DMs |
 | `users:read` | Import workspace members |
 | `users:read.email` | Sync member emails |
-| `im:write` | Open DM channels |
-| `team:read` | Read workspace info |
+| `im:history` | Read DM survey responses |
+| `mpim:history` | Read group-DM survey responses |
 
 ---
 
@@ -204,39 +168,50 @@ Open [http://localhost:3000](http://localhost:3000)
 
 | Table | Description |
 |---|---|
-| `users` | Workspace members with `app_role`, `slack_user_id`, `email` |
-| `surveys` | Survey definitions with `title`, `questions` (JSONB), `survey_type` |
-| `survey_sends` | Send records with `sent_at`, `sent_to`, `responded` |
+| `users` | Workspace members — `app_role`, `is_slack_member`, `slack_workspace_id`, `email`, etc. |
+| `surveys` | Survey definitions — `title`, `questions` (JSONB), `survey_type` |
+| `survey_sends` | One row per send — recipients, message timestamps, deadline |
 | `responses` | Per-user answers (`answers` JSONB), `completed` flag |
-| `reminders` | Reminder tracking per survey send |
+| `response_comments` | Free-text comments left on individual questions |
+| `groups` | User groups, for sending surveys to a subset of the company |
+| `custom_fields` | Company-defined extra fields on users |
+| `user_preferences` | Per-user key/value settings (e.g. saved column order) |
+| `email_survey_tokens` | One-time tokens for email-delivered survey links |
 
-Master DB has a single `workspaces` table: `slack_team_id`, `bot_token` (encrypted), `plan`, `plan_tier`, `stripe_customer_id`, `database_url`.
+Master DB has a single `workspaces` table: `slack_team_id` (the id used as `workspace_id`
+everywhere else), `team_name`, `bot_token` (encrypted), `plan`, `plan_tier`, `stripe_customer_id`.
 
 ---
 
-## Deployment
+## Alternative deployment: Cloud Run + Vercel + Neon
 
-### Backend — Google Cloud Run
+The backend also runs fine as a standalone Cloud Run service against a managed Postgres (e.g.
+[Neon](https://neon.tech)), with the frontend on Vercel:
 
 ```bash
 cd server
-gcloud run deploy koryo-server \
-  --source . \
-  --region europe-west1 \
-  --project koryo-490109
+gcloud run deploy koryo-server --source . --region <your-region> --project <your-project>
 ```
 
-Set all `.env` variables as Cloud Run secrets/environment variables via the GCP console. The service is deployed to both `europe-west1` and `us-central1` for redundancy. Stripe webhooks are registered for both regions.
-
-### Frontend — Vercel
-
-Vercel auto-deploys on push to `main`. Set `NEXT_PUBLIC_API_URL` to the Cloud Run service URL in Vercel environment variables.
+Set the same environment variables `deploy/mini/.env.example` lists as Cloud Run environment
+variables/secrets. On Vercel, set `NEXT_PUBLIC_API_URL` to the Cloud Run service URL and deploy the
+`app/` directory.
 
 ---
 
 ## Key design decisions
 
-- **Anonymous by design** — answers are stored without a user reference in the results view; completion status (responded/not) is tracked separately from answer content
-- **Idempotent webhooks** — Stripe webhook handlers use `ON CONFLICT DO UPDATE` so duplicate events from both Cloud Run regions are safe
-- **Encrypted bot tokens** — Slack OAuth tokens stored with AES-256-CBC encryption derived from `JWT_SECRET`; no extra key management needed
-- **Trial = full AI access** — trial users get the AI tier to experience the product before committing; feature gate only activates for Standard paid users without the AI add-on
+- **Anonymous by design** — answers are stored without a user reference in the results view;
+  completion status (responded/not) is tracked separately from answer content
+- **Idempotent webhooks** — Stripe webhook handlers use `ON CONFLICT DO UPDATE` so duplicate
+  events are safe to replay
+- **Encrypted bot tokens** — Slack OAuth tokens are stored with AES-256-CBC encryption derived
+  from `JWT_SECRET`, so there's no separate key to manage
+- **Self-signup and Slack-first are the same workspace model** — a company's identity is just its
+  `workspace_id`; connecting Slack later is a data migration, not a different code path
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
