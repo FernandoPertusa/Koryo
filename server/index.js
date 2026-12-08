@@ -376,11 +376,75 @@ async function provisionWorkspace({ teamId, teamName, botToken }) {
   return { isReinstall };
 }
 
+// Attaches a real Slack workspace to an existing, manually-created company: migrates every
+// workspace-scoped row from the synthetic signup id to the real Slack team id, then points
+// the workspace record at Slack. Used by the "Connect Slack" flow for self-signup companies.
+async function attachSlackToWorkspace({ attachWorkspaceId, teamId, teamName, botToken }) {
+  const alreadyConnected = await masterPool.query(
+    'SELECT slack_team_id, team_name FROM workspaces WHERE slack_team_id = $1',
+    [teamId]
+  );
+  if (alreadyConnected.rows[0] && alreadyConnected.rows[0].slack_team_id !== attachWorkspaceId) {
+    return { error: `This Slack workspace is already connected to another Koryo company (${alreadyConnected.rows[0].team_name}).` };
+  }
+  const target = await masterPool.query(
+    'SELECT team_name, bot_token FROM workspaces WHERE slack_team_id = $1',
+    [attachWorkspaceId]
+  );
+  if (!target.rows[0]) return { error: 'Your company could not be found. Please log in again.' };
+  if (target.rows[0].bot_token) return { error: 'Your company is already connected to Slack.' };
+  const previousCompanyName = target.rows[0].team_name;
+
+  // Migrate every workspace-scoped client table in one transaction — all or nothing.
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const workspaceScopedTables = [
+      'users', 'surveys', 'survey_sends', 'responses', 'response_comments',
+      'groups', 'custom_fields', 'user_preferences', 'email_survey_tokens',
+    ];
+    for (const t of workspaceScopedTables) {
+      await client.query(`UPDATE ${t} SET workspace_id = $1 WHERE workspace_id = $2`, [teamId, attachWorkspaceId]);
+    }
+    await client.query('UPDATE users SET slack_workspace_id = $1 WHERE slack_workspace_id = $2', [teamId, attachWorkspaceId]);
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
+
+  // Point the workspace record at the real Slack team id. Safe to retry: if this step alone
+  // fails and the admin tries again, the client-DB step above just no-ops (nothing left at the
+  // old id) and this one runs again.
+  await masterPool.query(
+    'UPDATE workspaces SET slack_team_id = $1, bot_token = $2 WHERE slack_team_id = $3',
+    [teamId, encrypt(botToken), attachWorkspaceId]
+  );
+  botTokenCache.delete(attachWorkspaceId);
+  botTokenCache.delete(teamId);
+
+  return { previousCompanyName };
+}
+
 // OAuth install callback — called by Next.js /api/slack/oauth/callback
 receiver.app.get('/api/slack/oauth', async (req, res) => {
   try {
-    const { code } = req.query;
+    const { code, state } = req.query;
     if (!code) return res.status(400).json({ error: 'Missing code' });
+
+    // A signed state means this is a "Connect Slack" request from an already-existing company,
+    // not a fresh install — see /api/slack/attach-url.
+    let attach = null;
+    if (state) {
+      try {
+        const decoded = jwt.verify(state, JWT_SECRET);
+        if (decoded.purpose === 'slack_attach') attach = decoded;
+      } catch (e) {
+        return res.status(400).json({ error: 'This Slack connection link has expired. Please try connecting again.' });
+      }
+    }
 
     const params = new URLSearchParams({
       client_id:     process.env.SLACK_CLIENT_ID,
@@ -405,6 +469,24 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
     const teamName = data.team.name;
     const botToken = data.access_token;
 
+    if (attach) {
+      const result = await attachSlackToWorkspace({ attachWorkspaceId: attach.attachWorkspaceId, teamId, teamName, botToken });
+      if (result.error) return res.status(409).json({ error: result.error });
+
+      const actingUserRes = await pool.query('SELECT * FROM users WHERE id = $1', [attach.userId]);
+      const actingUser = actingUserRes.rows[0];
+      if (!actingUser) return res.status(404).json({ error: 'Your account could not be found after connecting. Please log in again.' });
+
+      return res.json({
+        success: true,
+        mode: 'attach',
+        team: { id: teamId, name: teamName },
+        previousCompanyName: result.previousCompanyName,
+        token: createToken(actingUser),
+        user: { id: actingUser.id, name: actingUser.name, email: actingUser.email, app_role: actingUser.app_role },
+      });
+    }
+
     // Register workspace in master DB
     const { isReinstall } = await provisionWorkspace({ teamId, teamName, botToken });
 
@@ -428,12 +510,13 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
           const email = u.profile?.email || null;
           const hash  = email ? await bcrypt.hash(email, 10) : null;
           await pool.query(`
-            INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id)
-            VALUES ($1, $2, $3, $4, $5, 'hr_admin', $6)
+            INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id, is_slack_member)
+            VALUES ($1, $2, $3, $4, $5, 'hr_admin', $6, true)
             ON CONFLICT (id) DO UPDATE SET
-              name         = EXCLUDED.name,
-              workspace_id = EXCLUDED.workspace_id,
-              app_role     = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
+              name            = EXCLUDED.name,
+              workspace_id    = EXCLUDED.workspace_id,
+              is_slack_member = true,
+              app_role        = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
           `, [userId, teamId, u.real_name, email, hash, teamId]);
 
           // Send setup email with 72h token so the installer can set their password
@@ -511,6 +594,35 @@ receiver.app.get('/api/slack/install-url', (req, res) => {
   ].join(',');
   const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${scopes}&redirect_uri=${encodeURIComponent(`${process.env.APP_URL}/api/slack/oauth/callback`)}`;
   res.json({ url });
+});
+
+// "Connect Slack" URL for an existing (e.g. self-signup) company — same install flow, but the
+// state param tells /api/slack/oauth which company to attach to instead of creating a new one.
+receiver.app.get('/api/slack/attach-url', requireAuth, requireRole('hr_admin'), (req, res) => {
+  const state = jwt.sign(
+    { purpose: 'slack_attach', attachWorkspaceId: req.workspaceId, userId: req.user.id },
+    JWT_SECRET,
+    { expiresIn: '10m' }
+  );
+  const scopes = [
+    'chat:write', 'users:read', 'users:read.email',
+    'im:history', 'mpim:history',
+  ].join(',');
+  const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${scopes}&redirect_uri=${encodeURIComponent(`${process.env.APP_URL}/api/slack/oauth/callback`)}&state=${encodeURIComponent(state)}`;
+  res.json({ url });
+});
+
+// Rename the current workspace — used after connecting Slack, to optionally adopt the Slack team's name
+receiver.app.patch('/api/workspace/rename', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const { team_name } = req.body;
+    if (!team_name?.trim()) return res.status(400).json({ error: 'team_name is required' });
+    await masterPool.query('UPDATE workspaces SET team_name = $1 WHERE slack_team_id = $2', [team_name.trim(), req.workspaceId]);
+    res.json({ team_name: team_name.trim() });
+  } catch (error) {
+    console.error('workspace rename error:', error);
+    res.status(500).json({ error: error.message });
+  }
 });
 
 // ─── Super Admin ────────────────────────────────────────────────────────────
@@ -774,7 +886,7 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
 
     // Get current active Slack-synced user IDs in this workspace
     const existingResult = await pool.query(
-      'SELECT id FROM users WHERE workspace_id = $1 AND slack_workspace_id IS NOT NULL AND (active IS NULL OR active = true)',
+      'SELECT id FROM users WHERE workspace_id = $1 AND is_slack_member = true AND (active IS NULL OR active = true)',
       [workspaceId]
     );
     const existingIds = new Set(existingResult.rows.map(r => r.id));
@@ -795,14 +907,15 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
         const chunk = userData.slice(i, i + CHUNK_SIZE);
         const placeholders = chunk.map((_, j) => {
           const base = j * 6;
-          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6})`;
+          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, true)`;
         }).join(', ');
         await pool.query(
-          `INSERT INTO users (id, slack_workspace_id, name, email, password_hash, workspace_id)
+          `INSERT INTO users (id, slack_workspace_id, name, email, password_hash, workspace_id, is_slack_member)
            VALUES ${placeholders}
            ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email,
              workspace_id = EXCLUDED.workspace_id,
              active = true,
+             is_slack_member = true,
              password_hash = COALESCE(users.password_hash, EXCLUDED.password_hash)`,
           chunk.flat()
         );
@@ -813,7 +926,7 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
     const deactivatedResult = await pool.query(
       `UPDATE users SET active = false
        WHERE workspace_id = $1
-         AND slack_workspace_id IS NOT NULL
+         AND is_slack_member = true
          AND (active IS NULL OR active = true)
          AND id != ALL($2::text[])
        RETURNING id`,
@@ -834,7 +947,7 @@ receiver.app.get('/api/users', requireAuth, requireRole('hr_admin'), async (req,
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const result = await pool.query(
       `SELECT id,
-              CASE WHEN slack_workspace_id IS NOT NULL THEN id ELSE NULL END AS slack_user_id,
+              CASE WHEN is_slack_member THEN id ELSE NULL END AS slack_user_id,
               slack_workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data, needs_setup
        FROM users WHERE workspace_id = $1 AND (active IS NULL OR active = true) ORDER BY name`,
       [workspaceId]
@@ -3142,6 +3255,9 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true`);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS needs_setup BOOLEAN DEFAULT false`);
+
+    // Distinguishes real Slack-synced members from users created manually (signup, invite, CSV import)
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_slack_member BOOLEAN DEFAULT false`);
 
     // Widen workspace ID columns to VARCHAR(50) to support auto-generated IDs
     await pool.query(`ALTER TABLE users ALTER COLUMN workspace_id TYPE VARCHAR(50)`);
