@@ -298,6 +298,11 @@ receiver.app.post('/api/auth/reset-password', async (req, res) => {
 
 // ─── Multi-tenant: provision a new workspace ────────────────────────────────
 async function provisionWorkspace({ teamId, teamName, botToken }) {
+  const existing = await masterPool.query(
+    'SELECT 1 FROM workspaces WHERE slack_team_id = $1',
+    [teamId]
+  );
+  const isReinstall = existing.rowCount > 0;
   await masterPool.query(`
     INSERT INTO workspaces (slack_team_id, team_name, bot_token, plan, trial_ends_at)
     VALUES ($1, $2, $3, 'trial', NOW() + INTERVAL '14 days')
@@ -306,6 +311,7 @@ async function provisionWorkspace({ teamId, teamName, botToken }) {
       bot_token  = EXCLUDED.bot_token
   `, [teamId, teamName, encrypt(botToken)]);
   botTokenCache.delete(teamId); // invalidate cache after token change
+  return { isReinstall };
 }
 
 // OAuth install callback — called by Next.js /api/slack/oauth/callback
@@ -338,7 +344,7 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
     const botToken = data.access_token;
 
     // Register workspace in master DB
-    await provisionWorkspace({ teamId, teamName, botToken });
+    const { isReinstall } = await provisionWorkspace({ teamId, teamName, botToken });
 
     // Ensure workspace_id column exists (idempotent — already done at startup for existing DBs)
     const tables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
@@ -428,7 +434,7 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
       }
     }
 
-    res.json({ success: true, team: { id: teamId, name: teamName } });
+    res.json({ success: true, isReinstall, team: { id: teamId, name: teamName } });
   } catch (error) {
     console.error('OAuth provision error:', error);
     res.status(500).json({ error: error.message });
@@ -2925,6 +2931,8 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
     await masterPool.query(`ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS stripe_customer_id TEXT`);
 
     // ── Client DB: core tables (idempotent — safe on fresh or existing DB) ─────
+    // All CREATE TABLEs run first so later ALTER/INSERT statements always find their table,
+    // whether this runs against a brand-new database or an already-migrated one.
     await pool.query(`
       CREATE TABLE IF NOT EXISTS surveys (
         id           SERIAL PRIMARY KEY,
@@ -2964,16 +2972,6 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         workspace_id        VARCHAR(20)
       )
     `);
-
-    // ── Client DB: workspace_id isolation columns ────────────────────────────
-    const clientTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
-    for (const t of clientTables) {
-      await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
-    }
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
-
-    // ── Email survey columns/tables ──────────────────────────────────────────
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS survey_channel VARCHAR(10) DEFAULT 'slack'`);
     await pool.query(`
       CREATE TABLE IF NOT EXISTS email_survey_tokens (
         token UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -2984,8 +2982,6 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         created_at TIMESTAMPTZ DEFAULT NOW()
       )
     `);
-
-    // ── Custom fields + import ───────────────────────────────────────────────
     await pool.query(`
       CREATE TABLE IF NOT EXISTS custom_fields (
         id           SERIAL PRIMARY KEY,
@@ -2996,30 +2992,6 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         UNIQUE (workspace_id, field_key)
       )
     `);
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true`);
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS needs_setup BOOLEAN DEFAULT false`);
-
-    // Widen workspace ID columns to VARCHAR(50) to support auto-generated IDs
-    await pool.query(`ALTER TABLE users ALTER COLUMN workspace_id TYPE VARCHAR(50)`);
-    await pool.query(`ALTER TABLE users ALTER COLUMN slack_workspace_id TYPE VARCHAR(50)`);
-    const wideTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups', 'custom_fields', 'user_preferences', 'email_survey_tokens'];
-    for (const t of wideTables) {
-      await pool.query(`ALTER TABLE ${t} ALTER COLUMN workspace_id TYPE VARCHAR(50)`).catch(() => {});
-    }
-    await masterPool.query(`ALTER TABLE workspaces ALTER COLUMN slack_team_id TYPE VARCHAR(50)`).catch(() => {});
-
-    // Mark all existing users as having seen the tour (one-time migration for pre-tour deployments)
-    await pool.query(`
-      INSERT INTO user_preferences (user_id, workspace_id, key, value, updated_at)
-      SELECT id, workspace_id, 'tour_completed', 'true'::jsonb, NOW()
-      FROM users
-      WHERE (active IS NULL OR active = true)
-      ON CONFLICT (user_id, workspace_id, key) DO NOTHING
-    `);
-
-
-    // Core tables that may not exist on a fresh DB
     await pool.query(`
       CREATE TABLE IF NOT EXISTS password_reset_tokens (
         id         SERIAL PRIMARY KEY,
@@ -3062,10 +3034,6 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         created_at   TIMESTAMPTZ DEFAULT NOW()
       )
     `);
-
-    // Remove Slackbot from DB if it snuck in before this filter was added
-    await pool.query(`DELETE FROM users WHERE LOWER(name) = 'slackbot' OR id = 'USLACKBOT'`);
-
     await pool.query(`
       CREATE TABLE IF NOT EXISTS user_preferences (
         user_id     TEXT NOT NULL,
@@ -3076,6 +3044,42 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         PRIMARY KEY (user_id, workspace_id, key)
       )
     `);
+
+    // ── Client DB: workspace_id isolation columns ────────────────────────────
+    const clientTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
+    for (const t of clientTables) {
+      await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
+    }
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
+
+    // ── Email survey columns/tables ──────────────────────────────────────────
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS survey_channel VARCHAR(10) DEFAULT 'slack'`);
+
+    // ── Custom fields + import ───────────────────────────────────────────────
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true`);
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS needs_setup BOOLEAN DEFAULT false`);
+
+    // Widen workspace ID columns to VARCHAR(50) to support auto-generated IDs
+    await pool.query(`ALTER TABLE users ALTER COLUMN workspace_id TYPE VARCHAR(50)`);
+    await pool.query(`ALTER TABLE users ALTER COLUMN slack_workspace_id TYPE VARCHAR(50)`);
+    const wideTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups', 'custom_fields', 'user_preferences', 'email_survey_tokens'];
+    for (const t of wideTables) {
+      await pool.query(`ALTER TABLE ${t} ALTER COLUMN workspace_id TYPE VARCHAR(50)`).catch(() => {});
+    }
+    await masterPool.query(`ALTER TABLE workspaces ALTER COLUMN slack_team_id TYPE VARCHAR(50)`).catch(() => {});
+
+    // Mark all existing users as having seen the tour (one-time migration for pre-tour deployments)
+    await pool.query(`
+      INSERT INTO user_preferences (user_id, workspace_id, key, value, updated_at)
+      SELECT id, workspace_id, 'tour_completed', 'true'::jsonb, NOW()
+      FROM users
+      WHERE (active IS NULL OR active = true)
+      ON CONFLICT (user_id, workspace_id, key) DO NOTHING
+    `);
+
+    // Remove Slackbot from DB if it snuck in before this filter was added
+    await pool.query(`DELETE FROM users WHERE LOWER(name) = 'slackbot' OR id = 'USLACKBOT'`);
 
     await app.start(process.env.PORT || 3001);
     console.log('⚡️ Koryo bot corriendo en el puerto 3001');

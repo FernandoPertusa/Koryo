@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 export async function GET(req: NextRequest) {
-  const { searchParams, origin } = new URL(req.url);
+  const { searchParams, origin: requestOrigin } = new URL(req.url);
+  const origin = process.env.NEXT_PUBLIC_APP_URL || requestOrigin;
   const code = searchParams.get('code');
   const error = searchParams.get('error');
 
@@ -19,7 +20,8 @@ export async function GET(req: NextRequest) {
       return NextResponse.redirect(`${origin}/login?error=slack_provision_failed`);
     }
 
-    return NextResponse.redirect(`${origin}/install-success?team=${encodeURIComponent(data.team?.name || '')}`);
+    const reinstallParam = data.isReinstall ? '&reinstall=1' : '';
+    return NextResponse.redirect(`${origin}/install-success?team=${encodeURIComponent(data.team?.name || '')}${reinstallParam}`);
   } catch (err) {
     console.error('OAuth callback error:', err);
     return NextResponse.redirect(`${origin}/login?error=slack_oauth_failed`);
