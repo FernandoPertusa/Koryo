@@ -58,7 +58,7 @@ Koryo/
 | Backend | Node.js, Express, Slack Bolt SDK |
 | Database (per-workspace) | PostgreSQL via Neon (`DATABASE_URL`) |
 | Database (master / billing) | PostgreSQL via Neon (`MASTER_DATABASE_URL`) |
-| AI | Anthropic Claude Haiku (`claude-haiku-4-5-20251001`) |
+| AI | Local model via Ollama (e.g. `qwen2.5:7b-instruct`) — optionally shared with other deployments through a keyed `/api/ai-gateway/generate` endpoint |
 | Payments | Stripe (Subscriptions, Checkout, Billing Portal, Webhooks) |
 | Auth | JWT (7-day tokens), bcrypt password hashing |
 | Encryption | AES-256-CBC for Slack OAuth tokens at rest |
@@ -90,7 +90,7 @@ requireAuth → requireRole → requireAITier (AI endpoints only)
 - A Slack App with the scopes listed below
 - Two Neon PostgreSQL databases (client + master)
 - Stripe account (for billing features)
-- Anthropic API key (for AI features)
+- Ollama (for AI features) — `ollama pull qwen2.5:7b-instruct`, or point `OLLAMA_URL` at another Koryo deployment's AI gateway
 
 ### 1. Clone
 
@@ -128,8 +128,11 @@ STRIPE_WEBHOOK_SECRET=whsec_...
 STRIPE_STANDARD_PRICE_ID=price_...
 STRIPE_AI_PRICE_ID=price_...
 
-# Anthropic
-ANTHROPIC_API_KEY=sk-ant-...
+# Local AI (Ollama) — OLLAMA_URL can point at a container on this same box,
+# or at another Koryo deployment's AI gateway (with AI_GATEWAY_KEY set to match)
+OLLAMA_URL=http://localhost:11434/api/generate
+OLLAMA_MODEL=qwen2.5:7b-instruct
+AI_GATEWAY_KEY=
 
 # Email (any standard SMTP account)
 SMTP_HOST=...

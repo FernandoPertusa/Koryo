@@ -1,7 +1,5 @@
 require('dotenv').config();
 
-const Anthropic = require('@anthropic-ai/sdk');
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
@@ -60,6 +58,29 @@ const mailer = nodemailer.createTransport({
   secure: process.env.SMTP_SECURE !== 'false',
   auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD },
 });
+
+// Local AI (Ollama) — replaces the old Anthropic-hosted calls. OLLAMA_URL can point
+// at a container on this same box, or at someone else's AI gateway endpoint instead.
+async function callLocalAI(prompt, { json = false, maxTokens = 500 } = {}) {
+  const url = process.env.OLLAMA_URL || 'http://ollama:11434/api/generate';
+  const headers = { 'Content-Type': 'application/json' };
+  if (process.env.AI_GATEWAY_KEY) headers['X-Gateway-Key'] = process.env.AI_GATEWAY_KEY;
+
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model: process.env.OLLAMA_MODEL || 'qwen2.5:7b-instruct',
+      prompt,
+      stream: false,
+      ...(json ? { format: 'json' } : {}),
+      options: { temperature: 0.3, num_predict: maxTokens },
+    }),
+  });
+  if (!resp.ok) throw new Error(`Local AI backend error: ${resp.status} ${await resp.text()}`);
+  const data = await resp.json();
+  return data.response;
+}
 
 if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
   throw new Error('JWT_SECRET environment variable must be set in production');
@@ -2465,13 +2486,7 @@ Assign each question to a category and subcategory from this list:
 Respond ONLY with valid JSON, no markdown, no explanation:
 {"questions": [{"text": "question text", "category": "category name", "sub": "subcategory name"}]}`;
 
-    const message = await anthropic.messages.create({
-      model: 'claude-haiku-4-5-20251001',
-      max_tokens: 800,
-      messages: [{ role: 'user', content: prompt }],
-    });
-
-    const raw = message.content[0].text.replace(/```json\n?|\n?```/g, '').trim();
+    const raw = (await callLocalAI(prompt, { json: true, maxTokens: 800 })).replace(/```json\n?|\n?```/g, '').trim();
     let result;
     try { result = JSON.parse(raw); } catch {
       console.error('suggest-questions: invalid JSON from AI:', raw);
@@ -2501,13 +2516,8 @@ ${questions.slice(0, 3).map(q => `- ${q.text}: ${q.score}/10`).join('\n')}
 
 Respond with exactly 3 bullet points starting with •`;
 
-    const message = await anthropic.messages.create({
-      model: 'claude-haiku-4-5-20251001',
-      max_tokens: 300,
-      messages: [{ role: 'user', content: prompt }],
-    });
-
-    res.json({ analysis: message.content[0].text });
+    const analysis = await callLocalAI(prompt, { maxTokens: 300 });
+    res.json({ analysis });
   } catch (error) {
     console.error('AI analysis error:', error);
     res.status(500).json({ error: error.message });
@@ -2530,13 +2540,7 @@ Question: "${question}"
 Respond ONLY with valid JSON, no markdown, no explanation:
 {"category": "category name", "subcategory": "subcategory name"}`;
 
-    const message = await anthropic.messages.create({
-      model: 'claude-haiku-4-5-20251001',
-      max_tokens: 100,
-      messages: [{ role: 'user', content: prompt }],
-    });
-
-    const text = message.content[0].text.replace(/```json\n?|\n?```/g, '').trim();
+    const text = (await callLocalAI(prompt, { json: true, maxTokens: 100 })).replace(/```json\n?|\n?```/g, '').trim();
     let result;
     try {
       result = JSON.parse(text);
@@ -2547,6 +2551,44 @@ Respond ONLY with valid JSON, no markdown, no explanation:
     res.json(result);
   } catch (error) {
     console.error('Categorize error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// --- AI gateway: lets other Koryo deployments use this box's local model instead of
+// running their own. Guarded by a shared key (AI_GATEWAY_KEY) and a basic per-IP rate
+// limit, since this route is reachable from the public internet, not just the tailnet.
+const aiGatewayHits = new Map(); // ip -> { count, windowStart }
+const AI_GATEWAY_WINDOW_MS = 60_000;
+const AI_GATEWAY_MAX_PER_WINDOW = 20;
+
+receiver.app.post('/api/ai-gateway/generate', async (req, res) => {
+  if (!process.env.AI_GATEWAY_KEY || req.headers['x-gateway-key'] !== process.env.AI_GATEWAY_KEY) {
+    return res.status(401).json({ error: 'invalid or missing gateway key' });
+  }
+
+  const ip = req.ip;
+  const now = Date.now();
+  const hit = aiGatewayHits.get(ip);
+  if (!hit || now - hit.windowStart > AI_GATEWAY_WINDOW_MS) {
+    aiGatewayHits.set(ip, { count: 1, windowStart: now });
+  } else {
+    hit.count++;
+    if (hit.count > AI_GATEWAY_MAX_PER_WINDOW) {
+      return res.status(429).json({ error: 'rate limit exceeded, try again shortly' });
+    }
+  }
+
+  try {
+    const { prompt, json, maxTokens } = req.body;
+    if (!prompt?.trim()) return res.status(400).json({ error: 'prompt is required' });
+    const response = await callLocalAI(prompt, {
+      json: !!json,
+      maxTokens: Math.min(Number(maxTokens) || 500, 1000),
+    });
+    res.json({ response });
+  } catch (error) {
+    console.error('AI gateway error:', error);
     res.status(500).json({ error: error.message });
   }
 });

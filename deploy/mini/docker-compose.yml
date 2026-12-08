@@ -17,6 +17,14 @@ services:
       retries: 10
     networks: [koryo]
 
+  ollama:
+    image: ollama/ollama:latest
+    container_name: koryo-ollama
+    restart: unless-stopped
+    volumes:
+      - koryo_ollama:/root/.ollama
+    networks: [koryo]
+
   server:
     build:
       context: ../../server
@@ -27,11 +35,14 @@ services:
       DATABASE_URL: postgresql://koryo:${POSTGRES_PASSWORD}@postgres:5432/koryo_client_demo
       MASTER_DATABASE_URL: postgresql://koryo:${POSTGRES_PASSWORD}@postgres:5432/koryo_master
       DATABASE_SSL: "false"
+      OLLAMA_URL: http://ollama:11434/api/generate
     ports:
       - "3001:8080"
     depends_on:
       postgres:
         condition: service_healthy
+      ollama:
+        condition: service_started
     networks: [koryo]
 
   app:
@@ -54,3 +65,4 @@ networks:
 
 volumes:
   koryo_pgdata:
+  koryo_ollama:
