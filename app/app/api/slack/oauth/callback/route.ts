@@ -11,7 +11,10 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const backendUrl = process.env.NEXT_PUBLIC_API_URL || '';
+    // Server-to-server call (runs inside the app container) — use the internal Docker
+    // network address when available, since the public tailnet URL isn't reachable
+    // from inside the container. NEXT_PUBLIC_API_URL remains the browser-facing fallback.
+    const backendUrl = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || '';
     const res = await fetch(`${backendUrl}/api/slack/oauth?code=${encodeURIComponent(code)}`);
     const data = await res.json();
 

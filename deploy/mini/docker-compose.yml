@@ -53,6 +53,8 @@ services:
         NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL}
     container_name: koryo-app
     restart: unless-stopped
+    environment:
+      INTERNAL_API_URL: http://server:8080
     ports:
       - "3000:3000"
     depends_on:
