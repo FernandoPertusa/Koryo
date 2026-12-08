@@ -379,7 +379,7 @@ async function provisionWorkspace({ teamId, teamName, botToken }) {
 // Attaches a real Slack workspace to an existing, manually-created company: migrates every
 // workspace-scoped row from the synthetic signup id to the real Slack team id, then points
 // the workspace record at Slack. Used by the "Connect Slack" flow for self-signup companies.
-async function attachSlackToWorkspace({ attachWorkspaceId, teamId, teamName, botToken }) {
+async function attachSlackToWorkspace({ attachWorkspaceId, teamId, teamName, botToken, actingUserId, authedSlackUserId }) {
   const alreadyConnected = await masterPool.query(
     'SELECT slack_team_id, team_name FROM workspaces WHERE slack_team_id = $1',
     [teamId]
@@ -407,6 +407,30 @@ async function attachSlackToWorkspace({ attachWorkspaceId, teamId, teamName, bot
       await client.query(`UPDATE ${t} SET workspace_id = $1 WHERE workspace_id = $2`, [teamId, attachWorkspaceId]);
     }
     await client.query('UPDATE users SET slack_workspace_id = $1 WHERE slack_workspace_id = $2', [teamId, attachWorkspaceId]);
+
+    // Re-key the connecting admin's row to their real Slack user id, so a later Slack sync
+    // recognizes them as the same person instead of inserting a duplicate row for them.
+    let rekeyedUserId = actingUserId;
+    if (authedSlackUserId && actingUserId && authedSlackUserId !== actingUserId) {
+      const existingSlackRow = await client.query('SELECT id FROM users WHERE id = $1', [authedSlackUserId]);
+      if (existingSlackRow.rows.length === 0) {
+        const userIdRefTables = ['responses', 'response_comments', 'email_survey_tokens', 'password_reset_tokens', 'user_preferences'];
+        for (const t of userIdRefTables) {
+          await client.query(`UPDATE ${t} SET user_id = $1 WHERE user_id = $2`, [authedSlackUserId, actingUserId]);
+        }
+        await client.query(
+          'UPDATE survey_sends SET user_ids = array_replace(user_ids, $2, $1) WHERE $2 = ANY(user_ids)',
+          [authedSlackUserId, actingUserId]
+        );
+        await client.query(
+          'UPDATE groups SET member_ids = array_replace(member_ids, $2, $1) WHERE $2 = ANY(member_ids)',
+          [authedSlackUserId, actingUserId]
+        );
+        await client.query('UPDATE users SET id = $1, is_slack_member = true WHERE id = $2', [authedSlackUserId, actingUserId]);
+        rekeyedUserId = authedSlackUserId;
+      }
+    }
+
     await client.query('COMMIT');
   } catch (e) {
     await client.query('ROLLBACK');
@@ -425,7 +449,7 @@ async function attachSlackToWorkspace({ attachWorkspaceId, teamId, teamName, bot
   botTokenCache.delete(attachWorkspaceId);
   botTokenCache.delete(teamId);
 
-  return { previousCompanyName };
+  return { previousCompanyName, rekeyedUserId };
 }
 
 // OAuth install callback — called by Next.js /api/slack/oauth/callback
@@ -470,10 +494,13 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
     const botToken = data.access_token;
 
     if (attach) {
-      const result = await attachSlackToWorkspace({ attachWorkspaceId: attach.attachWorkspaceId, teamId, teamName, botToken });
+      const result = await attachSlackToWorkspace({
+        attachWorkspaceId: attach.attachWorkspaceId, teamId, teamName, botToken,
+        actingUserId: attach.userId, authedSlackUserId: data.authed_user?.id,
+      });
       if (result.error) return res.status(409).json({ error: result.error });
 
-      const actingUserRes = await pool.query('SELECT * FROM users WHERE id = $1', [attach.userId]);
+      const actingUserRes = await pool.query('SELECT * FROM users WHERE id = $1', [result.rekeyedUserId || attach.userId]);
       const actingUser = actingUserRes.rows[0];
       if (!actingUser) return res.status(404).json({ error: 'Your account could not be found after connecting. Please log in again.' });
 
