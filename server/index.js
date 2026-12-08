@@ -55,8 +55,10 @@ async function getBotToken(workspaceId) {
 }
 
 const mailer = nodemailer.createTransport({
-  service: 'gmail',
-  auth: { user: process.env.GMAIL_USER, pass: process.env.GMAIL_APP_PASSWORD },
+  host: process.env.SMTP_HOST,
+  port: Number(process.env.SMTP_PORT) || 465,
+  secure: process.env.SMTP_SECURE !== 'false',
+  auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD },
 });
 
 if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
@@ -241,7 +243,7 @@ receiver.app.post('/api/auth/forgot-password', async (req, res) => {
     const appUrl = process.env.APP_URL || 'https://koryo.vercel.app';
     const resetLink = `${appUrl}/reset-password?token=${token}`;
     await mailer.sendMail({
-      from: `"Koryo" <${process.env.GMAIL_USER}>`,
+      from: `"Koryo" <${process.env.SMTP_USER}>`,
       to: user.email,
       subject: 'Reset your Koryo password',
       html: `
@@ -424,7 +426,7 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
             const appUrl    = process.env.APP_URL || 'https://koryo.vercel.app';
             const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
             await mailer.sendMail({
-              from: `"Koryo" <${process.env.GMAIL_USER}>`,
+              from: `"Koryo" <${process.env.SMTP_USER}>`,
               to: email,
               subject: 'Welcome to Koryo — set your password',
               html: `
@@ -590,7 +592,7 @@ receiver.app.post('/api/super-admin/workspaces', requireAuth, requireSuperAdmin,
           const appUrl = process.env.APP_URL || 'https://koryo.vercel.app';
           const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
           await mailer.sendMail({
-            from: `"Koryo" <${process.env.GMAIL_USER}>`,
+            from: `"Koryo" <${process.env.SMTP_USER}>`,
             to: u.email,
             subject: 'Welcome to Koryo — set your password',
             html: `
@@ -997,7 +999,7 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
 
       try {
         await mailer.sendMail({
-          from: `"Koryo" <${process.env.GMAIL_USER}>`,
+          from: `"Koryo" <${process.env.SMTP_USER}>`,
           to: user.email,
           subject: `💜 ${survey.title} — share your feedback`,
           html: `
@@ -1893,7 +1895,7 @@ receiver.app.post('/api/users/:id/send-setup-email', requireAuth, requireRole('h
     const roleLabel = u.app_role === 'hr_admin' ? 'HR Admin' : 'Polls Creator';
 
     await mailer.sendMail({
-      from: `"Koryo" <${process.env.GMAIL_USER}>`,
+      from: `"Koryo" <${process.env.SMTP_USER}>`,
       to: u.email,
       subject: 'Welcome to Koryo — set your password',
       html: `
