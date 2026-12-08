@@ -129,8 +129,8 @@ export default function SettingsPage() {
           <h1 className="text-2xl font-bold text-gray-900">Settings</h1>
         </div>
 
-        {/* Billing (hr_admin only) */}
-        {isAdmin && (
+        {/* Billing (hr_admin only) — hidden by default; set NEXT_PUBLIC_SHOW_BILLING=true to re-enable */}
+        {isAdmin && process.env.NEXT_PUBLIC_SHOW_BILLING === 'true' && (
           <div className="bg-white rounded-xl shadow p-6 mb-6">
             <h2 className="font-semibold text-gray-700 text-lg mb-4">Billing</h2>
 

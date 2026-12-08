@@ -45,7 +45,7 @@ export default function AuthShell({ children }: { children: React.ReactNode }) {
         className="main-content-shell"
         style={{ flex: 1, overflowY: 'auto', height: '100%', display: 'flex', flexDirection: 'column' }}
       >
-        <TrialBanner />
+        {process.env.NEXT_PUBLIC_SHOW_BILLING === 'true' && <TrialBanner />}
         {children}
       </main>
 
