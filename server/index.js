@@ -139,6 +139,11 @@ const receiver = new ExpressReceiver({
   signingSecret: process.env.SLACK_SIGNING_SECRET,
 });
 
+// Behind Tailscale Serve/Funnel (or any single reverse proxy) the container only ever sees the
+// proxy's own connection — trust its X-Forwarded-For so req.ip is the real caller, which the
+// rate limiters below rely on.
+receiver.app.set('trust proxy', true);
+
 receiver.app.use(require('express').json());
 
 receiver.app.use((req, res, next) => {
@@ -319,9 +324,31 @@ receiver.app.post('/api/auth/reset-password', async (req, res) => {
   }
 });
 
+// Simple in-memory sliding-window rate limiter, keyed by IP. Good enough for a single-instance
+// deployment; resets on restart and isn't shared across replicas.
+function rateLimit({ windowMs, max, message = 'Too many requests, please try again shortly' }) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const key = req.ip;
+    const now = Date.now();
+    const hit = hits.get(key);
+    if (!hit || now - hit.windowStart > windowMs) {
+      hits.set(key, { count: 1, windowStart: now });
+    } else {
+      hit.count++;
+      if (hit.count > max) return res.status(429).json({ error: message });
+    }
+    next();
+  };
+}
+
+// A handful of self-signups per IP per hour is plenty for real use and blocks a quick script
+// from mass-creating companies on a publicly reachable instance.
+const signupRateLimit = rateLimit({ windowMs: 60 * 60 * 1000, max: 5, message: 'Too many signups from this address, please try again later' });
+
 // Auth: public self-service signup — creates a new workspace and its first
 // hr_admin in one step, with full permanent access (no Slack, no billing).
-receiver.app.post('/api/auth/signup', async (req, res) => {
+receiver.app.post('/api/auth/signup', signupRateLimit, async (req, res) => {
   try {
     const { company_name, name, email, password } = req.body;
     if (!company_name?.trim() || !name?.trim() || !email?.trim() || !password) {
@@ -2605,7 +2632,11 @@ receiver.app.post('/api/stripe/webhook', async (req, res) => {
   res.json({ received: true });
 });
 
-receiver.app.post('/api/ai/suggest-questions', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+// These run against a local, CPU-bound model shared by the whole instance — a per-IP cap keeps
+// one user from starving everyone else, not just abuse from the outside.
+const aiFeatureRateLimit = rateLimit({ windowMs: 60_000, max: 10 });
+
+receiver.app.post('/api/ai/suggest-questions', requireAuth, requireRole('hr_admin', 'polls_creator'), aiFeatureRateLimit, async (req, res) => {
   try {
     const { topic, existingQuestions = [] } = req.body;
     if (!topic?.trim()) return res.status(400).json({ error: 'topic is required' });
@@ -2639,7 +2670,7 @@ Respond ONLY with valid JSON, no markdown, no explanation:
   }
 });
 
-receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), aiFeatureRateLimit, async (req, res) => {
   try {
     const { title, questions, scores, responseRate, responded, sentTo } = req.body;
 
@@ -2664,7 +2695,7 @@ Respond with exactly 3 bullet points starting with •`;
   }
 });
 
-receiver.app.post('/api/categorize-question', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+receiver.app.post('/api/categorize-question', requireAuth, requireRole('hr_admin', 'polls_creator'), aiFeatureRateLimit, async (req, res) => {
   try {
     const { question } = req.body;
     const prompt = `You are an HR survey expert. Given this employee survey question, classify it into one of these categories and subcategories.
@@ -2698,25 +2729,11 @@ Respond ONLY with valid JSON, no markdown, no explanation:
 // --- AI gateway: lets other Koryo deployments use this box's local model instead of
 // running their own. Guarded by a shared key (AI_GATEWAY_KEY) and a basic per-IP rate
 // limit, since this route is reachable from the public internet, not just the tailnet.
-const aiGatewayHits = new Map(); // ip -> { count, windowStart }
-const AI_GATEWAY_WINDOW_MS = 60_000;
-const AI_GATEWAY_MAX_PER_WINDOW = 20;
+const aiGatewayRateLimit = rateLimit({ windowMs: 60_000, max: 20, message: 'rate limit exceeded, try again shortly' });
 
-receiver.app.post('/api/ai-gateway/generate', async (req, res) => {
+receiver.app.post('/api/ai-gateway/generate', aiGatewayRateLimit, async (req, res) => {
   if (!process.env.AI_GATEWAY_KEY || req.headers['x-gateway-key'] !== process.env.AI_GATEWAY_KEY) {
     return res.status(401).json({ error: 'invalid or missing gateway key' });
-  }
-
-  const ip = req.ip;
-  const now = Date.now();
-  const hit = aiGatewayHits.get(ip);
-  if (!hit || now - hit.windowStart > AI_GATEWAY_WINDOW_MS) {
-    aiGatewayHits.set(ip, { count: 1, windowStart: now });
-  } else {
-    hit.count++;
-    if (hit.count > AI_GATEWAY_MAX_PER_WINDOW) {
-      return res.status(429).json({ error: 'rate limit exceeded, try again shortly' });
-    }
   }
 
   try {
