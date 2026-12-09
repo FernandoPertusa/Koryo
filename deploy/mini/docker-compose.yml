@@ -25,6 +25,22 @@ services:
       - koryo_ollama:/root/.ollama
     networks: [koryo]
 
+  umami:
+    image: ghcr.io/umami-software/umami:postgresql-latest
+    container_name: koryo-umami
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://koryo:${POSTGRES_PASSWORD}@postgres:5432/umami
+      APP_SECRET: ${UMAMI_APP_SECRET}
+    ports:
+      # Loopback only - this box has no firewall, so an explicit bind is the only thing
+      # keeping it off the LAN. Reached via `tailscale serve` (see deploy/mini/README.md).
+      - "127.0.0.1:3002:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [koryo]
+
   server:
     build:
       context: ../../server
@@ -51,6 +67,8 @@ services:
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
         NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL}
+        NEXT_PUBLIC_UMAMI_SCRIPT_URL: ${NEXT_PUBLIC_UMAMI_SCRIPT_URL}
+        NEXT_PUBLIC_UMAMI_WEBSITE_ID: ${NEXT_PUBLIC_UMAMI_WEBSITE_ID}
     container_name: koryo-app
     restart: unless-stopped
     environment:
