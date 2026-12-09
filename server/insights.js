@@ -236,6 +236,7 @@ function computeInsights({ questions = [], responses = [], comments = [], sentTo
 
   return {
     respondents,
+    lowSample: respondents > 0 && respondents < LOW_SAMPLE,
     sentTo,
     responseRate,
     avg: current.avg,

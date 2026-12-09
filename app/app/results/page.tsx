@@ -1017,6 +1017,8 @@ ${categoriesHtml}
                             summary={summary}
                             writing={analyzing}
                             focusCount={insights ? Math.min(2, insights.focus.length) || 1 : 0}
+                            drivers={insights?.drivers}
+                            lowSample={insights?.lowSample}
                           />
                         )}
                         {analysisError && (

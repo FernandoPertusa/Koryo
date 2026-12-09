@@ -75,7 +75,12 @@ async function run(s, withOld) {
   const total = Date.now() - t0;
   const secs = ms => (ms ? `${(ms / 1000).toFixed(1)}s` : '-');
   console.log(`--- new (prompt ~${Math.round(prompt.length / 4)} tokens; first token ${secs(marks.first)}, headline ${secs(marks.headline)}, first focus ${secs(marks.focus1)}, done ${secs(total)})`);
-  console.log(JSON.stringify(finalizeSummary(text), null, 2));
+  const summary = finalizeSummary(text);
+  console.log(JSON.stringify(summary, null, 2));
+  // The UI shows the computed numbers, so any digit the model wrote is a possible invention
+  const texts = [summary.headline, ...summary.focus.flatMap(f => [f.why, f.action]), summary.strength?.why || ''];
+  const withDigits = texts.filter(t => /\d/.test(t));
+  console.log(withDigits.length ? `!! numbers written by the model: ${JSON.stringify(withDigits)}` : 'ok: no numbers written by the model');
 }
 
 (async () => {

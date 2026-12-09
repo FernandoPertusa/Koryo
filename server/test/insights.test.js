@@ -67,6 +67,7 @@ test('growth issue: changes since the previous survey are detected and become tr
 test('tiny sample: no impact, a small-sample note, nothing invented', () => {
   const ins = insightsOf(byName['tiny-sample']);
   assert.equal(ins.respondents, 1);
+  assert.equal(ins.lowSample, true);
   assert.equal(ins.impactAvailable, false);
   assert.ok(ins.notes.some(n => n.startsWith('Only 1 response')));
   assert.ok(ins.notes.some(n => n.includes('at least 10 responses')));

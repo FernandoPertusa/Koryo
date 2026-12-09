@@ -15,6 +15,7 @@ export type DriverInsight = {
 
 export type Insights = {
   respondents: number;
+  lowSample: boolean;
   sentTo: number;
   responseRate: number | null;
   avg: number | null;
@@ -143,12 +144,33 @@ export function InsightsPanel({ insights }: { insights: Insights }) {
   );
 }
 
+// Exact computed figures shown next to the AI text, so the model never has to quote numbers
+function AreaFacts({ d, tone }: { d?: DriverInsight; tone: 'focus' | 'strength' }) {
+  if (!d) return null;
+  return (
+    <span className="flex items-center gap-2 shrink-0">
+      <Change value={d.change} />
+      <ImpactBadge label={d.impactLabel} />
+      <span className="text-xs text-gray-400 whitespace-nowrap">{tone === 'focus' ? `${d.unfavorable}% unfavorable` : `${d.favorable}% favorable`}</span>
+      <span className="text-sm font-bold tabular-nums" style={{ color: d.avg >= 8 ? '#059669' : d.avg >= 5 ? '#B45309' : '#DC2626' }}>{d.avg.toFixed(1)}</span>
+    </span>
+  );
+}
+
 // The AI-written summary, shown piece by piece while it streams
-export function AISummaryCard({ summary, writing, focusCount }: { summary: AISummary; writing: boolean; focusCount: number }) {
+export function AISummaryCard({ summary, writing, focusCount, drivers = [], lowSample = false }: { summary: AISummary; writing: boolean; focusCount: number; drivers?: DriverInsight[]; lowSample?: boolean }) {
   const pending = writing ? Math.max(0, focusCount - summary.focus.length) : 0;
+  const factsFor = (area: string) => drivers.find(d => d.driver === area);
   return (
     <div className="mb-5 bg-indigo-50 border border-indigo-100 rounded-lg p-4">
-      <p className="text-xs font-semibold text-indigo-400 uppercase tracking-wide mb-2">✦ AI summary</p>
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <p className="text-xs font-semibold text-indigo-400 uppercase tracking-wide">✦ AI summary</p>
+        {lowSample && (
+          <span className="text-xs font-semibold px-2 py-0.5 rounded-full" style={{ background: '#FEF3C7', color: '#92400E' }} title="Fewer than 5 responses: treat this summary as indicative">
+            Indicative
+          </span>
+        )}
+      </div>
       {summary.headline
         ? <p className="text-sm font-semibold text-gray-800 mb-3">{summary.headline}</p>
         : writing && <div className="h-4 rounded bg-indigo-100 animate-pulse mb-3" style={{ width: '70%' }} />}
@@ -156,7 +178,10 @@ export function AISummaryCard({ summary, writing, focusCount }: { summary: AISum
       <div className="space-y-2">
         {summary.focus.map(f => (
           <div key={f.area} className="bg-white rounded-lg border border-indigo-100 px-3 py-2.5">
-            <p className="text-sm font-semibold text-gray-800">{f.area}</p>
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <p className="text-sm font-semibold text-gray-800">{f.area}</p>
+              <AreaFacts d={factsFor(f.area)} tone="focus" />
+            </div>
             {f.why && <p className="text-sm text-gray-600 mt-0.5">{f.why}</p>}
             {f.action && <p className="text-sm mt-1.5" style={{ color: '#4338CA' }}><span className="font-semibold">Next step: </span>{f.action}</p>}
           </div>
@@ -170,9 +195,12 @@ export function AISummaryCard({ summary, writing, focusCount }: { summary: AISum
       </div>
 
       {summary.strength && (
-        <p className="text-sm text-gray-600 mt-3">
-          <span className="font-semibold" style={{ color: '#059669' }}>Protect {summary.strength.area}: </span>{summary.strength.why}
-        </p>
+        <div className="mt-3 flex items-start justify-between gap-3 flex-wrap">
+          <p className="text-sm text-gray-600 min-w-0 flex-1">
+            <span className="font-semibold" style={{ color: '#059669' }}>Protect {summary.strength.area}: </span>{summary.strength.why}
+          </p>
+          <AreaFacts d={factsFor(summary.strength.area)} tone="strength" />
+        </div>
       )}
     </div>
   );
