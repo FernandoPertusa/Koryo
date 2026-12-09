@@ -36,12 +36,22 @@ sign up and create your own company, no Slack required. This is a demo instance 
 - Response rate, average score, and per-category breakdown
 - Individual question scores with comment collection
 - Score-over-time timeline (global, by category, or eNPS view)
+- **Key insights** (computed instantly, no AI): areas to focus on first and strengths to protect,
+  ranked like Workday Peakon's priorities (how far below the survey's average × impact on
+  engagement), where impact is the correlation of each area with the "recommend this company" /
+  "stay" answers (needs 10+ responses). Also flags changes since the previous survey, split
+  opinions, burnout risk (high demands with low support, from the job demands-resources model)
+  and small-sample or low-participation results. Logic in `server/insights.js`
+- **Trends** — areas, overall score and eNPS that moved notably between the last two surveys
 - CSV export
 
 ### AI features
-- **AI Summary** — 3-bullet executive summary of each survey result
-- **Sentiment analysis** — positive / neutral / negative label with a 0–100 score
-- **Trend predictions** — compares the last two surveys and surfaces significant changes by category
+- **AI Summary** — written from the key insights and the most relevant comments, never from raw
+  averages: a headline, the top focus areas with why they matter and a next step for managers, and
+  the strength to protect. The model may only name areas from the insights and does not write
+  numbers (the card shows the exact computed figures next to its text). Streams piece by piece in
+  ~25–50 s on CPU. `node server/scripts/eval-analysis.js [--old]` runs it on the synthetic
+  scenarios in `server/test/fixtures` to check changes to the prompt
 - **AI question suggestions** — generates 3 questions from a survey title, auto-assigns category
   and subcategory, inline-editable before adding. Questions are streamed: each appears as soon as
   the model has written it
@@ -135,6 +145,8 @@ of the Docker one). Then:
 ```bash
 node index.js
 ```
+
+Run the backend tests (Node's built-in runner, no extra dependencies) with `npm test`.
 
 For real Slack events while developing, tunnel the backend (e.g. `ngrok http 3001`) and point your
 Slack App's **OAuth Redirect URL** and **Interactivity Request URL** at the tunnel's
