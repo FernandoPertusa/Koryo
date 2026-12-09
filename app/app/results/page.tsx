@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef } from 'react';
 import api from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { useTourAction } from '../components/Tour';
 
 const NPS_QUESTION_MARKER = 'recommend this company as a place to work';
 
@@ -297,6 +298,24 @@ export default function ResultsPage() {
       setLoading(false);
     }
   };
+
+  // Set once the tour has opened (or tried to open) a result, so a failed load isn't retried on every nudge
+  const tourOpenedRef = useRef(false);
+  useTourAction(action => {
+    if (action === 'results:open-first' && !selectedSurvey && !tourOpenedRef.current) {
+      const inTab = filteredSurveys.filter(s => (s.survey_type || 'engagement') === activeResultsTab);
+      const first = inTab.find(s => s.response_count > 0) || inTab[0];
+      if (first) { tourOpenedRef.current = true; loadResults(first); }
+    }
+    if (action === 'reset') {
+      tourOpenedRef.current = false;
+      if (!isPollsCreator && activeResultsTab !== 'engagement') setActiveResultsTab('engagement');
+      if (selectedSurvey) {
+        setSelectedSurvey(null); setData(null); setAnalysis(null);
+        if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
+      }
+    }
+  });
 
   const toggleCategory = (cat: string) => setOpenCategories(prev => ({ ...prev, [cat]: !prev[cat] }));
 
@@ -652,7 +671,7 @@ ${categoriesHtml}
 
         {/* TIMELINE — engagement only */}
         {activeResultsTab === 'engagement' && timelineAll.length >= 2 && (
-          <div className="bg-white rounded-xl shadow p-5 mb-6">
+          <div className="bg-white rounded-xl shadow p-5 mb-6" data-tour="results-timeline">
             <div className="flex justify-between items-start mb-4 gap-3 flex-wrap">
               <div>
                 <p className="font-semibold text-gray-800">Score over time</p>
@@ -750,7 +769,7 @@ ${categoriesHtml}
         </div>
 
         {/* SURVEY LIST */}
-        <div className="bg-white rounded-xl shadow mb-6 overflow-hidden">
+        <div className="bg-white rounded-xl shadow mb-6 overflow-hidden" data-tour="results-list">
           {filteredSurveys.filter(s => (s.survey_type || 'engagement') === activeResultsTab).length === 0 ? (
             <p className="text-gray-400 text-sm p-6">No {activeResultsTab === 'engagement' ? 'surveys' : 'polls'} found.</p>
           ) : (
@@ -785,7 +804,7 @@ ${categoriesHtml}
                     {loading ? <p className="text-gray-400 text-sm">Loading...</p> : data ? (
                       <>
                         {/* STATS */}
-                        <div className="flex gap-4 mb-5">
+                        <div className="flex gap-4 mb-5" data-tour="results-stats">
                           <div className="rounded-lg px-4 py-3 flex-1 text-center" style={{ background: '#F9FAFB', border: '1px solid #E5E7EB' }}>
                             <p className="text-2xl font-bold text-gray-800">{data.responded}</p>
                             <p className="text-xs text-gray-400 mt-1">Responded</p>
@@ -868,7 +887,7 @@ ${categoriesHtml}
                           <>
                         {/* SCORE / NPS TOGGLE */}
                         {npsResult && (
-                          <div className="flex gap-1 mb-4 bg-gray-100 rounded-lg p-1 w-fit">
+                          <div className="flex gap-1 mb-4 bg-gray-100 rounded-lg p-1 w-fit" data-tour="results-score">
                             <button onClick={() => setScoreView('score')} className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${scoreView === 'score' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500'}`}>Score</button>
                             <button onClick={() => setScoreView('nps')} className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${scoreView === 'nps' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500'}`}>eNPS</button>
                           </div>
@@ -876,7 +895,7 @@ ${categoriesHtml}
 
                         {/* OVERALL SCORE */}
                         {scoreView === 'score' && globalScore !== null && (
-                          <div className="bg-white rounded-xl border p-5 mb-5">
+                          <div className="bg-white rounded-xl border p-5 mb-5" data-tour="results-score">
                             <div className="flex items-center gap-5">
                               <div className="text-center shrink-0">
                                 <p className="font-bold leading-none" style={{ fontSize: '3.5rem', color: scoreColor(globalScore) }}>{globalScore.toFixed(1)}</p>
@@ -896,7 +915,7 @@ ${categoriesHtml}
 
                         {/* NPS WIDGET */}
                         {scoreView === 'nps' && npsResult && (
-                          <div className="bg-white rounded-xl border p-5 mb-5">
+                          <div className="bg-white rounded-xl border p-5 mb-5" data-tour="results-score">
                             <div className="flex items-start justify-between mb-4">
                               <div>
                                 <p className="text-xs text-gray-400 uppercase tracking-wide font-semibold mb-1">Employee NPS</p>
@@ -940,7 +959,7 @@ ${categoriesHtml}
                         )}
 
                         {/* ACTIONS */}
-                        <div className="flex gap-2 mb-5">
+                        <div className="flex gap-2 mb-5" data-tour="results-actions">
                           {isAIEnabled ? (
                             analyzing ? (
                               <button className="btn-analyzing flex-1" disabled><span>✦ Analyzing...</span></button>
@@ -984,7 +1003,7 @@ ${categoriesHtml}
 
                         {/* TABS */}
                         {data.responses.length > 0 && (
-                          <div className="flex gap-1 mb-4 bg-gray-100 rounded-lg p-1">
+                          <div className="flex gap-1 mb-4 bg-gray-100 rounded-lg p-1" data-tour="results-breakdown">
                             <button onClick={() => setActiveTab('categories')} className={`flex-1 py-1.5 rounded-md text-sm font-medium transition-all ${activeTab === 'categories' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>Categories</button>
                             <button onClick={() => setActiveTab('radar')} className={`flex-1 py-1.5 rounded-md text-sm font-medium transition-all ${activeTab === 'radar' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>Radar chart</button>
                           </div>
@@ -1018,13 +1037,13 @@ ${categoriesHtml}
                                 <button onClick={toggleAll} className="text-xs text-indigo-500 hover:text-indigo-700">{allExpanded ? 'Collapse all ▲' : 'Expand all ▼'}</button>
                               </div>
                             )}
-                            {sortedCategories.map(([cat, subs]) => {
+                            {sortedCategories.map(([cat, subs], catIdx) => {
                               const catScores = Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores));
                               const catAvg = avg(catScores);
                               const isOpen = openCategories[cat];
                               const totalQuestions = Object.values(subs).reduce((acc: number, s: any) => acc + s.questions.length, 0);
                               return (
-                                <div key={cat} className="mb-3 bg-white rounded-xl border overflow-hidden">
+                                <div key={cat} className="mb-3 bg-white rounded-xl border overflow-hidden" data-tour={catIdx === 0 ? 'results-breakdown' : undefined}>
                                   <button onClick={() => toggleCategory(cat)} className="w-full flex items-center justify-between px-5 py-4 transition-colors" style={{ backgroundColor: catHeaderBg(catAvg) }}>
                                     <div className="flex items-center gap-3">
                                       <span className="font-semibold text-gray-800">{cat}</span>

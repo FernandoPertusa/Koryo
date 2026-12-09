@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 import api from '../lib/api';
+import { TOUR_RESTART_EVENT } from '../components/Tour';
 
 type TrialStatus = {
   plan: string;
@@ -305,6 +306,24 @@ export default function SettingsPage() {
               ))}
             </div>
           </div>
+        </div>
+
+        {/* Product tour */}
+        <div className="bg-white rounded-xl shadow p-6 mt-6">
+          <h2 className="font-semibold text-gray-700 text-lg mb-1">Product tour</h2>
+          <p style={{ fontSize: '0.8rem', color: '#9CA3AF', marginBottom: 14 }}>
+            Replay the guided tour of Koryo, including the walkthrough of Users, Surveys and Results.
+          </p>
+          <button
+            onClick={() => window.dispatchEvent(new Event(TOUR_RESTART_EVENT))}
+            style={{
+              padding: '8px 16px', borderRadius: 8, fontSize: '0.8rem', fontWeight: 600,
+              border: '1.5px solid #4F46E5', background: 'white', color: '#4F46E5',
+              cursor: 'pointer', fontFamily: 'inherit',
+            }}
+          >
+            Take the tour again
+          </button>
         </div>
 
       </div>

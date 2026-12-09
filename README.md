@@ -19,6 +19,9 @@ sign up and create your own company, no Slack required. This is a demo instance 
   from the Users page; this imports its members and enables Slack DM delivery, while keeping all
   surveys, responses and users already created
 - Or install straight from Slack (`/api/slack/install-url`) if you'd rather start there
+- **Guided product tour** — a 5-step intro on first login, plus an optional "Show me more"
+  walkthrough of Users, Surveys and Results (role-aware; it opens menus and forms to show them but
+  never saves or sends anything). Replay it any time from Settings → Product tour
 
 ### Surveys
 - **Engagement surveys** — multi-page modal with 60+ questions across 4 categories (Engagement,

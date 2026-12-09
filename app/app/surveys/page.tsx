@@ -2,6 +2,7 @@
 import { useState, useEffect } from 'react';
 import api from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { useTourAction } from '../components/Tour';
 
 type Question = { text: string; sub: string; };
 
@@ -126,6 +127,17 @@ export default function SurveysPage() {
   const [showSurveyList, setShowSurveyList] = useState(true);
   const [filterMode, setFilterMode] = useState<'all' | 'sent' | 'drafts'>('all');
   const [activeTab, setActiveTab] = useState<'engagement' | 'polls'>(isPollsCreator ? 'polls' : 'engagement');
+
+  useTourAction(action => {
+    if (action === 'surveys:engagement' || action === 'reset') {
+      setShowCreateForm(false);
+      setShowSurveyList(true);
+      setFilterMode('all');
+      if (action === 'surveys:engagement' && !isPollsCreator) setActiveTab('engagement');
+    }
+    if (action === 'surveys:new-survey' && !isPollsCreator) { setActiveTab('engagement'); setShowCreateForm(true); }
+    if (action === 'surveys:new-poll') { setActiveTab('polls'); setShowCreateForm(true); }
+  });
   const [pollTitle, setPollTitle] = useState('');
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollQuestions, setPollQuestions] = useState<{ text: string; type: 'free' | 'predefined'; options: string[]; newOption: string }[]>([]);
@@ -403,6 +415,7 @@ export default function SurveysPage() {
             </div>
           </div>
           <button
+            data-tour="surveys-new"
             onClick={() => setShowCreateForm(f => !f)}
             style={{
               display: 'flex', alignItems: 'center', gap: '7px',
@@ -430,7 +443,7 @@ export default function SurveysPage() {
 
         {/* TAB SWITCHER */}
         <div className="mb-5">
-          <div className="surveys-tab-switcher">
+          <div className="surveys-tab-switcher" data-tour="surveys-tabs">
             {!isPollsCreator && (
               <div
                 className="tab-indicator"
@@ -520,6 +533,7 @@ export default function SurveysPage() {
             </button>
           </div>
           <input
+            data-tour="surveys-title"
             className="w-full border rounded-lg p-3 mb-5 text-gray-800"
             placeholder="Survey title"
             value={title}
@@ -527,7 +541,7 @@ export default function SurveysPage() {
           />
 
           {/* QUESTION BANK */}
-          <div className="mb-5">
+          <div className="mb-5" data-tour="surveys-bank">
             <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-3">Question bank</p>
             {Object.entries(QUESTION_BANK).map(([category, questions]) => (
               <div key={category} className="border rounded-lg mb-2 overflow-hidden">
@@ -559,7 +573,7 @@ export default function SurveysPage() {
           </div>
 
           {/* CUSTOM QUESTIONS */}
-          <div className="mb-5">
+          <div className="mb-5" data-tour="surveys-custom">
             <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-3">Custom questions</p>
             <div className="flex gap-2 mb-3">
               <input
@@ -652,13 +666,13 @@ export default function SurveysPage() {
 
           <div className="flex justify-between items-center">
             <span className="text-sm text-gray-500">{totalActive} question{totalActive !== 1 ? 's' : ''} selected</span>
-            <button onClick={createSurvey} className="btn-liquid">Save survey</button>
+            <button onClick={createSurvey} className="btn-liquid" data-tour="surveys-save">Save survey</button>
           </div>
         </div>}
 
         {/* CREATE POLL */}
         {activeTab === 'polls' && showCreateForm && (
-          <div className="bg-white rounded-xl shadow p-6 mb-4">
+          <div className="bg-white rounded-xl shadow p-6 mb-4" data-tour="surveys-poll-form">
             <div className="flex items-center justify-between mb-1">
               <h2 className="font-semibold text-gray-800 text-base">New poll</h2>
               <button onClick={() => setShowCreateForm(false)} style={{ color: '#9CA3AF', background: 'none', border: 'none', cursor: 'pointer', padding: '4px', lineHeight: 1 }}>
@@ -750,7 +764,7 @@ export default function SurveysPage() {
         )}
 
         {/* SURVEY LIST */}
-        <div className="bg-white rounded-xl shadow overflow-hidden">
+        <div className="bg-white rounded-xl shadow overflow-hidden" data-tour="surveys-list">
           {/* Collapsible header */}
           <button
             onClick={() => setShowSurveyList(prev => !prev)}
