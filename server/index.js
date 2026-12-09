@@ -5,6 +5,7 @@ const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const crypto = require('crypto');
 const masterPool = require('./db-master');
+const { validTimeZone, formatDeadline } = require('./deadline');
 const Stripe = require('stripe');
 const stripe = Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -1117,8 +1118,17 @@ receiver.app.post('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cr
 
 // Sends a survey to each user over their channel (Slack DM, or an email link when the
 // workspace has no Slack bot) and records the send. Shared by immediate and scheduled sends.
-async function deliverSurvey(survey, workspaceId, user_ids, deadline, reminder_enabled) {
+async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, reminder_enabled, timeZone) {
   const id = survey.id;
+
+  // Fetch channel preference for each user; only users of this workspace can receive it
+  const usersResult = await pool.query(
+    'SELECT id, name, email, survey_channel FROM users WHERE id = ANY($1) AND workspace_id = $2',
+    [requestedUserIds, workspaceId]
+  );
+  const userMap = {};
+  for (const u of usersResult.rows) userMap[u.id] = u;
+  const user_ids = requestedUserIds.filter(uid => userMap[uid]);
 
   // Insert send record first so it's captured even if some messages fail
   const sendRecord = await pool.query(
@@ -1126,14 +1136,6 @@ async function deliverSurvey(survey, workspaceId, user_ids, deadline, reminder_e
     [id, user_ids, deadline || null, JSON.stringify([]), reminder_enabled || false, workspaceId]
   );
   const sendId = sendRecord.rows[0].id;
-
-  // Fetch channel preference for each user
-  const usersResult = await pool.query(
-    'SELECT id, name, email, survey_channel FROM users WHERE id = ANY($1)',
-    [user_ids]
-  );
-  const userMap = {};
-  for (const u of usersResult.rows) userMap[u.id] = u;
 
   // Fetch bot token first — if none, route all users to email regardless of preference
   const botToken = await getBotToken(workspaceId);
@@ -1218,7 +1220,7 @@ async function deliverSurvey(survey, workspaceId, user_ids, deadline, reminder_e
                 </p>
                 <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
                   Your opinion matters to us. This survey only takes a moment — and your feedback makes a real difference.
-                  ${deadline ? `<br/><span style="color:#4F46E5;font-weight:600;">Deadline: ${new Date(deadline).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>` : ''}
+                  ${deadline ? `<br/><span style="color:#4F46E5;font-weight:600;">Deadline: ${formatDeadline(deadline, timeZone)}</span>` : ''}
                 </p>
 
                 <a href="${surveyLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:15px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;letter-spacing:0.01em;">
@@ -1257,13 +1259,16 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { id } = req.params;
-    const { user_ids, deadline, reminder_enabled } = req.body;
+    const { user_ids, deadline, reminder_enabled, time_zone } = req.body;
     if (!Array.isArray(user_ids) || user_ids.length === 0) return res.status(400).json({ error: 'Select at least one recipient' });
+    if (deadline && isNaN(new Date(deadline).getTime())) return res.status(400).json({ error: 'Invalid deadline' });
     const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [id, workspaceId]);
     if (surveyResult.rows.length === 0) {
       return res.status(404).json({ error: 'Survey not found' });
     }
-    const { slack, email, warnings } = await deliverSurvey(surveyResult.rows[0], workspaceId, user_ids, deadline, reminder_enabled);
+    const { slack, email, warnings } = await deliverSurvey(
+      surveyResult.rows[0], workspaceId, user_ids, deadline, reminder_enabled, validTimeZone(time_zone)
+    );
     res.json({ sent: slack + email, slack, email, warnings });
   } catch (error) {
     console.error(error);
@@ -2856,13 +2861,17 @@ receiver.app.post('/api/surveys/:id/schedule', requireAuth, requireRole('hr_admi
   try {
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
-    const { scheduled_at, user_ids, deadline, reminder_enabled } = req.body;
-    if (!scheduled_at) return res.status(400).json({ error: 'Pick a date and time' });
+    const { scheduled_at, user_ids, deadline, reminder_enabled, time_zone } = req.body;
+    if (!scheduled_at || isNaN(new Date(scheduled_at).getTime())) return res.status(400).json({ error: 'Pick a date and time' });
+    if (deadline && isNaN(new Date(deadline).getTime())) return res.status(400).json({ error: 'Invalid deadline' });
     if (!Array.isArray(user_ids) || user_ids.length === 0) return res.status(400).json({ error: 'Select at least one recipient' });
-    await pool.query(
-      'UPDATE surveys SET scheduled_at = $1, scheduled_user_ids = $2, scheduled_deadline = $3, scheduled_reminder_enabled = $4 WHERE id = $5 AND workspace_id = $6',
-      [scheduled_at, user_ids, deadline || null, !!reminder_enabled, req.params.id, workspaceId]
+    const result = await pool.query(
+      `UPDATE surveys SET scheduled_at = $1, scheduled_user_ids = $2, scheduled_deadline = $3,
+         scheduled_reminder_enabled = $4, scheduled_time_zone = $5
+       WHERE id = $6 AND workspace_id = $7`,
+      [scheduled_at, user_ids, deadline || null, !!reminder_enabled, validTimeZone(time_zone), req.params.id, workspaceId]
     );
+    if (result.rowCount === 0) return res.status(404).json({ error: 'Survey not found' });
     res.json({ scheduled: true });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -2882,18 +2891,31 @@ setInterval(async () => {
     );
     for (const survey of scheduled.rows) {
       try {
-        // Claim the schedule BEFORE sending so a later tick can't send it twice.
+        // Claim the schedule BEFORE sending so a later tick can't send it twice. The claim
+        // re-checks it is still due and returns the schedule as it is now, so a survey that
+        // was rescheduled or cancelled since the SELECT above is left alone.
+        // At most once: if delivery then fails, the schedule is gone and only logged.
         const claimed = await pool.query(
-          `UPDATE surveys SET scheduled_at = NULL, scheduled_user_ids = NULL, scheduled_deadline = NULL, scheduled_reminder_enabled = false
-           WHERE id = $1 AND scheduled_at IS NOT NULL RETURNING id`,
+          `WITH due AS (
+             SELECT id, scheduled_user_ids, scheduled_deadline, scheduled_reminder_enabled, scheduled_time_zone
+             FROM surveys
+             WHERE id = $1 AND scheduled_at IS NOT NULL AND scheduled_at <= NOW() AND scheduled_user_ids IS NOT NULL
+             FOR UPDATE
+           )
+           UPDATE surveys s SET scheduled_at = NULL, scheduled_user_ids = NULL, scheduled_deadline = NULL,
+             scheduled_reminder_enabled = false, scheduled_time_zone = NULL
+           FROM due WHERE s.id = due.id
+           RETURNING due.scheduled_user_ids, due.scheduled_deadline, due.scheduled_reminder_enabled, due.scheduled_time_zone`,
           [survey.id]
         );
         if (claimed.rows.length === 0) continue;
+        const schedule = claimed.rows[0];
 
         const { slack, email, warnings } = await deliverSurvey(
-          survey, survey.workspace_id, survey.scheduled_user_ids, survey.scheduled_deadline, survey.scheduled_reminder_enabled
+          survey, survey.workspace_id, schedule.scheduled_user_ids, schedule.scheduled_deadline,
+          schedule.scheduled_reminder_enabled, schedule.scheduled_time_zone
         );
-        console.log(`Scheduled survey ${survey.id} sent to ${slack + email}/${survey.scheduled_user_ids.length} users`);
+        console.log(`Scheduled survey ${survey.id} sent to ${slack + email}/${schedule.scheduled_user_ids.length} users`);
         if (warnings.length) console.warn(`Scheduled survey ${survey.id} warnings: ${warnings.join('; ')}`);
       } catch (e) {
         console.error(`Error sending scheduled survey ${survey.id}:`, e.message);
@@ -2949,8 +2971,9 @@ setInterval(async () => {
       for (const uid of pending) {
         let text = `Reminder: you haven't completed *"${send.title}"* yet.\nShare your feedback — it only takes a moment.`;
         if (send.deadline) {
-          const d = new Date(send.deadline).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-          text += `\nDeadline: ${d}.`;
+          // Slack renders this token in each reader's own time zone
+          const unix = Math.floor(new Date(send.deadline).getTime() / 1000);
+          text += `\nDeadline: <!date^${unix}^{date_short_pretty} at {time}|${formatDeadline(send.deadline)}>.`;
         }
         try {
           await app.client.chat.postMessage({ token: reminderBotToken, channel: uid, text });
@@ -3299,6 +3322,7 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
     await pool.query(`ALTER TABLE surveys ADD COLUMN IF NOT EXISTS scheduled_user_ids TEXT[]`);
     await pool.query(`ALTER TABLE surveys ADD COLUMN IF NOT EXISTS scheduled_deadline TIMESTAMPTZ`);
     await pool.query(`ALTER TABLE surveys ADD COLUMN IF NOT EXISTS scheduled_reminder_enabled BOOLEAN DEFAULT false`);
+    await pool.query(`ALTER TABLE surveys ADD COLUMN IF NOT EXISTS scheduled_time_zone TEXT`);
     await pool.query(`ALTER TABLE survey_sends ADD COLUMN IF NOT EXISTS last_reminder_at TIMESTAMPTZ`);
 
     // ── Custom fields + import ───────────────────────────────────────────────
