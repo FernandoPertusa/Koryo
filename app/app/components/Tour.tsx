@@ -178,28 +178,28 @@ const MORE_STEPS: Step[] = [
     selector: '[data-tour="results-score"]',
     title: 'Score and eNPS',
     body: 'The overall score from 0 to 10. Switch to eNPS to see promoters, passives and detractors.',
-    roles: CREATORS,
+    roles: ADMIN,
   },
   {
     id: 'results-actions', section: 'Results', route: '/results', action: 'results:open-first',
     selector: '[data-tour="results-actions"]',
     title: 'AI analysis and exports',
     body: 'Get an AI summary of strengths and risks, or export the results to CSV or PDF.',
-    roles: CREATORS,
+    roles: ADMIN,
   },
   {
     id: 'results-breakdown', section: 'Results', route: '/results', action: 'results:open-first',
     selector: '[data-tour="results-breakdown"]',
     title: 'By category',
     body: 'Scores per category, lowest first, with each question and its anonymous comments. Switch to the radar chart for the big picture.',
-    roles: CREATORS,
+    roles: ADMIN,
   },
   {
     id: 'results-timeline', section: 'Results', route: '/results', action: 'reset',
     selector: '[data-tour="results-timeline"]',
     title: 'Score over time',
     body: 'Once you have sent two or more surveys, compare how scores evolve: overall, by category or by eNPS.',
-    roles: CREATORS,
+    roles: ADMIN,
   },
 ];
 
@@ -252,9 +252,10 @@ export default function Tour() {
   // Save completion and hide — used when explicitly finishing or skipping inside the tour
   const completeTour = useCallback(() => {
     setPhase('hidden');
-    sendTourAction('reset');
+    // Close whatever the walkthrough opened; the intro never opens anything
+    if (mode === 'more') sendTourAction('reset');
     api.put('/api/preferences/tour_completed', { value: true }).catch(() => {});
-  }, []);
+  }, [mode]);
 
   // Check preference on mount, show welcome modal after short delay
   useEffect(() => {
@@ -292,7 +293,8 @@ export default function Tour() {
       const rect = unionRect(els);
       if (!rect) {
         // Pages render after their data loads, so keep nudging them until the element appears
-        if (step.action) sendTourAction(step.action);
+        // (but only until the step falls back to the centred card)
+        if (step.action && Date.now() - started <= FIND_TIMEOUT_MS) sendTourAction(step.action);
         if (!gaveUp && Date.now() - started > FIND_TIMEOUT_MS) {
           gaveUp = true;
           setTracked({ stepId: step.id, rect: null, missing: true });

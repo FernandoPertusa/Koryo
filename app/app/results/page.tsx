@@ -299,15 +299,21 @@ export default function ResultsPage() {
     }
   };
 
+  // Set once the tour has opened (or tried to open) a result, so a failed load isn't retried on every nudge
+  const tourOpenedRef = useRef(false);
   useTourAction(action => {
-    if (action === 'results:open-first' && !selectedSurvey) {
+    if (action === 'results:open-first' && !selectedSurvey && !tourOpenedRef.current) {
       const inTab = filteredSurveys.filter(s => (s.survey_type || 'engagement') === activeResultsTab);
       const first = inTab.find(s => s.response_count > 0) || inTab[0];
-      if (first) loadResults(first);
+      if (first) { tourOpenedRef.current = true; loadResults(first); }
     }
-    if (action === 'reset' && selectedSurvey) {
-      setSelectedSurvey(null); setData(null); setAnalysis(null);
-      if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
+    if (action === 'reset') {
+      tourOpenedRef.current = false;
+      if (!isPollsCreator && activeResultsTab !== 'engagement') setActiveResultsTab('engagement');
+      if (selectedSurvey) {
+        setSelectedSurvey(null); setData(null); setAnalysis(null);
+        if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
+      }
     }
   });
 
