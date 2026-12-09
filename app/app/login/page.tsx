@@ -75,6 +75,7 @@ function LoginContent() {
 
   // Multiple workspaces returned from lookup
   const [lookupWorkspaces, setLookupWorkspaces] = useState<{ id: string; name: string }[]>([]);
+  const [noAccountFound, setNoAccountFound] = useState(false);
 
   // Resolve workspace name from ?workspace= param
   useEffect(() => {
@@ -101,8 +102,9 @@ function LoginContent() {
       const r = await api.post('/api/auth/lookup-email', { email: email.trim() });
       const workspaces: { id: string; name: string }[] = r.data.workspaces;
       if (workspaces.length === 0) {
-        setError('No account found for this email address.');
-        shake();
+        setSignupEmail(email.trim());
+        setNoAccountFound(true);
+        setView('signup');
       } else if (workspaces.length === 1) {
         setSelectedWorkspaceId(workspaces[0].id);
         setSelectedWorkspaceName(workspaces[0].name);
@@ -426,7 +428,9 @@ function LoginContent() {
           <>
             <h1 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#111827', marginBottom: '6px', textAlign: 'center' }}>Create your company</h1>
             <p style={{ fontSize: '0.8rem', color: '#9CA3AF', textAlign: 'center', marginBottom: '28px' }}>
-              Try Koryo with your own fictitious company — no Slack required
+              {noAccountFound
+                ? "We couldn't find an account for that email — create a company to get started"
+                : 'Try Koryo with your own fictitious company — no Slack required'}
             </p>
             <form onSubmit={handleSignup} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div>
@@ -518,7 +522,7 @@ function LoginContent() {
           <div style={{ marginTop: '20px', textAlign: 'center' }}>
             <button
               type="button"
-              onClick={() => { setError(''); setView('signup'); }}
+              onClick={() => { setError(''); setNoAccountFound(false); setView('signup'); }}
               style={{
                 fontSize: '0.78rem', background: 'none', border: 'none', cursor: 'pointer',
                 color: '#4F46E5', fontWeight: 600,
