@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import api from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { useTourAction } from '../components/Tour';
 
 type CustomField = { id: number; field_key: string; field_label: string };
 type ColId = 'name' | 'email' | 'role' | 'app_role' | 'survey_channel' | 'join_date' | string;
@@ -92,6 +93,11 @@ export default function UsersPage() {
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, []);
+
+  useTourAction(action => {
+    if (action === 'users:open-import') setShowImportMenu(true);
+    if (action === 'reset') setShowImportMenu(false);
+  });
 
   // Load saved column order from DB on mount
   useEffect(() => {
@@ -669,6 +675,7 @@ export default function UsersPage() {
               {/* Import Data dropdown */}
               <div style={{ position: 'relative' }} ref={importMenuRef}>
                 <button
+                  data-tour="users-import"
                   onClick={() => setShowImportMenu(v => !v)}
                   disabled={importing}
                   style={{
@@ -689,7 +696,7 @@ export default function UsersPage() {
                   )}
                 </button>
                 {showImportMenu && (
-                  <div style={{
+                  <div data-tour="users-import" style={{
                     position: 'absolute', top: 'calc(100% + 6px)', right: 0, zIndex: 9999,
                     background: 'white', border: '1px solid #E5E7EB', borderRadius: '10px',
                     boxShadow: '0 4px 20px rgba(0,0,0,0.1)', minWidth: '180px', overflow: 'hidden',
@@ -723,6 +730,7 @@ export default function UsersPage() {
               </div>
 
               <button
+                data-tour="users-create"
                 onClick={() => setShowCreateUser(true)}
                 style={{
                   padding: '8px 14px', borderRadius: '8px', border: '1.5px solid #E5E7EB',
@@ -733,6 +741,7 @@ export default function UsersPage() {
                 + Create user
               </button>
               <button
+                data-tour="users-slack"
                 onClick={hasSlack ? syncUsers : connectSlack}
                 disabled={syncing || connectingSlack}
                 className="btn-liquid"
@@ -815,6 +824,7 @@ export default function UsersPage() {
                           </span>
                         ) : (
                           <button
+                            data-tour="users-add-field"
                             onClick={() => setShowAddField(true)}
                             title="Add custom field"
                             style={{ display: 'flex', alignItems: 'center', gap: '3px', background: 'none', border: '1.5px dashed #D1D5DB', borderRadius: '6px', color: '#9CA3AF', fontSize: '11px', fontWeight: 500, padding: '2px 8px', cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' }}
@@ -835,7 +845,7 @@ export default function UsersPage() {
                         No users match "{filterText}"
                       </td>
                     </tr>
-                  ) : displayedUsers.map(user => {
+                  ) : displayedUsers.map((user, rowIdx) => {
                     const isImported = !user.slack_user_id;
                     const isEditing = editingUser === user.id;
                     return (
@@ -855,6 +865,7 @@ export default function UsersPage() {
                             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
                               <button
                                 title="Edit"
+                                data-tour={rowIdx === 0 ? 'users-edit' : undefined}
                                 onClick={() => {
                                   setEditingUser(user.id);
                                   setEditData({
@@ -903,7 +914,7 @@ export default function UsersPage() {
         </div>
 
         {/* GROUPS */}
-        <div className="bg-white rounded-xl shadow p-6">
+        <div className="bg-white rounded-xl shadow p-6" data-tour="users-groups">
           <div className="flex justify-between items-center mb-4">
             <h2 className="font-semibold text-gray-700 text-lg">Groups</h2>
             <button onClick={() => setShowCreateGroup(!showCreateGroup)} className="btn-liquid">
