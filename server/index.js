@@ -1,7 +1,5 @@
 require('dotenv').config();
 
-const Anthropic = require('@anthropic-ai/sdk');
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
@@ -55,9 +53,34 @@ async function getBotToken(workspaceId) {
 }
 
 const mailer = nodemailer.createTransport({
-  service: 'gmail',
-  auth: { user: process.env.GMAIL_USER, pass: process.env.GMAIL_APP_PASSWORD },
+  host: process.env.SMTP_HOST,
+  port: Number(process.env.SMTP_PORT) || 465,
+  secure: process.env.SMTP_SECURE !== 'false',
+  auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD },
 });
+
+// Local AI (Ollama) — replaces the old Anthropic-hosted calls. OLLAMA_URL can point
+// at a container on this same box, or at someone else's AI gateway endpoint instead.
+async function callLocalAI(prompt, { json = false, maxTokens = 500 } = {}) {
+  const url = process.env.OLLAMA_URL || 'http://ollama:11434/api/generate';
+  const headers = { 'Content-Type': 'application/json' };
+  if (process.env.AI_GATEWAY_KEY) headers['X-Gateway-Key'] = process.env.AI_GATEWAY_KEY;
+
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model: process.env.OLLAMA_MODEL || 'qwen2.5:7b-instruct',
+      prompt,
+      stream: false,
+      ...(json ? { format: 'json' } : {}),
+      options: { temperature: 0.3, num_predict: maxTokens },
+    }),
+  });
+  if (!resp.ok) throw new Error(`Local AI backend error: ${resp.status} ${await resp.text()}`);
+  const data = await resp.json();
+  return data.response;
+}
 
 if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
   throw new Error('JWT_SECRET environment variable must be set in production');
@@ -116,6 +139,11 @@ const receiver = new ExpressReceiver({
   signingSecret: process.env.SLACK_SIGNING_SECRET,
 });
 
+// Behind Tailscale Serve/Funnel (or any single reverse proxy) the container only ever sees the
+// proxy's own connection — trust its X-Forwarded-For so req.ip is the real caller, which the
+// rate limiters below rely on.
+receiver.app.set('trust proxy', true);
+
 receiver.app.use(require('express').json());
 
 receiver.app.use((req, res, next) => {
@@ -123,6 +151,16 @@ receiver.app.use((req, res, next) => {
   res.header('Access-Control-Allow-Headers', 'Content-Type, ngrok-skip-browser-warning, Authorization');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') return res.sendStatus(200);
+  next();
+});
+
+// Tailscale Serve/Funnel's path-mounted proxy (used to share one host:443 between this API and
+// the frontend) strips the /api prefix it mounts on before forwarding. Every real route here is
+// under /api except /health, so put it back when it's missing.
+receiver.app.use((req, res, next) => {
+  if (req.url !== '/health' && !req.url.startsWith('/api/')) {
+    req.url = '/api' + req.url;
+  }
   next();
 });
 
@@ -241,7 +279,7 @@ receiver.app.post('/api/auth/forgot-password', async (req, res) => {
     const appUrl = process.env.APP_URL || 'https://koryo.vercel.app';
     const resetLink = `${appUrl}/reset-password?token=${token}`;
     await mailer.sendMail({
-      from: `"Koryo" <${process.env.GMAIL_USER}>`,
+      from: `"Koryo" <${process.env.SMTP_USER}>`,
       to: user.email,
       subject: 'Reset your Koryo password',
       html: `
@@ -296,8 +334,74 @@ receiver.app.post('/api/auth/reset-password', async (req, res) => {
   }
 });
 
+// Simple in-memory sliding-window rate limiter, keyed by IP. Good enough for a single-instance
+// deployment; resets on restart and isn't shared across replicas.
+function rateLimit({ windowMs, max, message = 'Too many requests, please try again shortly' }) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const key = req.ip;
+    const now = Date.now();
+    const hit = hits.get(key);
+    if (!hit || now - hit.windowStart > windowMs) {
+      hits.set(key, { count: 1, windowStart: now });
+    } else {
+      hit.count++;
+      if (hit.count > max) return res.status(429).json({ error: message });
+    }
+    next();
+  };
+}
+
+// A handful of self-signups per IP per hour is plenty for real use and blocks a quick script
+// from mass-creating companies on a publicly reachable instance.
+const signupRateLimit = rateLimit({ windowMs: 60 * 60 * 1000, max: 5, message: 'Too many signups from this address, please try again later' });
+
+// Auth: public self-service signup — creates a new workspace and its first
+// hr_admin in one step, with full permanent access (no Slack, no billing).
+receiver.app.post('/api/auth/signup', signupRateLimit, async (req, res) => {
+  try {
+    const { company_name, name, email, password } = req.body;
+    if (!company_name?.trim() || !name?.trim() || !email?.trim() || !password) {
+      return res.status(400).json({ error: 'company_name, name, email and password are required' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters' });
+    }
+
+    const slug = company_name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'co';
+    const slack_team_id = `ws_${slug}_${crypto.randomBytes(3).toString('hex')}`;
+
+    await masterPool.query(
+      `INSERT INTO workspaces (slack_team_id, team_name, bot_token, plan, plan_tier, trial_ends_at, created_at)
+       VALUES ($1, $2, '', 'active', 'ai', NULL, NOW())`,
+      [slack_team_id, company_name.trim()]
+    );
+
+    const userId = 'u_' + crypto.randomBytes(8).toString('hex');
+    const passwordHash = await bcrypt.hash(password, 10);
+    await pool.query(
+      `INSERT INTO users (id, email, name, password_hash, app_role, workspace_id, slack_workspace_id, active, created_at)
+       VALUES ($1, $2, $3, $4, 'hr_admin', $5, $5, true, NOW())`,
+      [userId, email.trim(), name.trim(), passwordHash, slack_team_id]
+    );
+
+    const userResult = await pool.query('SELECT * FROM users WHERE id = $1', [userId]);
+    const user = userResult.rows[0];
+    const token = createToken(user);
+    res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
+  } catch (error) {
+    console.error('Signup error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // ─── Multi-tenant: provision a new workspace ────────────────────────────────
 async function provisionWorkspace({ teamId, teamName, botToken }) {
+  const existing = await masterPool.query(
+    'SELECT 1 FROM workspaces WHERE slack_team_id = $1',
+    [teamId]
+  );
+  const isReinstall = existing.rowCount > 0;
   await masterPool.query(`
     INSERT INTO workspaces (slack_team_id, team_name, bot_token, plan, trial_ends_at)
     VALUES ($1, $2, $3, 'trial', NOW() + INTERVAL '14 days')
@@ -306,13 +410,102 @@ async function provisionWorkspace({ teamId, teamName, botToken }) {
       bot_token  = EXCLUDED.bot_token
   `, [teamId, teamName, encrypt(botToken)]);
   botTokenCache.delete(teamId); // invalidate cache after token change
+  return { isReinstall };
+}
+
+// Attaches a real Slack workspace to an existing, manually-created company: migrates every
+// workspace-scoped row from the synthetic signup id to the real Slack team id, then points
+// the workspace record at Slack. Used by the "Connect Slack" flow for self-signup companies.
+async function attachSlackToWorkspace({ attachWorkspaceId, teamId, teamName, botToken, actingUserId, authedSlackUserId }) {
+  const alreadyConnected = await masterPool.query(
+    'SELECT slack_team_id, team_name FROM workspaces WHERE slack_team_id = $1',
+    [teamId]
+  );
+  if (alreadyConnected.rows[0] && alreadyConnected.rows[0].slack_team_id !== attachWorkspaceId) {
+    return { error: `This Slack workspace is already connected to another Koryo company (${alreadyConnected.rows[0].team_name}).` };
+  }
+  const target = await masterPool.query(
+    'SELECT team_name, bot_token FROM workspaces WHERE slack_team_id = $1',
+    [attachWorkspaceId]
+  );
+  if (!target.rows[0]) return { error: 'Your company could not be found. Please log in again.' };
+  if (target.rows[0].bot_token) return { error: 'Your company is already connected to Slack.' };
+  const previousCompanyName = target.rows[0].team_name;
+
+  // Migrate every workspace-scoped client table in one transaction — all or nothing.
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const workspaceScopedTables = [
+      'users', 'surveys', 'survey_sends', 'responses', 'response_comments',
+      'groups', 'custom_fields', 'user_preferences', 'email_survey_tokens',
+    ];
+    for (const t of workspaceScopedTables) {
+      await client.query(`UPDATE ${t} SET workspace_id = $1 WHERE workspace_id = $2`, [teamId, attachWorkspaceId]);
+    }
+    await client.query('UPDATE users SET slack_workspace_id = $1 WHERE slack_workspace_id = $2', [teamId, attachWorkspaceId]);
+
+    // Re-key the connecting admin's row to their real Slack user id, so a later Slack sync
+    // recognizes them as the same person instead of inserting a duplicate row for them.
+    let rekeyedUserId = actingUserId;
+    if (authedSlackUserId && actingUserId && authedSlackUserId !== actingUserId) {
+      const existingSlackRow = await client.query('SELECT id FROM users WHERE id = $1', [authedSlackUserId]);
+      if (existingSlackRow.rows.length === 0) {
+        const userIdRefTables = ['responses', 'response_comments', 'email_survey_tokens', 'password_reset_tokens', 'user_preferences'];
+        for (const t of userIdRefTables) {
+          await client.query(`UPDATE ${t} SET user_id = $1 WHERE user_id = $2`, [authedSlackUserId, actingUserId]);
+        }
+        await client.query(
+          'UPDATE survey_sends SET user_ids = array_replace(user_ids, $2, $1) WHERE $2 = ANY(user_ids)',
+          [authedSlackUserId, actingUserId]
+        );
+        await client.query(
+          'UPDATE groups SET member_ids = array_replace(member_ids, $2, $1) WHERE $2 = ANY(member_ids)',
+          [authedSlackUserId, actingUserId]
+        );
+        await client.query('UPDATE users SET id = $1, is_slack_member = true WHERE id = $2', [authedSlackUserId, actingUserId]);
+        rekeyedUserId = authedSlackUserId;
+      }
+    }
+
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
+
+  // Point the workspace record at the real Slack team id. Safe to retry: if this step alone
+  // fails and the admin tries again, the client-DB step above just no-ops (nothing left at the
+  // old id) and this one runs again.
+  await masterPool.query(
+    'UPDATE workspaces SET slack_team_id = $1, bot_token = $2 WHERE slack_team_id = $3',
+    [teamId, encrypt(botToken), attachWorkspaceId]
+  );
+  botTokenCache.delete(attachWorkspaceId);
+  botTokenCache.delete(teamId);
+
+  return { previousCompanyName, rekeyedUserId };
 }
 
 // OAuth install callback — called by Next.js /api/slack/oauth/callback
 receiver.app.get('/api/slack/oauth', async (req, res) => {
   try {
-    const { code } = req.query;
+    const { code, state } = req.query;
     if (!code) return res.status(400).json({ error: 'Missing code' });
+
+    // A signed state means this is a "Connect Slack" request from an already-existing company,
+    // not a fresh install — see /api/slack/attach-url.
+    let attach = null;
+    if (state) {
+      try {
+        const decoded = jwt.verify(state, JWT_SECRET);
+        if (decoded.purpose === 'slack_attach') attach = decoded;
+      } catch (e) {
+        return res.status(400).json({ error: 'This Slack connection link has expired. Please try connecting again.' });
+      }
+    }
 
     const params = new URLSearchParams({
       client_id:     process.env.SLACK_CLIENT_ID,
@@ -337,8 +530,29 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
     const teamName = data.team.name;
     const botToken = data.access_token;
 
+    if (attach) {
+      const result = await attachSlackToWorkspace({
+        attachWorkspaceId: attach.attachWorkspaceId, teamId, teamName, botToken,
+        actingUserId: attach.userId, authedSlackUserId: data.authed_user?.id,
+      });
+      if (result.error) return res.status(409).json({ error: result.error });
+
+      const actingUserRes = await pool.query('SELECT * FROM users WHERE id = $1', [result.rekeyedUserId || attach.userId]);
+      const actingUser = actingUserRes.rows[0];
+      if (!actingUser) return res.status(404).json({ error: 'Your account could not be found after connecting. Please log in again.' });
+
+      return res.json({
+        success: true,
+        mode: 'attach',
+        team: { id: teamId, name: teamName },
+        previousCompanyName: result.previousCompanyName,
+        token: createToken(actingUser),
+        user: { id: actingUser.id, name: actingUser.name, email: actingUser.email, app_role: actingUser.app_role },
+      });
+    }
+
     // Register workspace in master DB
-    await provisionWorkspace({ teamId, teamName, botToken });
+    const { isReinstall } = await provisionWorkspace({ teamId, teamName, botToken });
 
     // Ensure workspace_id column exists (idempotent — already done at startup for existing DBs)
     const tables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
@@ -360,12 +574,13 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
           const email = u.profile?.email || null;
           const hash  = email ? await bcrypt.hash(email, 10) : null;
           await pool.query(`
-            INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id)
-            VALUES ($1, $2, $3, $4, $5, 'hr_admin', $6)
+            INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id, is_slack_member)
+            VALUES ($1, $2, $3, $4, $5, 'hr_admin', $6, true)
             ON CONFLICT (id) DO UPDATE SET
-              name         = EXCLUDED.name,
-              workspace_id = EXCLUDED.workspace_id,
-              app_role     = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
+              name            = EXCLUDED.name,
+              workspace_id    = EXCLUDED.workspace_id,
+              is_slack_member = true,
+              app_role        = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
           `, [userId, teamId, u.real_name, email, hash, teamId]);
 
           // Send setup email with 72h token so the installer can set their password
@@ -379,7 +594,7 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
             const appUrl    = process.env.APP_URL || 'https://koryo.vercel.app';
             const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
             await mailer.sendMail({
-              from: `"Koryo" <${process.env.GMAIL_USER}>`,
+              from: `"Koryo" <${process.env.SMTP_USER}>`,
               to: email,
               subject: 'Welcome to Koryo — set your password',
               html: `
@@ -428,7 +643,7 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
       }
     }
 
-    res.json({ success: true, team: { id: teamId, name: teamName } });
+    res.json({ success: true, isReinstall, team: { id: teamId, name: teamName } });
   } catch (error) {
     console.error('OAuth provision error:', error);
     res.status(500).json({ error: error.message });
@@ -443,6 +658,35 @@ receiver.app.get('/api/slack/install-url', (req, res) => {
   ].join(',');
   const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${scopes}&redirect_uri=${encodeURIComponent(`${process.env.APP_URL}/api/slack/oauth/callback`)}`;
   res.json({ url });
+});
+
+// "Connect Slack" URL for an existing (e.g. self-signup) company — same install flow, but the
+// state param tells /api/slack/oauth which company to attach to instead of creating a new one.
+receiver.app.get('/api/slack/attach-url', requireAuth, requireRole('hr_admin'), (req, res) => {
+  const state = jwt.sign(
+    { purpose: 'slack_attach', attachWorkspaceId: req.workspaceId, userId: req.user.id },
+    JWT_SECRET,
+    { expiresIn: '10m' }
+  );
+  const scopes = [
+    'chat:write', 'users:read', 'users:read.email',
+    'im:history', 'mpim:history',
+  ].join(',');
+  const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${scopes}&redirect_uri=${encodeURIComponent(`${process.env.APP_URL}/api/slack/oauth/callback`)}&state=${encodeURIComponent(state)}`;
+  res.json({ url });
+});
+
+// Rename the current workspace — used after connecting Slack, to optionally adopt the Slack team's name
+receiver.app.patch('/api/workspace/rename', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const { team_name } = req.body;
+    if (!team_name?.trim()) return res.status(400).json({ error: 'team_name is required' });
+    await masterPool.query('UPDATE workspaces SET team_name = $1 WHERE slack_team_id = $2', [team_name.trim(), req.workspaceId]);
+    res.json({ team_name: team_name.trim() });
+  } catch (error) {
+    console.error('workspace rename error:', error);
+    res.status(500).json({ error: error.message });
+  }
 });
 
 // ─── Super Admin ────────────────────────────────────────────────────────────
@@ -545,7 +789,7 @@ receiver.app.post('/api/super-admin/workspaces', requireAuth, requireSuperAdmin,
           const appUrl = process.env.APP_URL || 'https://koryo.vercel.app';
           const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
           await mailer.sendMail({
-            from: `"Koryo" <${process.env.GMAIL_USER}>`,
+            from: `"Koryo" <${process.env.SMTP_USER}>`,
             to: u.email,
             subject: 'Welcome to Koryo — set your password',
             html: `
@@ -706,7 +950,7 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
 
     // Get current active Slack-synced user IDs in this workspace
     const existingResult = await pool.query(
-      'SELECT id FROM users WHERE workspace_id = $1 AND slack_workspace_id IS NOT NULL AND (active IS NULL OR active = true)',
+      'SELECT id FROM users WHERE workspace_id = $1 AND is_slack_member = true AND (active IS NULL OR active = true)',
       [workspaceId]
     );
     const existingIds = new Set(existingResult.rows.map(r => r.id));
@@ -727,14 +971,15 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
         const chunk = userData.slice(i, i + CHUNK_SIZE);
         const placeholders = chunk.map((_, j) => {
           const base = j * 6;
-          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6})`;
+          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, true)`;
         }).join(', ');
         await pool.query(
-          `INSERT INTO users (id, slack_workspace_id, name, email, password_hash, workspace_id)
+          `INSERT INTO users (id, slack_workspace_id, name, email, password_hash, workspace_id, is_slack_member)
            VALUES ${placeholders}
            ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email,
              workspace_id = EXCLUDED.workspace_id,
              active = true,
+             is_slack_member = true,
              password_hash = COALESCE(users.password_hash, EXCLUDED.password_hash)`,
           chunk.flat()
         );
@@ -745,7 +990,7 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
     const deactivatedResult = await pool.query(
       `UPDATE users SET active = false
        WHERE workspace_id = $1
-         AND slack_workspace_id IS NOT NULL
+         AND is_slack_member = true
          AND (active IS NULL OR active = true)
          AND id != ALL($2::text[])
        RETURNING id`,
@@ -766,7 +1011,7 @@ receiver.app.get('/api/users', requireAuth, requireRole('hr_admin'), async (req,
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const result = await pool.query(
       `SELECT id,
-              CASE WHEN slack_workspace_id IS NOT NULL THEN id ELSE NULL END AS slack_user_id,
+              CASE WHEN is_slack_member THEN id ELSE NULL END AS slack_user_id,
               slack_workspace_id, name, email, role, join_date, app_role, survey_channel, custom_data, needs_setup
        FROM users WHERE workspace_id = $1 AND (active IS NULL OR active = true) ORDER BY name`,
       [workspaceId]
@@ -952,7 +1197,7 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
 
       try {
         await mailer.sendMail({
-          from: `"Koryo" <${process.env.GMAIL_USER}>`,
+          from: `"Koryo" <${process.env.SMTP_USER}>`,
           to: user.email,
           subject: `💜 ${survey.title} — share your feedback`,
           html: `
@@ -1848,7 +2093,7 @@ receiver.app.post('/api/users/:id/send-setup-email', requireAuth, requireRole('h
     const roleLabel = u.app_role === 'hr_admin' ? 'HR Admin' : 'Polls Creator';
 
     await mailer.sendMail({
-      from: `"Koryo" <${process.env.GMAIL_USER}>`,
+      from: `"Koryo" <${process.env.SMTP_USER}>`,
       to: u.email,
       subject: 'Welcome to Koryo — set your password',
       html: `
@@ -2397,7 +2642,11 @@ receiver.app.post('/api/stripe/webhook', async (req, res) => {
   res.json({ received: true });
 });
 
-receiver.app.post('/api/ai/suggest-questions', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+// These run against a local, CPU-bound model shared by the whole instance — a per-IP cap keeps
+// one user from starving everyone else, not just abuse from the outside.
+const aiFeatureRateLimit = rateLimit({ windowMs: 60_000, max: 10 });
+
+receiver.app.post('/api/ai/suggest-questions', requireAuth, requireRole('hr_admin', 'polls_creator'), aiFeatureRateLimit, async (req, res) => {
   try {
     const { topic, existingQuestions = [] } = req.body;
     if (!topic?.trim()) return res.status(400).json({ error: 'topic is required' });
@@ -2418,13 +2667,7 @@ Assign each question to a category and subcategory from this list:
 Respond ONLY with valid JSON, no markdown, no explanation:
 {"questions": [{"text": "question text", "category": "category name", "sub": "subcategory name"}]}`;
 
-    const message = await anthropic.messages.create({
-      model: 'claude-haiku-4-5-20251001',
-      max_tokens: 800,
-      messages: [{ role: 'user', content: prompt }],
-    });
-
-    const raw = message.content[0].text.replace(/```json\n?|\n?```/g, '').trim();
+    const raw = (await callLocalAI(prompt, { json: true, maxTokens: 800 })).replace(/```json\n?|\n?```/g, '').trim();
     let result;
     try { result = JSON.parse(raw); } catch {
       console.error('suggest-questions: invalid JSON from AI:', raw);
@@ -2437,7 +2680,7 @@ Respond ONLY with valid JSON, no markdown, no explanation:
   }
 });
 
-receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), aiFeatureRateLimit, async (req, res) => {
   try {
     const { title, questions, scores, responseRate, responded, sentTo } = req.body;
 
@@ -2454,20 +2697,15 @@ ${questions.slice(0, 3).map(q => `- ${q.text}: ${q.score}/10`).join('\n')}
 
 Respond with exactly 3 bullet points starting with •`;
 
-    const message = await anthropic.messages.create({
-      model: 'claude-haiku-4-5-20251001',
-      max_tokens: 300,
-      messages: [{ role: 'user', content: prompt }],
-    });
-
-    res.json({ analysis: message.content[0].text });
+    const analysis = await callLocalAI(prompt, { maxTokens: 300 });
+    res.json({ analysis });
   } catch (error) {
     console.error('AI analysis error:', error);
     res.status(500).json({ error: error.message });
   }
 });
 
-receiver.app.post('/api/categorize-question', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+receiver.app.post('/api/categorize-question', requireAuth, requireRole('hr_admin', 'polls_creator'), aiFeatureRateLimit, async (req, res) => {
   try {
     const { question } = req.body;
     const prompt = `You are an HR survey expert. Given this employee survey question, classify it into one of these categories and subcategories.
@@ -2483,13 +2721,7 @@ Question: "${question}"
 Respond ONLY with valid JSON, no markdown, no explanation:
 {"category": "category name", "subcategory": "subcategory name"}`;
 
-    const message = await anthropic.messages.create({
-      model: 'claude-haiku-4-5-20251001',
-      max_tokens: 100,
-      messages: [{ role: 'user', content: prompt }],
-    });
-
-    const text = message.content[0].text.replace(/```json\n?|\n?```/g, '').trim();
+    const text = (await callLocalAI(prompt, { json: true, maxTokens: 100 })).replace(/```json\n?|\n?```/g, '').trim();
     let result;
     try {
       result = JSON.parse(text);
@@ -2500,6 +2732,30 @@ Respond ONLY with valid JSON, no markdown, no explanation:
     res.json(result);
   } catch (error) {
     console.error('Categorize error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// --- AI gateway: lets other Koryo deployments use this box's local model instead of
+// running their own. Guarded by a shared key (AI_GATEWAY_KEY) and a basic per-IP rate
+// limit, since this route is reachable from the public internet, not just the tailnet.
+const aiGatewayRateLimit = rateLimit({ windowMs: 60_000, max: 20, message: 'rate limit exceeded, try again shortly' });
+
+receiver.app.post('/api/ai-gateway/generate', aiGatewayRateLimit, async (req, res) => {
+  if (!process.env.AI_GATEWAY_KEY || req.headers['x-gateway-key'] !== process.env.AI_GATEWAY_KEY) {
+    return res.status(401).json({ error: 'invalid or missing gateway key' });
+  }
+
+  try {
+    const { prompt, json, maxTokens } = req.body;
+    if (!prompt?.trim()) return res.status(400).json({ error: 'prompt is required' });
+    const response = await callLocalAI(prompt, {
+      json: !!json,
+      maxTokens: Math.min(Number(maxTokens) || 500, 1000),
+    });
+    res.json({ response });
+  } catch (error) {
+    console.error('AI gateway error:', error);
     res.status(500).json({ error: error.message });
   }
 });
@@ -2925,6 +3181,8 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
     await masterPool.query(`ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS stripe_customer_id TEXT`);
 
     // ── Client DB: core tables (idempotent — safe on fresh or existing DB) ─────
+    // All CREATE TABLEs run first so later ALTER/INSERT statements always find their table,
+    // whether this runs against a brand-new database or an already-migrated one.
     await pool.query(`
       CREATE TABLE IF NOT EXISTS surveys (
         id           SERIAL PRIMARY KEY,
@@ -2964,16 +3222,6 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         workspace_id        VARCHAR(20)
       )
     `);
-
-    // ── Client DB: workspace_id isolation columns ────────────────────────────
-    const clientTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
-    for (const t of clientTables) {
-      await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
-    }
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
-
-    // ── Email survey columns/tables ──────────────────────────────────────────
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS survey_channel VARCHAR(10) DEFAULT 'slack'`);
     await pool.query(`
       CREATE TABLE IF NOT EXISTS email_survey_tokens (
         token UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -2984,8 +3232,6 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         created_at TIMESTAMPTZ DEFAULT NOW()
       )
     `);
-
-    // ── Custom fields + import ───────────────────────────────────────────────
     await pool.query(`
       CREATE TABLE IF NOT EXISTS custom_fields (
         id           SERIAL PRIMARY KEY,
@@ -2996,30 +3242,6 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         UNIQUE (workspace_id, field_key)
       )
     `);
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true`);
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS needs_setup BOOLEAN DEFAULT false`);
-
-    // Widen workspace ID columns to VARCHAR(50) to support auto-generated IDs
-    await pool.query(`ALTER TABLE users ALTER COLUMN workspace_id TYPE VARCHAR(50)`);
-    await pool.query(`ALTER TABLE users ALTER COLUMN slack_workspace_id TYPE VARCHAR(50)`);
-    const wideTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups', 'custom_fields', 'user_preferences', 'email_survey_tokens'];
-    for (const t of wideTables) {
-      await pool.query(`ALTER TABLE ${t} ALTER COLUMN workspace_id TYPE VARCHAR(50)`).catch(() => {});
-    }
-    await masterPool.query(`ALTER TABLE workspaces ALTER COLUMN slack_team_id TYPE VARCHAR(50)`).catch(() => {});
-
-    // Mark all existing users as having seen the tour (one-time migration for pre-tour deployments)
-    await pool.query(`
-      INSERT INTO user_preferences (user_id, workspace_id, key, value, updated_at)
-      SELECT id, workspace_id, 'tour_completed', 'true'::jsonb, NOW()
-      FROM users
-      WHERE (active IS NULL OR active = true)
-      ON CONFLICT (user_id, workspace_id, key) DO NOTHING
-    `);
-
-
-    // Core tables that may not exist on a fresh DB
     await pool.query(`
       CREATE TABLE IF NOT EXISTS password_reset_tokens (
         id         SERIAL PRIMARY KEY,
@@ -3062,10 +3284,6 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         created_at   TIMESTAMPTZ DEFAULT NOW()
       )
     `);
-
-    // Remove Slackbot from DB if it snuck in before this filter was added
-    await pool.query(`DELETE FROM users WHERE LOWER(name) = 'slackbot' OR id = 'USLACKBOT'`);
-
     await pool.query(`
       CREATE TABLE IF NOT EXISTS user_preferences (
         user_id     TEXT NOT NULL,
@@ -3076,6 +3294,45 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         PRIMARY KEY (user_id, workspace_id, key)
       )
     `);
+
+    // ── Client DB: workspace_id isolation columns ────────────────────────────
+    const clientTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
+    for (const t of clientTables) {
+      await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
+    }
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
+
+    // ── Email survey columns/tables ──────────────────────────────────────────
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS survey_channel VARCHAR(10) DEFAULT 'slack'`);
+
+    // ── Custom fields + import ───────────────────────────────────────────────
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true`);
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS needs_setup BOOLEAN DEFAULT false`);
+
+    // Distinguishes real Slack-synced members from users created manually (signup, invite, CSV import)
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_slack_member BOOLEAN DEFAULT false`);
+
+    // Widen workspace ID columns to VARCHAR(50) to support auto-generated IDs
+    await pool.query(`ALTER TABLE users ALTER COLUMN workspace_id TYPE VARCHAR(50)`);
+    await pool.query(`ALTER TABLE users ALTER COLUMN slack_workspace_id TYPE VARCHAR(50)`);
+    const wideTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups', 'custom_fields', 'user_preferences', 'email_survey_tokens'];
+    for (const t of wideTables) {
+      await pool.query(`ALTER TABLE ${t} ALTER COLUMN workspace_id TYPE VARCHAR(50)`).catch(() => {});
+    }
+    await masterPool.query(`ALTER TABLE workspaces ALTER COLUMN slack_team_id TYPE VARCHAR(50)`).catch(() => {});
+
+    // Mark all existing users as having seen the tour (one-time migration for pre-tour deployments)
+    await pool.query(`
+      INSERT INTO user_preferences (user_id, workspace_id, key, value, updated_at)
+      SELECT id, workspace_id, 'tour_completed', 'true'::jsonb, NOW()
+      FROM users
+      WHERE (active IS NULL OR active = true)
+      ON CONFLICT (user_id, workspace_id, key) DO NOTHING
+    `);
+
+    // Remove Slackbot from DB if it snuck in before this filter was added
+    await pool.query(`DELETE FROM users WHERE LOWER(name) = 'slackbot' OR id = 'USLACKBOT'`);
 
     await app.start(process.env.PORT || 3001);
     console.log('⚡️ Koryo bot corriendo en el puerto 3001');

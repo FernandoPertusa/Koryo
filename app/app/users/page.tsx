@@ -22,6 +22,7 @@ export default function UsersPage() {
   const [groups, setGroups] = useState<any[]>([]);
   const [customFields, setCustomFields] = useState<CustomField[]>([]);
   const [syncing, setSyncing] = useState(false);
+  const [connectingSlack, setConnectingSlack] = useState(false);
   const [selectedMembers, setSelectedMembers] = useState<string[]>([]);
   const [groupName, setGroupName] = useState('');
   const [showCreateGroup, setShowCreateGroup] = useState(false);
@@ -67,6 +68,18 @@ export default function UsersPage() {
     loadUsers();
     loadGroups();
     loadCustomFields();
+  }, []);
+
+  // Surface a failed "Connect Slack" redirect (see app/api/slack/oauth/callback/route.ts)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const slackError = params.get('slack_error');
+    if (slackError) {
+      alert(slackError === 'oauth_failed' ? 'Slack connection failed. Please try again.' : slackError);
+      params.delete('slack_error');
+      const qs = params.toString();
+      window.history.replaceState({}, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
+    }
   }, []);
 
   // Close import menu on outside click
@@ -133,6 +146,17 @@ export default function UsersPage() {
       alert(error?.response?.data?.error || 'Sync failed');
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const connectSlack = async () => {
+    setConnectingSlack(true);
+    try {
+      const res = await api.get('/api/slack/attach-url');
+      window.location.href = res.data.url;
+    } catch (error: any) {
+      alert(error?.response?.data?.error || 'Could not start the Slack connection');
+      setConnectingSlack(false);
     }
   };
 
@@ -709,13 +733,12 @@ export default function UsersPage() {
                 + Create user
               </button>
               <button
-                onClick={syncUsers}
-                disabled={syncing || !hasSlack}
+                onClick={hasSlack ? syncUsers : connectSlack}
+                disabled={syncing || connectingSlack}
                 className="btn-liquid"
-                title={!hasSlack ? 'This workspace is not connected to Slack' : undefined}
-                style={!hasSlack ? { opacity: 0.4, cursor: 'not-allowed' } : undefined}
+                title={hasSlack ? undefined : 'Connect this company to a Slack workspace to import its members'}
               >
-                {syncing ? 'Syncing...' : 'Sync from Slack'}
+                {hasSlack ? (syncing ? 'Syncing...' : 'Sync from Slack') : (connectingSlack ? 'Redirecting...' : 'Connect Slack')}
               </button>
             </div>
           </div>

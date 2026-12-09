@@ -1,0 +1,70 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: koryo-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: koryo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: koryo_master
+    volumes:
+      - koryo_pgdata:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U koryo"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [koryo]
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: koryo-ollama
+    restart: unless-stopped
+    volumes:
+      - koryo_ollama:/root/.ollama
+    networks: [koryo]
+
+  server:
+    build:
+      context: ../../server
+    container_name: koryo-server
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://koryo:${POSTGRES_PASSWORD}@postgres:5432/koryo_client_demo
+      MASTER_DATABASE_URL: postgresql://koryo:${POSTGRES_PASSWORD}@postgres:5432/koryo_master
+      DATABASE_SSL: "false"
+      OLLAMA_URL: http://ollama:11434/api/generate
+    ports:
+      - "3001:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    networks: [koryo]
+
+  app:
+    build:
+      context: ../../app
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL}
+    container_name: koryo-app
+    restart: unless-stopped
+    environment:
+      INTERNAL_API_URL: http://server:8080
+    ports:
+      - "3000:3000"
+    depends_on:
+      - server
+    networks: [koryo]
+
+networks:
+  koryo:
+    name: koryo-net
+
+volumes:
+  koryo_pgdata:
+  koryo_ollama:

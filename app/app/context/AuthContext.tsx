@@ -20,6 +20,7 @@ interface AuthContextValue {
   hasSlack: boolean;
   workspaceName: string | null;
   login: (email: string, password: string, workspace_id?: string) => Promise<void>;
+  setSession: (token: string, user: AuthUser) => void;
   logout: () => void;
   refreshPlanTier: () => void;
 }
@@ -75,8 +76,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     refreshPlanTier();
   };
 
+  // Adopt a token/user obtained outside the normal login call (signup, reset-password)
+  const setSession = (token: string, user: AuthUser) => {
+    localStorage.setItem('koryo-token', token);
+    localStorage.setItem('koryo-user', JSON.stringify(user));
+    setUser(user);
+    refreshPlanTier();
+  };
+
   return (
-    <AuthContext.Provider value={{ user, loading, planTier, isAIEnabled, hasSlack, workspaceName, login, logout, refreshPlanTier }}>
+    <AuthContext.Provider value={{ user, loading, planTier, isAIEnabled, hasSlack, workspaceName, login, setSession, logout, refreshPlanTier }}>
       {children}
     </AuthContext.Provider>
   );
