@@ -1,6 +1,6 @@
 'use client';
-import { useState, useEffect } from 'react';
-import api from '../lib/api';
+import { useState, useEffect, useRef } from 'react';
+import api, { streamAI, StreamError } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useTourAction } from '../components/Tour';
 
@@ -71,6 +71,9 @@ const CATEGORIES: Record<string, string[]> = {
   'Transformation & Change': ['Transformation and Change', 'Belief in Change', 'Communicating Change', 'Rationale for Change', 'Individual Input'],
 };
 
+// How many questions "AI Suggest" asks for (the server decides; this only sizes the placeholders)
+const SUGGESTED_QUESTION_COUNT = 3;
+
 const Toggle = ({ checked, onChange }: { checked: boolean; onChange: () => void }) => (
   <label style={{ position: 'relative', display: 'inline-block', width: '44px', height: '24px', flexShrink: 0 }}>
     <input type="checkbox" checked={checked} onChange={onChange} style={{ opacity: 0, width: 0, height: 0, position: 'absolute' }} />
@@ -90,6 +93,11 @@ export default function SurveysPage() {
   const { user, isAIEnabled } = useAuth();
   const isPollsCreator = user?.app_role === 'polls_creator';
   const [suggestingAI, setSuggestingAI] = useState(false);
+  const [suggestedSoFar, setSuggestedSoFar] = useState(0);
+  const [aiElapsed, setAiElapsed] = useState(0);
+  const suggestAbortRef = useRef<AbortController | null>(null);
+  // Custom questions (by text) the AI is categorising right now
+  const [categorizing, setCategorizing] = useState<Record<string, boolean>>({});
   const [editingQuestion, setEditingQuestion] = useState<number | null>(null);
   const [editingText, setEditingText] = useState('');
   const [title, setTitle] = useState('');
@@ -147,6 +155,31 @@ export default function SurveysPage() {
     loadUsers();
     loadGroups();
   }, []);
+
+  // The AI model takes ~15 s to load: start loading it as soon as the survey form opens
+  const showingSurveyForm = showCreateForm && activeTab === 'engagement';
+  useEffect(() => {
+    if (showingSurveyForm && isAIEnabled) api.post('/api/ai/warmup', { task: 'suggest' }).catch(() => {});
+  }, [showingSurveyForm, isAIEnabled]);
+
+  // Custom questions are categorised by a smaller model: load it once the user starts writing one
+  const categorizerWarmedAt = useRef(0);
+  const warmUpCategorizer = () => {
+    if (!isAIEnabled || Date.now() - categorizerWarmedAt.current < 5 * 60_000) return;
+    categorizerWarmedAt.current = Date.now();
+    api.post('/api/ai/warmup', { task: 'categorize' }).catch(() => {});
+  };
+
+  // Seconds since "AI Suggest" was clicked, shown while it runs
+  useEffect(() => {
+    if (!suggestingAI) return;
+    const started = Date.now();
+    const t = setInterval(() => setAiElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(t);
+  }, [suggestingAI]);
+
+  // Stop a running suggestion if the user leaves the page
+  useEffect(() => () => suggestAbortRef.current?.abort(), []);
 
   useEffect(() => {
     const sent = surveys.filter(s => hasSent(s));
@@ -252,35 +285,58 @@ export default function SurveysPage() {
     setActiveQuestions(prev => ({ ...prev, [q.text]: !prev[q.text] }));
   };
 
-  const addCustomQuestion = () => {
-    if (!customQuestion.trim()) return;
-    setCustomQuestions(prev => [...prev, { text: customQuestion.trim(), active: true, category: '', sub: '' }]);
-    setCustomQuestion('');
+  // Asks the AI for a category. `onlyIfEmpty` (used when it runs on its own after adding a
+  // question) keeps a category the user picked meanwhile.
+  const categorizeQuestion = async (text: string, onlyIfEmpty = false) => {
+    setCategorizing(prev => ({ ...prev, [text]: true }));
+    try {
+      const res = await api.post('/api/categorize-question', { question: text });
+      const { category, subcategory } = res.data as { category: string; subcategory: string };
+      if (!category) return;
+      setCustomQuestions(prev => prev.map(item =>
+        item.text === text && (!onlyIfEmpty || !item.category) ? { ...item, category, sub: subcategory } : item
+      ));
+    } catch {
+      if (!onlyIfEmpty) alert('AI categorization failed. Try again or pick the category yourself.');
+    } finally {
+      setCategorizing(prev => { const next = { ...prev }; delete next[text]; return next; });
+    }
   };
 
+  const addCustomQuestion = () => {
+    const text = customQuestion.trim();
+    if (!text) return;
+    setCustomQuestions(prev => [...prev, { text, active: true, category: '', sub: '' }]);
+    setCustomQuestion('');
+    if (isAIEnabled) categorizeQuestion(text, true);
+  };
+
+  // Questions are streamed: each one is added as soon as the AI has written it
   const suggestQuestionsWithAI = async () => {
     if (!title.trim()) { alert('Add a survey title first so AI knows the topic'); return; }
+    const controller = new AbortController();
+    suggestAbortRef.current = controller;
     setSuggestingAI(true);
+    setSuggestedSoFar(0);
+    setAiElapsed(0);
     try {
       const existing = [
         ...Object.keys(activeQuestions).filter(k => activeQuestions[k]),
         ...customQuestions.map(q => q.text),
       ];
-      const res = await api.post('/api/ai/suggest-questions', { topic: title, existingQuestions: existing });
-      const suggested = res.data.questions as { text: string; category: string; sub: string }[];
-      setCustomQuestions(prev => [
-        ...prev,
-        ...suggested.map(q => ({
-          text: typeof q === 'string' ? q : q.text,
-          active: true,
-          category: typeof q === 'string' ? 'Custom' : (q.category || 'Custom'),
-          sub: typeof q === 'string' ? 'Custom' : (q.sub || 'Custom'),
-        })),
-      ]);
-    } catch (e: any) {
-      if (e?.response?.status === 403) alert('AI features require Standard + AI plan. Upgrade in Settings.');
+      await streamAI('/api/ai/suggest-questions', { topic: title, existingQuestions: existing }, event => {
+        if (event.type !== 'question') return;
+        const q = event.question;
+        setSuggestedSoFar(n => n + 1);
+        setCustomQuestions(prev => [...prev, { text: q.text, active: true, category: q.category || 'Custom', sub: q.sub || 'Custom' }]);
+      }, controller.signal);
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      if (e instanceof StreamError && e.status === 403) alert('AI features require Standard + AI plan. Upgrade in Settings.');
+      else if (e instanceof StreamError && e.status === 429) alert('Too many AI requests in a minute. Wait a moment and try again.');
       else alert('Something went wrong. Try again.');
     } finally {
+      if (suggestAbortRef.current === controller) suggestAbortRef.current = null;
       setSuggestingAI(false);
     }
   };
@@ -581,6 +637,7 @@ export default function SurveysPage() {
                 placeholder="Write a question..."
                 value={customQuestion}
                 onChange={e => setCustomQuestion(e.target.value)}
+                onFocus={warmUpCategorizer}
                 onKeyDown={e => e.key === 'Enter' && addCustomQuestion()}
               />
               <button onClick={addCustomQuestion} className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-blue-700">+ Add</button>
@@ -589,9 +646,9 @@ export default function SurveysPage() {
                   onClick={suggestQuestionsWithAI}
                   disabled={suggestingAI}
                   style={{ background: suggestingAI ? '#C7D2FE' : '#4F46E5', color: 'white', padding: '8px 14px', borderRadius: 8, border: 'none', fontSize: '0.8rem', fontWeight: 600, cursor: suggestingAI ? 'not-allowed' : 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' }}
-                  title="AI will suggest 5 questions based on your survey title"
+                  title={`AI will suggest ${SUGGESTED_QUESTION_COUNT} questions based on your survey title`}
                 >
-                  {suggestingAI ? '✦ Thinking...' : '✦ AI Suggest'}
+                  {suggestingAI ? `✦ Writing… ${aiElapsed}s` : '✦ AI Suggest'}
                 </button>
               ) : (
                 <button
@@ -651,17 +708,34 @@ export default function SurveysPage() {
                     {q.category && CATEGORIES[q.category]?.map(sub => <option key={sub} value={sub}>{sub}</option>)}
                   </select>
                   <button
-                    onClick={async () => {
-                      try {
-                        const res = await api.post('/api/categorize-question', { question: q.text });
-                        setCustomQuestions(prev => prev.map((item, idx) => idx === i ? { ...item, category: res.data.category, sub: res.data.subcategory } : item));
-                      } catch (e) { alert('AI categorization failed'); }
-                    }}
-                    className="bg-indigo-600 text-white px-2 py-1 rounded text-xs hover:bg-indigo-700 whitespace-nowrap"
-                  >✦ AI</button>
+                    onClick={() => categorizeQuestion(q.text)}
+                    disabled={!!categorizing[q.text]}
+                    title={categorizing[q.text] ? 'AI is picking a category…' : 'Let AI pick the category'}
+                    className="bg-indigo-600 text-white px-2 py-1 rounded text-xs hover:bg-indigo-700 whitespace-nowrap disabled:opacity-60 disabled:cursor-wait inline-flex items-center gap-1"
+                  >
+                    {categorizing[q.text] ? (
+                      <><span className="inline-block w-3 h-3 border-2 border-white/40 border-t-white rounded-full animate-spin" /> AI</>
+                    ) : '✦ AI'}
+                  </button>
                 </div>
               </div>
             ))}
+            {/* Placeholders for the suggestions still being written */}
+            {suggestingAI && (
+              <>
+                {Array.from({ length: Math.max(SUGGESTED_QUESTION_COUNT - suggestedSoFar, 0) }).map((_, i) => (
+                  <div key={`pending-${i}`} className="border border-dashed border-indigo-200 rounded-lg p-3 mb-2 animate-pulse">
+                    <div className="h-3 rounded bg-indigo-100 mb-2" style={{ width: `${75 - i * 12}%` }} />
+                    <div className="h-2.5 rounded bg-gray-100 w-1/3" />
+                  </div>
+                ))}
+                <p className="text-xs text-gray-400 mb-2">
+                  {suggestedSoFar === 0 && aiElapsed < 3
+                    ? 'Starting the AI…'
+                    : `Writing question ${Math.min(suggestedSoFar + 1, SUGGESTED_QUESTION_COUNT)} of ${SUGGESTED_QUESTION_COUNT}. The AI runs on our own server, so this usually takes 20–40 seconds; questions appear as they are ready.`}
+                </p>
+              </>
+            )}
           </div>
 
           <div className="flex justify-between items-center">

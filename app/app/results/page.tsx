@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
-import api from '../lib/api';
+import api, { streamAI, StreamError } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useTourAction } from '../components/Tour';
 
@@ -45,6 +45,8 @@ export default function ResultsPage() {
   const [loading, setLoading] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysis, setAnalysis] = useState<string | null>(null);
+  const [analyzeElapsed, setAnalyzeElapsed] = useState(0);
+  const analyzeAbortRef = useRef<AbortController | null>(null);
   const [sentiment, setSentiment] = useState<{ label: string; score: number } | null>(null);
   const [trends, setTrends] = useState<any>(null);
   const [loadingTrends, setLoadingTrends] = useState(false);
@@ -285,8 +287,11 @@ export default function ResultsPage() {
       if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
       return;
     }
+    analyzeAbortRef.current?.abort(); // an analysis still streaming belongs to the previous survey
     setSelectedSurvey(survey); setLoading(true); setAnalysis(null);
     setOpenCategories({}); setAllExpanded(false); setActiveTab('categories');
+    // Start loading the AI model (~15 s on CPU) in case they click "Analyze with AI"
+    if (isAIEnabled && survey.response_count > 0) api.post('/api/ai/warmup', { task: 'analyze' }).catch(() => {});
     if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
     try {
       const res = await api.get(`/api/surveys/${survey.id}/results`);
@@ -437,9 +442,22 @@ export default function ResultsPage() {
       : filteredTimeline[filteredTimeline.length - 1].score - filteredTimeline[0].score
     : null;
 
+  // Seconds since "Analyze with AI" was clicked, shown while it runs
+  useEffect(() => {
+    if (!analyzing) return;
+    const started = Date.now();
+    const t = setInterval(() => setAnalyzeElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(t);
+  }, [analyzing]);
+
+  useEffect(() => () => analyzeAbortRef.current?.abort(), []);
+
+  // The summary is streamed and shown as the AI writes it
   const analyzeWithAI = async () => {
     if (!data) return;
-    setAnalyzing(true); setAnalysis(null); setSentiment(null);
+    const controller = new AbortController();
+    analyzeAbortRef.current = controller;
+    setAnalyzing(true); setAnalysis(null); setSentiment(null); setAnalyzeElapsed(0);
     try {
       const scores: Record<string, string> = {};
       sortedCategories.forEach(([cat, subs]) => {
@@ -449,14 +467,19 @@ export default function ResultsPage() {
         const vals = data.responses.map((r: any) => Number(r.answers[`answer_${i}`])).filter(Boolean);
         return { text: q.text, score: vals.length ? avg(vals).toFixed(1) : '0' };
       }).sort((a: any, b: any) => parseFloat(a.score) - parseFloat(b.score));
-      const res = await api.post('/api/analyze', { title: data.title, questions: questionScores, scores, responseRate, responded: data.responded, sentTo: data.sent_to });
-      setAnalysis(res.data.analysis);
-      if (res.data.sentiment) setSentiment({ label: res.data.sentiment, score: res.data.sentimentScore ?? 50 });
-    } catch (e: any) {
-      if (e?.response?.status === 403) setAnalysis('_upgrade_');
+      await streamAI('/api/analyze', { title: data.title, questions: questionScores, scores, responseRate, responded: data.responded, sentTo: data.sent_to }, event => {
+        if (event.type === 'text') setAnalysis(prev => (prev || '') + event.text);
+      }, controller.signal);
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      if (e instanceof StreamError && e.status === 403) setAnalysis('_upgrade_');
+      else if (e instanceof StreamError && e.status === 429) setAnalysis('Too many AI requests in a minute. Wait a moment and try again.');
       else setAnalysis('Something went wrong. Try again.');
     } finally {
-      setAnalyzing(false);
+      if (analyzeAbortRef.current === controller) {
+        analyzeAbortRef.current = null;
+        setAnalyzing(false);
+      }
     }
   };
 
@@ -962,7 +985,9 @@ ${categoriesHtml}
                         <div className="flex gap-2 mb-5" data-tour="results-actions">
                           {isAIEnabled ? (
                             analyzing ? (
-                              <button className="btn-analyzing flex-1" disabled><span>✦ Analyzing...</span></button>
+                              <button className="btn-analyzing flex-1" disabled title="The AI runs on our own server and usually needs 10–30 seconds">
+                                <span>{analysis ? '✦ Writing…' : `✦ Analyzing… ${analyzeElapsed}s`}</span>
+                              </button>
                             ) : (
                               <button onClick={analyzeWithAI} disabled={data.responses.length === 0} className="glow-on-hover flex-1">✦ Analyze with AI</button>
                             )

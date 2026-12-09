@@ -27,3 +27,59 @@ api.interceptors.response.use(
 );
 
 export default api;
+
+// Error from a streamed AI request; `status` is the HTTP status when the server refused it.
+export class StreamError extends Error {
+  constructor(message: string, public status?: number) {
+    super(message);
+  }
+}
+
+export type AIStreamEvent =
+  | { type: 'question'; question: { text: string; category: string; sub: string } }
+  | { type: 'text'; text: string }
+  | { type: 'done' }
+  | { type: 'error'; error: string };
+
+// POSTs to an AI endpoint that streams NDJSON and calls onEvent for each line as it arrives,
+// so the page can show the answer while the (slow) model is still writing it.
+export async function streamAI(path: string, body: unknown, onEvent: (event: AIStreamEvent) => void, signal?: AbortSignal) {
+  const token = typeof window !== 'undefined' ? localStorage.getItem('koryo-token') : null;
+  const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || ''}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/x-ndjson',
+      'ngrok-skip-browser-warning': 'true',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (res.status === 401 && typeof window !== 'undefined') {
+    localStorage.removeItem('koryo-token');
+    window.location.href = '/login';
+  }
+  if (!res.ok || !res.body) throw new StreamError(`Request failed (${res.status})`, res.status);
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const handleLine = (line: string) => {
+    if (!line.trim()) return;
+    const event = JSON.parse(line) as AIStreamEvent;
+    if (event.type === 'error') throw new StreamError(event.error);
+    onEvent(event);
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nl;
+    while ((nl = buffer.indexOf('\n')) >= 0) {
+      handleLine(buffer.slice(0, nl));
+      buffer = buffer.slice(nl + 1);
+    }
+  }
+  handleLine(buffer + decoder.decode());
+}

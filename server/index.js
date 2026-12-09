@@ -6,6 +6,9 @@ const nodemailer = require('nodemailer');
 const crypto = require('crypto');
 const masterPool = require('./db-master');
 const { validTimeZone, formatDeadline } = require('./deadline');
+const {
+  CATEGORY_LIST, categorizeSchema, suggestSchema, normalizeClassification, createArrayItemExtractor, readOllamaStream,
+} = require('./ai-helpers');
 const Stripe = require('stripe');
 const stripe = Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -62,25 +65,66 @@ const mailer = nodemailer.createTransport({
 
 // Local AI (Ollama) — replaces the old Anthropic-hosted calls. OLLAMA_URL can point
 // at a container on this same box, or at someone else's AI gateway endpoint instead.
-async function callLocalAI(prompt, { json = false, maxTokens = 500 } = {}) {
-  const url = process.env.OLLAMA_URL || 'http://ollama:11434/api/generate';
+// The model runs on CPU, so loading it takes ~15 s: keep it in memory a while after each use.
+const AI_URL = process.env.OLLAMA_URL || 'http://ollama:11434/api/generate';
+const AI_MODEL = process.env.OLLAMA_MODEL || 'qwen2.5:7b-instruct';
+const AI_FAST_MODEL = process.env.OLLAMA_FAST_MODEL || AI_MODEL; // short classification tasks
+const AI_KEEP_ALIVE = process.env.OLLAMA_KEEP_ALIVE || '30m';
+
+function aiHeaders() {
   const headers = { 'Content-Type': 'application/json' };
   if (process.env.AI_GATEWAY_KEY) headers['X-Gateway-Key'] = process.env.AI_GATEWAY_KEY;
+  return headers;
+}
 
-  const resp = await fetch(url, {
+// `format` is 'json' or a JSON schema. With `onText`, the answer is streamed: onText gets each
+// piece as the model writes it. `signal` aborts the request (and with it the generation).
+async function callLocalAI(prompt, { json = false, format, maxTokens = 500, model = AI_MODEL, onText, signal } = {}) {
+  const fmt = format || (json ? 'json' : undefined);
+  const resp = await fetch(AI_URL, {
     method: 'POST',
-    headers,
+    headers: aiHeaders(),
+    signal,
     body: JSON.stringify({
-      model: process.env.OLLAMA_MODEL || 'qwen2.5:7b-instruct',
+      model,
       prompt,
-      stream: false,
-      ...(json ? { format: 'json' } : {}),
+      stream: !!onText,
+      keep_alive: AI_KEEP_ALIVE,
+      ...(fmt ? { format: fmt } : {}),
       options: { temperature: 0.3, num_predict: maxTokens },
     }),
   });
   if (!resp.ok) throw new Error(`Local AI backend error: ${resp.status} ${await resp.text()}`);
+  if (onText) return readOllamaStream(resp.body, onText);
   const data = await resp.json();
   return data.response;
+}
+
+// Loads the model into memory without generating anything, so the user's first request
+// doesn't pay the load time. Fire and forget.
+function warmUpLocalAI(model = AI_MODEL) {
+  fetch(AI_URL, { method: 'POST', headers: aiHeaders(), body: JSON.stringify({ model, keep_alive: AI_KEEP_ALIVE }) })
+    .then(r => r.text())
+    .catch(e => console.warn('AI warm-up failed:', e.message));
+}
+
+// Streams events to the browser as NDJSON, one JSON object per line, each sent right away.
+function startNdjson(res) {
+  res.status(200);
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+  return event => res.write(JSON.stringify(event) + '\n');
+}
+
+const wantsStream = req => (req.headers.accept || '').includes('application/x-ndjson');
+
+// Aborts when the browser goes away, so a closed tab doesn't keep the CPU busy generating
+function abortOnDisconnect(res) {
+  const controller = new AbortController();
+  res.on('close', () => { if (!res.writableFinished) controller.abort(); });
+  return controller.signal;
 }
 
 if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
@@ -2657,46 +2701,88 @@ receiver.app.post('/api/stripe/webhook', async (req, res) => {
 // These run against a local, CPU-bound model shared by the whole instance — a per-IP cap keeps
 // one user from starving everyone else, not just abuse from the outside.
 const aiFeatureRateLimit = rateLimit({ windowMs: 60_000, max: 10 });
+// Warm-ups only load the model (no generation) and fire on page views, so they get their own budget
+const aiWarmupRateLimit = rateLimit({ windowMs: 60_000, max: 30 });
 
+const SUGGESTED_QUESTION_COUNT = 3;
+
+// Pages call this when the user is about to need the AI, so the model is loaded by the time they click
+receiver.app.post('/api/ai/warmup', requireAuth, requireRole('hr_admin', 'polls_creator'), aiWarmupRateLimit, (req, res) => {
+  warmUpLocalAI(req.body?.task === 'categorize' ? AI_FAST_MODEL : AI_MODEL);
+  res.status(202).json({ warming: true });
+});
+
+// With "Accept: application/x-ndjson" the questions are streamed one per line as the model writes
+// them ({type:'question'} … then {type:'done'} or {type:'error'}); otherwise one JSON reply at the end.
 receiver.app.post('/api/ai/suggest-questions', requireAuth, requireRole('hr_admin', 'polls_creator'), aiFeatureRateLimit, async (req, res) => {
-  try {
-    const { topic, existingQuestions = [] } = req.body;
-    if (!topic?.trim()) return res.status(400).json({ error: 'topic is required' });
+  const { topic, existingQuestions = [] } = req.body;
+  if (!topic?.trim()) return res.status(400).json({ error: 'topic is required' });
 
-    const existingText = existingQuestions.length > 0
-      ? `\n\nAlready included questions (do NOT repeat these):\n${existingQuestions.map(q => `- ${q}`).join('\n')}`
-      : '';
+  const existingText = existingQuestions.length > 0
+    ? `\n\nAlready included questions (do NOT repeat these):\n${existingQuestions.map(q => `- ${q}`).join('\n')}`
+    : '';
 
-    const prompt = `You are an HR survey expert. Suggest 5 employee survey questions for the topic: "${topic}".${existingText}
+  const prompt = `You are an HR survey expert. Suggest ${SUGGESTED_QUESTION_COUNT} employee survey questions for the topic: "${topic}".${existingText}
 
 Each question should be measurable on a 1-10 scale (e.g. "On a scale of 1-10, how satisfied are you with...").
 Assign each question to a category and subcategory from this list:
-- Engagement: Engagement, Belief, Loyalty, Accomplishment, Autonomy, Flexibility, Freedom of Opinion, Team, Growth, Learning, Management Support, Caring, Openness, Meaningful Work, Mission, Strategy, Peer Relationships, Recognition, Reward, Workload
-- Diversity & Inclusion: Diversity and Inclusion, Equality, Inclusiveness, Belonging, Feeling valued, Non-discrimination, Fair opportunities
-- Health & Wellbeing: Health and Wellbeing, Balance, Mental Wellbeing, Role-related stress, Taking sick days, Social Wellbeing
-- Transformation & Change: Transformation and Change, Belief in Change, Communicating Change, Rationale for Change, Individual Input
+${CATEGORY_LIST}
 
 Respond ONLY with valid JSON, no markdown, no explanation:
 {"questions": [{"text": "question text", "category": "category name", "sub": "subcategory name"}]}`;
 
-    const raw = (await callLocalAI(prompt, { json: true, maxTokens: 800 })).replace(/```json\n?|\n?```/g, '').trim();
-    let result;
-    try { result = JSON.parse(raw); } catch {
-      console.error('suggest-questions: invalid JSON from AI:', raw);
-      return res.status(500).json({ error: 'Failed to parse AI response' });
+  const toQuestion = q => {
+    const { category, subcategory } = normalizeClassification(q.category, q.sub);
+    return { text: String(q.text || '').trim(), category, sub: subcategory };
+  };
+  const options = { format: suggestSchema(SUGGESTED_QUESTION_COUNT), maxTokens: 400 };
+
+  if (!wantsStream(req)) {
+    try {
+      const raw = await callLocalAI(prompt, options);
+      let result;
+      try { result = JSON.parse(raw); } catch {
+        console.error('suggest-questions: invalid JSON from AI:', raw);
+        return res.status(500).json({ error: 'Failed to parse AI response' });
+      }
+      return res.json({ questions: (result.questions || []).map(toQuestion).filter(q => q.text) });
+    } catch (error) {
+      console.error('suggest-questions error:', error);
+      return res.status(500).json({ error: error.message });
     }
-    res.json(result);
-  } catch (error) {
-    console.error('suggest-questions error:', error);
-    res.status(500).json({ error: error.message });
   }
+
+  const send = startNdjson(res);
+  const extract = createArrayItemExtractor();
+  let count = 0;
+  try {
+    await callLocalAI(prompt, {
+      ...options,
+      signal: abortOnDisconnect(res),
+      onText: piece => {
+        for (const item of extract(piece)) {
+          const question = toQuestion(item);
+          if (question.text) { count++; send({ type: 'question', question }); }
+        }
+      },
+    });
+    send(count ? { type: 'done' } : { type: 'error', error: 'The AI did not return any questions' });
+  } catch (error) {
+    if (error.name !== 'AbortError') {
+      console.error('suggest-questions error:', error);
+      send({ type: 'error', error: 'AI request failed' });
+    }
+  }
+  res.end();
 });
 
+// With "Accept: application/x-ndjson" the text is streamed as it is written ({type:'text'} pieces,
+// then {type:'done'} or {type:'error'}); otherwise one JSON reply at the end.
 receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), aiFeatureRateLimit, async (req, res) => {
+  let prompt;
   try {
     const { title, questions, scores, responseRate, responded, sentTo } = req.body;
-
-    const prompt = `You are an HR analyst. Analyze this employee survey and give exactly 3 short bullet points (max 20 words each) in English. Be direct and actionable.
+    prompt = `You are an HR analyst. Analyze this employee survey and give exactly 3 short bullet points (max 20 words each) in English. Be direct and actionable.
 
 Survey: "${title}"
 Response rate: ${responseRate}% (${responded} of ${sentTo} people responded)
@@ -2708,32 +2794,48 @@ Lowest scoring questions:
 ${questions.slice(0, 3).map(q => `- ${q.text}: ${q.score}/10`).join('\n')}
 
 Respond with exactly 3 bullet points starting with •`;
-
-    const analysis = await callLocalAI(prompt, { maxTokens: 300 });
-    res.json({ analysis });
   } catch (error) {
-    console.error('AI analysis error:', error);
-    res.status(500).json({ error: error.message });
+    return res.status(400).json({ error: 'Invalid survey data' });
   }
+
+  if (!wantsStream(req)) {
+    try {
+      const analysis = await callLocalAI(prompt, { maxTokens: 300 });
+      return res.json({ analysis });
+    } catch (error) {
+      console.error('AI analysis error:', error);
+      return res.status(500).json({ error: error.message });
+    }
+  }
+
+  const send = startNdjson(res);
+  try {
+    await callLocalAI(prompt, { maxTokens: 300, signal: abortOnDisconnect(res), onText: text => send({ type: 'text', text }) });
+    send({ type: 'done' });
+  } catch (error) {
+    if (error.name !== 'AbortError') {
+      console.error('AI analysis error:', error);
+      send({ type: 'error', error: 'AI request failed' });
+    }
+  }
+  res.end();
 });
 
 receiver.app.post('/api/categorize-question', requireAuth, requireRole('hr_admin', 'polls_creator'), aiFeatureRateLimit, async (req, res) => {
   try {
     const { question } = req.body;
+    if (!question?.trim()) return res.status(400).json({ error: 'question is required' });
     const prompt = `You are an HR survey expert. Given this employee survey question, classify it into one of these categories and subcategories.
 
 Categories and subcategories:
-- Engagement: Engagement, Belief, Loyalty, Accomplishment, Autonomy, Flexibility, Freedom of Opinion, Team, Growth, Learning, Management Support, Caring, Openness, Meaningful Work, Mission, Strategy, Peer Relationships, Recognition, Reward, Workload
-- Diversity & Inclusion: Diversity and Inclusion, Equality, Inclusiveness, Belonging, Feeling valued, Non-discrimination, Fair opportunities
-- Health & Wellbeing: Health and Wellbeing, Balance, Mental Wellbeing, Role-related stress, Taking sick days, Social Wellbeing
-- Transformation & Change: Transformation and Change, Belief in Change, Communicating Change, Rationale for Change, Individual Input
+${CATEGORY_LIST}
 
 Question: "${question}"
 
 Respond ONLY with valid JSON, no markdown, no explanation:
 {"category": "category name", "subcategory": "subcategory name"}`;
 
-    const text = (await callLocalAI(prompt, { json: true, maxTokens: 100 })).replace(/```json\n?|\n?```/g, '').trim();
+    const text = (await callLocalAI(prompt, { format: categorizeSchema, maxTokens: 100, model: AI_FAST_MODEL })).trim();
     let result;
     try {
       result = JSON.parse(text);
@@ -2741,7 +2843,7 @@ Respond ONLY with valid JSON, no markdown, no explanation:
       console.error('Categorize: invalid JSON from AI:', text);
       return res.status(500).json({ error: 'Failed to parse AI response' });
     }
-    res.json(result);
+    res.json(normalizeClassification(result.category, result.subcategory));
   } catch (error) {
     console.error('Categorize error:', error);
     res.status(500).json({ error: error.message });
