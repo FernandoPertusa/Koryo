@@ -162,6 +162,14 @@ export default function SurveysPage() {
     if (showingSurveyForm && isAIEnabled) api.post('/api/ai/warmup', { task: 'suggest' }).catch(() => {});
   }, [showingSurveyForm, isAIEnabled]);
 
+  // Custom questions are categorised by a smaller model: load it once the user starts writing one
+  const categorizerWarmedAt = useRef(0);
+  const warmUpCategorizer = () => {
+    if (!isAIEnabled || Date.now() - categorizerWarmedAt.current < 5 * 60_000) return;
+    categorizerWarmedAt.current = Date.now();
+    api.post('/api/ai/warmup', { task: 'categorize' }).catch(() => {});
+  };
+
   // Seconds since "AI Suggest" was clicked, shown while it runs
   useEffect(() => {
     if (!suggestingAI) return;
@@ -629,6 +637,7 @@ export default function SurveysPage() {
                 placeholder="Write a question..."
                 value={customQuestion}
                 onChange={e => setCustomQuestion(e.target.value)}
+                onFocus={warmUpCategorizer}
                 onKeyDown={e => e.key === 'Enter' && addCustomQuestion()}
               />
               <button onClick={addCustomQuestion} className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm hover:bg-blue-700">+ Add</button>
