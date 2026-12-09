@@ -5,6 +5,7 @@ const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const crypto = require('crypto');
 const masterPool = require('./db-master');
+const { validTimeZone, formatDeadline } = require('./deadline');
 const Stripe = require('stripe');
 const stripe = Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -1115,149 +1116,160 @@ receiver.app.post('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cr
   }
 });
 
+// Sends a survey to each user over their channel (Slack DM, or an email link when the
+// workspace has no Slack bot) and records the send. Shared by immediate and scheduled sends.
+async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, reminder_enabled, timeZone) {
+  const id = survey.id;
+
+  // Fetch channel preference for each user; only users of this workspace can receive it
+  const usersResult = await pool.query(
+    'SELECT id, name, email, survey_channel FROM users WHERE id = ANY($1) AND workspace_id = $2',
+    [requestedUserIds, workspaceId]
+  );
+  const userMap = {};
+  for (const u of usersResult.rows) userMap[u.id] = u;
+  const user_ids = requestedUserIds.filter(uid => userMap[uid]);
+
+  // Insert send record first so it's captured even if some messages fail
+  const sendRecord = await pool.query(
+    'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps, reminder_enabled, workspace_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+    [id, user_ids, deadline || null, JSON.stringify([]), reminder_enabled || false, workspaceId]
+  );
+  const sendId = sendRecord.rows[0].id;
+
+  // Fetch bot token first — if none, route all users to email regardless of preference
+  const botToken = await getBotToken(workspaceId);
+  const hasSlackBot = !!botToken;
+
+  const slackUsers = hasSlackBot
+    ? user_ids.filter(uid => (userMap[uid]?.survey_channel || 'slack') === 'slack')
+    : [];
+  const emailUsers = hasSlackBot
+    ? user_ids.filter(uid => userMap[uid]?.survey_channel === 'email')
+    : user_ids; // no Slack bot → everyone gets email
+
+  // --- Slack delivery ---
+  const messageTimestamps = [];
+  for (const userId of slackUsers) {
+    const blocks = buildSurveyBlocks(survey, id);
+    try {
+      const msg = await app.client.chat.postMessage({
+        token: botToken,
+        channel: userId,
+        text: survey.title,
+        blocks,
+      });
+      messageTimestamps.push({ userId, ts: msg.ts, channel: msg.channel });
+    } catch (e) {
+      console.error(`Failed to send survey to ${userId}: ${e.message}`);
+    }
+  }
+
+  // Update record with actual message timestamps
+  await pool.query(
+    'UPDATE survey_sends SET message_timestamps = $1 WHERE id = $2',
+    [JSON.stringify(messageTimestamps), sendId]
+  );
+
+  // --- Email delivery ---
+  let emailsSent = 0;
+  let emailWarnings = [];
+  const appUrl = process.env.APP_URL || 'https://koryo-phi.vercel.app';
+  for (const userId of emailUsers) {
+    const user = userMap[userId];
+    if (!user?.email) {
+      emailWarnings.push(`${user?.name || userId}: no email address`);
+      continue;
+    }
+    // Create a unique token for this user+send
+    const tokenResult = await pool.query(
+      'INSERT INTO email_survey_tokens (survey_id, send_id, user_id) VALUES ($1, $2, $3) RETURNING token',
+      [id, sendId, userId]
+    );
+    const token = tokenResult.rows[0].token;
+    const surveyLink = `${appUrl}/survey/${token}`;
+
+    try {
+      await mailer.sendMail({
+        from: `"Koryo" <${process.env.SMTP_USER}>`,
+        to: user.email,
+        subject: `💜 ${survey.title} — share your feedback`,
+        html: `
+          <!DOCTYPE html>
+          <html>
+          <body style="margin:0;padding:0;background:#eeecfb;">
+          <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:520px;margin:0 auto;padding:40px 16px;">
+            <!-- Logo -->
+            <div style="text-align:center;margin-bottom:32px;">
+              <div style="display:inline-block;background:#111827;border-radius:12px;padding:10px 18px;">
+                <span style="color:#818CF8;font-size:1.15rem;font-weight:700;letter-spacing:-0.5px;">koryo</span>
+              </div>
+            </div>
+
+            <!-- Card -->
+            <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
+              <!-- Top accent bar -->
+              <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
+
+              <div style="padding:36px 32px 32px;">
+                <p style="color:#818CF8;font-size:0.78rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;margin:0 0 10px;">New survey for you</p>
+                <h1 style="color:#111827;font-size:1.3rem;font-weight:700;margin:0 0 16px;line-height:1.3;">${survey.title}</h1>
+
+                <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
+                  Hi <strong>${user.name}</strong>,
+                </p>
+                <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
+                  Your opinion matters to us. This survey only takes a moment — and your feedback makes a real difference.
+                  ${deadline ? `<br/><span style="color:#4F46E5;font-weight:600;">Deadline: ${formatDeadline(deadline, timeZone)}</span>` : ''}
+                </p>
+
+                <a href="${surveyLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:15px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;letter-spacing:0.01em;">
+                  <img src="${appUrl}/icons/icons8-editar-archivo-16.png" width="21" height="21" style="vertical-align:middle;margin-right:8px;" alt="" /><span style="vertical-align:middle;">Answer survey</span>
+                </a>
+
+                <div style="margin-top:28px;padding-top:20px;border-top:1px solid #F3F4F6;display:flex;align-items:center;gap:8px;">
+                  <img src="${appUrl}/icons/icons8-bloquear-24.png" width="16" height="16" style="flex-shrink:0;" alt="" />
+                  <p style="color:#9CA3AF;font-size:0.75rem;margin:0;line-height:1.5;">
+                    This link is personal and single-use. Do not share it with others. Your responses are anonymous and confidential.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:24px;">
+              Sent by <a href="https://slack-apps-marketplace.vercel.app/" style="color:#A5B4FC;text-decoration:none;font-weight:600;">Koryo</a> &nbsp;&#183;&nbsp; Employee Experience
+            </p>
+          </div>
+          </body>
+          </html>
+        `,
+      });
+      emailsSent++;
+    } catch (e) {
+      console.error(`Failed to send email to ${user.email}: ${e.message}`);
+      emailWarnings.push(`${user.name}: email delivery failed`);
+    }
+  }
+
+  return { slack: messageTimestamps.length, email: emailsSent, warnings: emailWarnings };
+}
+
 receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { id } = req.params;
-    const { user_ids, deadline, reminder_enabled } = req.body;
+    const { user_ids, deadline, reminder_enabled, time_zone } = req.body;
     if (!Array.isArray(user_ids) || user_ids.length === 0) return res.status(400).json({ error: 'Select at least one recipient' });
+    if (deadline && isNaN(new Date(deadline).getTime())) return res.status(400).json({ error: 'Invalid deadline' });
     const surveyResult = await pool.query('SELECT * FROM surveys WHERE id = $1 AND workspace_id = $2', [id, workspaceId]);
     if (surveyResult.rows.length === 0) {
       return res.status(404).json({ error: 'Survey not found' });
     }
-    const survey = surveyResult.rows[0];
-
-    // Insert send record first so it's captured even if some messages fail
-    const sendRecord = await pool.query(
-      'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps, reminder_enabled, workspace_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
-      [id, user_ids, deadline || null, JSON.stringify([]), reminder_enabled || false, workspaceId]
+    const { slack, email, warnings } = await deliverSurvey(
+      surveyResult.rows[0], workspaceId, user_ids, deadline, reminder_enabled, validTimeZone(time_zone)
     );
-    const sendId = sendRecord.rows[0].id;
-
-    // Fetch channel preference for each user
-    const usersResult = await pool.query(
-      'SELECT id, name, email, survey_channel FROM users WHERE id = ANY($1)',
-      [user_ids]
-    );
-    const userMap = {};
-    for (const u of usersResult.rows) userMap[u.id] = u;
-
-    // Fetch bot token first — if none, route all users to email regardless of preference
-    const botToken = await getBotToken(workspaceId);
-    const hasSlackBot = !!botToken;
-
-    const slackUsers = hasSlackBot
-      ? user_ids.filter(uid => (userMap[uid]?.survey_channel || 'slack') === 'slack')
-      : [];
-    const emailUsers = hasSlackBot
-      ? user_ids.filter(uid => userMap[uid]?.survey_channel === 'email')
-      : user_ids; // no Slack bot → everyone gets email
-
-    // --- Slack delivery ---
-    const messageTimestamps = [];
-    for (const userId of slackUsers) {
-      const blocks = buildSurveyBlocks(survey, id);
-      try {
-        const msg = await app.client.chat.postMessage({
-          token: botToken,
-          channel: userId,
-          text: survey.title,
-          blocks,
-        });
-        messageTimestamps.push({ userId, ts: msg.ts, channel: msg.channel });
-      } catch (e) {
-        console.error(`Failed to send survey to ${userId}: ${e.message}`);
-      }
-    }
-
-    // Update record with actual message timestamps
-    await pool.query(
-      'UPDATE survey_sends SET message_timestamps = $1 WHERE id = $2',
-      [JSON.stringify(messageTimestamps), sendId]
-    );
-
-    // --- Email delivery ---
-    let emailsSent = 0;
-    let emailWarnings = [];
-    const appUrl = process.env.APP_URL || 'https://koryo-phi.vercel.app';
-    for (const userId of emailUsers) {
-      const user = userMap[userId];
-      if (!user?.email) {
-        emailWarnings.push(`${user?.name || userId}: no email address`);
-        continue;
-      }
-      // Create a unique token for this user+send
-      const tokenResult = await pool.query(
-        'INSERT INTO email_survey_tokens (survey_id, send_id, user_id) VALUES ($1, $2, $3) RETURNING token',
-        [id, sendId, userId]
-      );
-      const token = tokenResult.rows[0].token;
-      const surveyLink = `${appUrl}/survey/${token}`;
-
-      try {
-        await mailer.sendMail({
-          from: `"Koryo" <${process.env.SMTP_USER}>`,
-          to: user.email,
-          subject: `💜 ${survey.title} — share your feedback`,
-          html: `
-            <!DOCTYPE html>
-            <html>
-            <body style="margin:0;padding:0;background:#eeecfb;">
-            <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:520px;margin:0 auto;padding:40px 16px;">
-              <!-- Logo -->
-              <div style="text-align:center;margin-bottom:32px;">
-                <div style="display:inline-block;background:#111827;border-radius:12px;padding:10px 18px;">
-                  <span style="color:#818CF8;font-size:1.15rem;font-weight:700;letter-spacing:-0.5px;">koryo</span>
-                </div>
-              </div>
-
-              <!-- Card -->
-              <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
-                <!-- Top accent bar -->
-                <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
-
-                <div style="padding:36px 32px 32px;">
-                  <p style="color:#818CF8;font-size:0.78rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;margin:0 0 10px;">New survey for you</p>
-                  <h1 style="color:#111827;font-size:1.3rem;font-weight:700;margin:0 0 16px;line-height:1.3;">${survey.title}</h1>
-
-                  <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
-                    Hi <strong>${user.name}</strong>,
-                  </p>
-                  <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
-                    Your opinion matters to us. This survey only takes a moment — and your feedback makes a real difference.
-                    ${deadline ? `<br/><span style="color:#4F46E5;font-weight:600;">Deadline: ${new Date(deadline).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>` : ''}
-                  </p>
-
-                  <a href="${surveyLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:15px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;letter-spacing:0.01em;">
-                    <img src="${appUrl}/icons/icons8-editar-archivo-16.png" width="21" height="21" style="vertical-align:middle;margin-right:8px;" alt="" /><span style="vertical-align:middle;">Answer survey</span>
-                  </a>
-
-                  <div style="margin-top:28px;padding-top:20px;border-top:1px solid #F3F4F6;display:flex;align-items:center;gap:8px;">
-                    <img src="${appUrl}/icons/icons8-bloquear-24.png" width="16" height="16" style="flex-shrink:0;" alt="" />
-                    <p style="color:#9CA3AF;font-size:0.75rem;margin:0;line-height:1.5;">
-                      This link is personal and single-use. Do not share it with others. Your responses are anonymous and confidential.
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:24px;">
-                Sent by <a href="https://slack-apps-marketplace.vercel.app/" style="color:#A5B4FC;text-decoration:none;font-weight:600;">Koryo</a> &nbsp;&#183;&nbsp; Employee Experience
-              </p>
-            </div>
-            </body>
-            </html>
-          `,
-        });
-        emailsSent++;
-      } catch (e) {
-        console.error(`Failed to send email to ${user.email}: ${e.message}`);
-        emailWarnings.push(`${user.name}: email delivery failed`);
-      }
-    }
-
-    res.json({ sent: messageTimestamps.length + emailsSent, slack: messageTimestamps.length, email: emailsSent, warnings: emailWarnings });
+    res.json({ sent: slack + email, slack, email, warnings });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: error.message });
@@ -2849,11 +2861,17 @@ receiver.app.post('/api/surveys/:id/schedule', requireAuth, requireRole('hr_admi
   try {
     const workspaceId = req.workspaceId;
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
-    const { scheduled_at, user_ids, deadline } = req.body;
-    await pool.query(
-      'UPDATE surveys SET scheduled_at = $1, scheduled_user_ids = $2, scheduled_deadline = $3 WHERE id = $4 AND workspace_id = $5',
-      [scheduled_at, user_ids, deadline || null, req.params.id, workspaceId]
+    const { scheduled_at, user_ids, deadline, reminder_enabled, time_zone } = req.body;
+    if (!scheduled_at || isNaN(new Date(scheduled_at).getTime())) return res.status(400).json({ error: 'Pick a date and time' });
+    if (deadline && isNaN(new Date(deadline).getTime())) return res.status(400).json({ error: 'Invalid deadline' });
+    if (!Array.isArray(user_ids) || user_ids.length === 0) return res.status(400).json({ error: 'Select at least one recipient' });
+    const result = await pool.query(
+      `UPDATE surveys SET scheduled_at = $1, scheduled_user_ids = $2, scheduled_deadline = $3,
+         scheduled_reminder_enabled = $4, scheduled_time_zone = $5
+       WHERE id = $6 AND workspace_id = $7`,
+      [scheduled_at, user_ids, deadline || null, !!reminder_enabled, validTimeZone(time_zone), req.params.id, workspaceId]
     );
+    if (result.rowCount === 0) return res.status(404).json({ error: 'Survey not found' });
     res.json({ scheduled: true });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -2873,39 +2891,32 @@ setInterval(async () => {
     );
     for (const survey of scheduled.rows) {
       try {
-        // Insert send record and clear schedule BEFORE sending messages.
-        // This prevents double-sends if the interval fires again before messages finish.
-        const sendRecord = await pool.query(
-          'INSERT INTO survey_sends (survey_id, user_ids, deadline, message_timestamps, reminder_enabled) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-          [survey.id, survey.scheduled_user_ids, survey.scheduled_deadline, JSON.stringify([]), survey.scheduled_reminder_enabled || false]
-        );
-        const sendId = sendRecord.rows[0].id;
-        await pool.query(
-          'UPDATE surveys SET scheduled_at = NULL, scheduled_user_ids = NULL, scheduled_deadline = NULL WHERE id = $1',
+        // Claim the schedule BEFORE sending so a later tick can't send it twice. The claim
+        // re-checks it is still due and returns the schedule as it is now, so a survey that
+        // was rescheduled or cancelled since the SELECT above is left alone.
+        // At most once: if delivery then fails, the schedule is gone and only logged.
+        const claimed = await pool.query(
+          `WITH due AS (
+             SELECT id, scheduled_user_ids, scheduled_deadline, scheduled_reminder_enabled, scheduled_time_zone
+             FROM surveys
+             WHERE id = $1 AND scheduled_at IS NOT NULL AND scheduled_at <= NOW() AND scheduled_user_ids IS NOT NULL
+             FOR UPDATE
+           )
+           UPDATE surveys s SET scheduled_at = NULL, scheduled_user_ids = NULL, scheduled_deadline = NULL,
+             scheduled_reminder_enabled = false, scheduled_time_zone = NULL
+           FROM due WHERE s.id = due.id
+           RETURNING due.scheduled_user_ids, due.scheduled_deadline, due.scheduled_reminder_enabled, due.scheduled_time_zone`,
           [survey.id]
         );
+        if (claimed.rows.length === 0) continue;
+        const schedule = claimed.rows[0];
 
-        const messageTimestamps = [];
-        const scheduledBotToken = await getBotToken(survey.workspace_id);
-        for (const userId of survey.scheduled_user_ids) {
-          const blocks = buildSurveyBlocks(survey, survey.id);
-          try {
-            const msg = await app.client.chat.postMessage({
-              token: scheduledBotToken,
-              channel: userId,
-              text: survey.title,
-              blocks,
-            });
-            messageTimestamps.push({ userId, ts: msg.ts, channel: msg.channel });
-          } catch (e) {
-            console.error(`Failed to send scheduled survey to ${userId}: ${e.message}`);
-          }
-        }
-        await pool.query(
-          'UPDATE survey_sends SET message_timestamps = $1 WHERE id = $2',
-          [JSON.stringify(messageTimestamps), sendId]
+        const { slack, email, warnings } = await deliverSurvey(
+          survey, survey.workspace_id, schedule.scheduled_user_ids, schedule.scheduled_deadline,
+          schedule.scheduled_reminder_enabled, schedule.scheduled_time_zone
         );
-        console.log(`Scheduled survey ${survey.id} sent to ${messageTimestamps.length}/${survey.scheduled_user_ids.length} users`);
+        console.log(`Scheduled survey ${survey.id} sent to ${slack + email}/${schedule.scheduled_user_ids.length} users`);
+        if (warnings.length) console.warn(`Scheduled survey ${survey.id} warnings: ${warnings.join('; ')}`);
       } catch (e) {
         console.error(`Error sending scheduled survey ${survey.id}:`, e.message);
       }
@@ -2960,8 +2971,9 @@ setInterval(async () => {
       for (const uid of pending) {
         let text = `Reminder: you haven't completed *"${send.title}"* yet.\nShare your feedback — it only takes a moment.`;
         if (send.deadline) {
-          const d = new Date(send.deadline).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-          text += `\nDeadline: ${d}.`;
+          // Slack renders this token in each reader's own time zone
+          const unix = Math.floor(new Date(send.deadline).getTime() / 1000);
+          text += `\nDeadline: <!date^${unix}^{date_short_pretty} at {time}|${formatDeadline(send.deadline)}>.`;
         }
         try {
           await app.client.chat.postMessage({ token: reminderBotToken, channel: uid, text });
@@ -3304,6 +3316,14 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
 
     // ── Email survey columns/tables ──────────────────────────────────────────
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS survey_channel VARCHAR(10) DEFAULT 'slack'`);
+
+    // ── Scheduled sends + reminders ──────────────────────────────────────────
+    await pool.query(`ALTER TABLE surveys ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMPTZ`);
+    await pool.query(`ALTER TABLE surveys ADD COLUMN IF NOT EXISTS scheduled_user_ids TEXT[]`);
+    await pool.query(`ALTER TABLE surveys ADD COLUMN IF NOT EXISTS scheduled_deadline TIMESTAMPTZ`);
+    await pool.query(`ALTER TABLE surveys ADD COLUMN IF NOT EXISTS scheduled_reminder_enabled BOOLEAN DEFAULT false`);
+    await pool.query(`ALTER TABLE surveys ADD COLUMN IF NOT EXISTS scheduled_time_zone TEXT`);
+    await pool.query(`ALTER TABLE survey_sends ADD COLUMN IF NOT EXISTS last_reminder_at TIMESTAMPTZ`);
 
     // ── Custom fields + import ───────────────────────────────────────────────
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_data JSONB DEFAULT '{}'`);

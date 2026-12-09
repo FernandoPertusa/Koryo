@@ -363,8 +363,9 @@ export default function SurveysPage() {
     try {
       await api.post(`/api/surveys/${selectedSurvey}/send`, {
         user_ids: selectedUserIds,
-        deadline: deadline || null,
+        deadline: deadline ? new Date(deadline).toISOString() : null,
         reminder_enabled: reminderEnabled,
+        time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
       setShowSendModal(false);
       setShowConfirmSend(false);
@@ -1165,7 +1166,7 @@ export default function SurveysPage() {
                 <button
                   onClick={async () => {
                     if (!scheduleData.scheduled_at || scheduleData.user_ids.length === 0) return;
-                    await api.post(`/api/surveys/${schedulingSurvey.id}/schedule`, { scheduled_at: scheduleData.scheduled_at, user_ids: scheduleData.user_ids, deadline: scheduleData.deadline || null, reminder_enabled: scheduleData.reminder_enabled });
+                    await api.post(`/api/surveys/${schedulingSurvey.id}/schedule`, { scheduled_at: new Date(scheduleData.scheduled_at).toISOString(), user_ids: scheduleData.user_ids, deadline: scheduleData.deadline ? new Date(scheduleData.deadline).toISOString() : null, reminder_enabled: scheduleData.reminder_enabled, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
                     setSchedulingSurvey(null); loadSurveys();
                   }}
                   disabled={!scheduleData.scheduled_at || scheduleData.user_ids.length === 0}
