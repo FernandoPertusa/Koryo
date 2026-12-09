@@ -42,11 +42,17 @@ sign up and create your own company, no Slack required. This is a demo instance 
 - **AI Summary** — 3-bullet executive summary of each survey result
 - **Sentiment analysis** — positive / neutral / negative label with a 0–100 score
 - **Trend predictions** — compares the last two surveys and surfaces significant changes by category
-- **AI question suggestions** — generates 5 questions from a survey title, auto-assigns category
-  and subcategory, inline-editable before adding
+- **AI question suggestions** — generates 3 questions from a survey title, auto-assigns category
+  and subcategory, inline-editable before adding. Questions are streamed: each appears as soon as
+  the model has written it
+- **AI categorisation** — custom questions are categorised automatically when added (or on demand
+  with ✦ AI); answers are constrained to the known category/subcategory names
 - Runs against a **local model via [Ollama](https://ollama.com)** — no external AI API key needed.
-  A deployment can also share its model with other Koryo deployments through a keyed
-  `/api/ai-gateway/generate` endpoint instead of each one running its own.
+  On a CPU-only box the model writes ~5 tokens/s, so the app streams answers, shows progress, and
+  warms the model up when a page is likely to need it (`POST /api/ai/warmup`). It stays loaded for
+  `OLLAMA_KEEP_ALIVE` (default `30m`) after each use; `OLLAMA_FAST_MODEL` optionally sets a smaller
+  model for categorisation. A deployment can also share its model with other Koryo deployments
+  through a keyed `/api/ai-gateway/generate` endpoint instead of each one running its own.
 
 ### Users & roles
 - Three roles: `hr_admin`, `polls_creator`, `end_user`
