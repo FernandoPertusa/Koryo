@@ -9,6 +9,8 @@ const { validTimeZone, formatDeadline } = require('./deadline');
 const {
   CATEGORY_LIST, categorizeSchema, suggestSchema, normalizeClassification, createArrayItemExtractor, readOllamaStream,
 } = require('./ai-helpers');
+const { computeInsights, trendAlerts } = require('./insights');
+const { buildAnalysisPrompt, analysisSchema, extractHeadline, finalizeSummary } = require('./analysis-prompt');
 const Stripe = require('stripe');
 const stripe = Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -1379,6 +1381,109 @@ receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin'
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: error.message });
+  }
+});
+
+// --- Survey insights: eNPS, focus areas, strengths, changes since the previous survey.
+// Pure arithmetic (insights.js), so they are instant and available without the AI.
+
+async function loadSurveyData(surveyId) {
+  const [responses, sends, slackComments] = await Promise.all([
+    pool.query('SELECT answers, user_id FROM responses WHERE survey_id = $1 AND completed = true', [surveyId]),
+    pool.query('SELECT user_ids, sent_at FROM survey_sends WHERE survey_id = $1', [surveyId]),
+    pool.query('SELECT user_id, question_index, comment FROM response_comments WHERE survey_id = $1', [surveyId]),
+  ]);
+  const comments = slackComments.rows
+    .filter(c => c.comment)
+    .map(c => ({ questionIndex: c.question_index, userId: c.user_id, text: c.comment }));
+  // Email surveys keep comments next to the answers, as comment_N
+  responses.rows.forEach(r => {
+    Object.entries(r.answers || {}).forEach(([key, val]) => {
+      const idx = key.startsWith('comment_') ? parseInt(key.slice('comment_'.length), 10) : NaN;
+      if (!Number.isNaN(idx) && val) comments.push({ questionIndex: idx, answers: r.answers, text: String(val) });
+    });
+  });
+  const sentTo = new Set(sends.rows.flatMap(s => s.user_ids || [])).size;
+  const lastSentAt = sends.rows.reduce((max, s) => (!max || s.sent_at > max ? s.sent_at : max), null);
+  return { responses: responses.rows, comments, sentTo, lastSentAt };
+}
+
+// Engagement surveys of a workspace that were sent and have answers, newest first
+async function answeredSurveysBefore(workspaceId, { before = null, excludeId = null, limit = 1 } = {}) {
+  const { rows } = await pool.query(
+    `SELECT s.id, s.title, s.questions, MAX(ss.sent_at) AS last_sent_at
+     FROM surveys s JOIN survey_sends ss ON ss.survey_id = s.id
+     WHERE s.workspace_id = $1
+       AND COALESCE(s.survey_type, 'engagement') <> 'polls'
+       AND ($2::int IS NULL OR s.id <> $2::int)
+       AND EXISTS (SELECT 1 FROM responses r WHERE r.survey_id = s.id AND r.completed = true)
+     GROUP BY s.id
+     HAVING $3::timestamptz IS NULL OR MAX(ss.sent_at) < $3::timestamptz
+     ORDER BY last_sent_at DESC
+     LIMIT $4`,
+    [workspaceId, excludeId, before, limit]
+  );
+  return rows;
+}
+
+async function loadSurveyInsights(surveyId, workspaceId) {
+  const { rows } = await pool.query('SELECT id, title, questions FROM surveys WHERE id = $1 AND workspace_id = $2', [surveyId, workspaceId]);
+  const survey = rows[0];
+  if (!survey) return null;
+  const data = await loadSurveyData(survey.id);
+  let previous = null;
+  if (data.lastSentAt) {
+    const [prev] = await answeredSurveysBefore(workspaceId, { before: data.lastSentAt, excludeId: survey.id });
+    if (prev) {
+      const prevData = await loadSurveyData(prev.id);
+      previous = { title: prev.title, date: prev.last_sent_at, questions: prev.questions || [], responses: prevData.responses };
+    }
+  }
+  const insights = computeInsights({
+    questions: survey.questions || [],
+    responses: data.responses,
+    comments: data.comments,
+    sentTo: data.sentTo,
+    previous,
+  });
+  return { survey, insights };
+}
+
+receiver.app.get('/api/surveys/:id/insights', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+  try {
+    if (!req.workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    const surveyId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(surveyId)) return res.status(400).json({ error: 'Invalid survey id' });
+    const loaded = await loadSurveyInsights(surveyId, req.workspaceId);
+    if (!loaded) return res.status(404).json({ error: 'Survey not found' });
+    res.json(loaded.insights);
+  } catch (error) {
+    console.error('Insights error:', error);
+    res.status(500).json({ error: 'Could not compute insights' });
+  }
+});
+
+// Changes between the two most recent answered engagement surveys (no AI needed)
+receiver.app.get('/api/ai/trends', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
+  try {
+    if (!req.workspaceId) return res.status(400).json({ error: 'Please log in again' });
+    const latestTwo = await answeredSurveysBefore(req.workspaceId, { limit: 2 });
+    if (latestTwo.length < 2) {
+      return res.json({ message: 'You need at least two answered surveys to compare', surveysFound: latestTwo.length });
+    }
+    const loaded = await loadSurveyInsights(latestTwo[0].id, req.workspaceId);
+    const { insights, survey } = loaded;
+    if (!insights.previous) {
+      return res.json({ message: 'You need at least two answered surveys to compare', surveysFound: 1 });
+    }
+    res.json({
+      latestSurvey: survey.title,
+      previousSurvey: insights.previous.title,
+      alerts: trendAlerts(insights, insights.previous),
+    });
+  } catch (error) {
+    console.error('Trends error:', error);
+    res.status(500).json({ error: 'Could not compare surveys' });
   }
 });
 
@@ -2778,30 +2883,33 @@ Respond ONLY with valid JSON, no markdown, no explanation:
 
 // With "Accept: application/x-ndjson" the text is streamed as it is written ({type:'text'} pieces,
 // then {type:'done'} or {type:'error'}); otherwise one JSON reply at the end.
+// The AI summary narrates the computed insights (headline, focus areas with an action each,
+// a strength to protect). Streams the headline and each focus area as soon as they are written.
+const ANALYSIS_MAX_TOKENS = 450;
+
 receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_creator'), aiFeatureRateLimit, async (req, res) => {
-  let prompt;
+  if (!req.workspaceId) return res.status(400).json({ error: 'Please log in again' });
+  const surveyId = parseInt(req.body?.surveyId, 10);
+  if (!Number.isInteger(surveyId)) return res.status(400).json({ error: 'surveyId is required' });
+
+  let loaded;
   try {
-    const { title, questions, scores, responseRate, responded, sentTo } = req.body;
-    prompt = `You are an HR analyst. Analyze this employee survey and give exactly 3 short bullet points (max 20 words each) in English. Be direct and actionable.
-
-Survey: "${title}"
-Response rate: ${responseRate}% (${responded} of ${sentTo} people responded)
-
-Scores by category (out of 10):
-${Object.entries(scores).map(([cat, score]) => `- ${cat}: ${score}`).join('\n')}
-
-Lowest scoring questions:
-${questions.slice(0, 3).map(q => `- ${q.text}: ${q.score}/10`).join('\n')}
-
-Respond with exactly 3 bullet points starting with •`;
+    loaded = await loadSurveyInsights(surveyId, req.workspaceId);
   } catch (error) {
-    return res.status(400).json({ error: 'Invalid survey data' });
+    console.error('AI analysis: insights failed:', error);
+    return res.status(500).json({ error: 'Could not compute insights' });
   }
+  if (!loaded) return res.status(404).json({ error: 'Survey not found' });
+  const { survey, insights } = loaded;
+  if (!insights.drivers.length) return res.status(422).json({ error: 'There are no scored answers to analyze yet' });
+
+  const prompt = buildAnalysisPrompt(survey.title, insights);
+  const format = analysisSchema(insights);
 
   if (!wantsStream(req)) {
     try {
-      const analysis = await callLocalAI(prompt, { maxTokens: 300 });
-      return res.json({ analysis });
+      const text = await callLocalAI(prompt, { format, maxTokens: ANALYSIS_MAX_TOKENS });
+      return res.json({ summary: finalizeSummary(text), insights });
     } catch (error) {
       console.error('AI analysis error:', error);
       return res.status(500).json({ error: error.message });
@@ -2809,9 +2917,28 @@ Respond with exactly 3 bullet points starting with •`;
   }
 
   const send = startNdjson(res);
+  const streamed = { headline: null, focus: [] };
+  const extract = createArrayItemExtractor();
+  let soFar = '';
   try {
-    await callLocalAI(prompt, { maxTokens: 300, signal: abortOnDisconnect(res), onText: text => send({ type: 'text', text }) });
-    send({ type: 'done' });
+    const text = await callLocalAI(prompt, {
+      format,
+      maxTokens: ANALYSIS_MAX_TOKENS,
+      signal: abortOnDisconnect(res),
+      onText: piece => {
+        soFar += piece;
+        if (streamed.headline === null) {
+          const headline = extractHeadline(soFar);
+          if (headline !== null) { streamed.headline = headline; send({ type: 'headline', text: headline }); }
+        }
+        for (const item of extract(piece)) {
+          if (!item?.area || streamed.focus.some(f => f.area === item.area)) continue;
+          streamed.focus.push(item);
+          send({ type: 'focus', item: { area: item.area, why: String(item.why || ''), action: String(item.action || '') } });
+        }
+      },
+    });
+    send({ type: 'done', summary: finalizeSummary(text, streamed) });
   } catch (error) {
     if (error.name !== 'AbortError') {
       console.error('AI analysis error:', error);
