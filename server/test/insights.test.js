@@ -81,6 +81,17 @@ test('polarized: split opinions are flagged', () => {
   assert.equal(ins.focus[0].driver, 'Equality');
 });
 
+test('a single weak area is still a focus area (gap is measured to at least the favorable line)', () => {
+  const questions = [Q.recommend, Q.recognition];
+  const ins = computeInsights({ questions, responses: [resp('a', [9, 1]), resp('b', [8, 2])], sentTo: 2 });
+  assert.equal(ins.focus.length, 1);
+  assert.equal(ins.focus[0].driver, 'Recognition');
+  // and a single strong area is a strength
+  const strong = computeInsights({ questions, responses: [resp('a', [9, 9]), resp('b', [8, 8])], sentTo: 2 });
+  assert.equal(strong.focus.length, 0);
+  assert.equal(strong.strengths[0].driver, 'Recognition');
+});
+
 test('without an outcome question, the note explains how to get driver impact', () => {
   const ins = computeInsights({ questions: [Q.workload, Q.peers], responses: [resp('a', [3, 9]), resp('b', [4, 8])], sentTo: 10 });
   assert.equal(ins.enps, null);

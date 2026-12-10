@@ -18,6 +18,7 @@ const LOW_PARTICIPATION = 30; // %
 const CHANGE_THRESHOLD = 0.5; // points on the 1-10 scale
 const ENPS_CHANGE_THRESHOLD = 10;
 const LOW_SCORE = 6;
+const TARGET_SCORE = 7; // where "favorable" starts
 
 const round1 = n => Math.round(n * 10) / 10;
 const mean = xs => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
@@ -164,12 +165,15 @@ function computeInsights({ questions = [], responses = [], comments = [], sentTo
   const current = summarize(questions, responses);
   const impact = driverImpact(questions, responses, current.drivers);
 
-  // Priority = how far below the survey's own average × how much it moves engagement.
+  // Priority = gap × how much the area moves engagement. Peakon measures the gap against an
+  // external benchmark; without one, the gap is to whichever is higher of the survey's own
+  // average and the favorable line (7), so a single weak area still shows up.
   // The weight has a floor so a very low score still surfaces when its correlation is noisy.
   const baseline = mean(current.drivers.map(d => d.avg));
+  const target = baseline === null ? TARGET_SCORE : Math.max(baseline, TARGET_SCORE);
   const drivers = current.drivers.map(d => {
     const r = impact.available ? impact.impacts[d.key] ?? null : null;
-    const gap = baseline === null ? 0 : baseline - d.avg;
+    const gap = target - d.avg;
     const weight = !impact.available ? 1 : r === null ? MIN_IMPACT_WEIGHT : Math.max(r, MIN_IMPACT_WEIGHT);
     return { ...d, impact: r, impactLabel: impactLabel(r), gap: round1(gap), priority: Math.round(gap * weight * 100) / 100 };
   });
@@ -203,7 +207,7 @@ function computeInsights({ questions = [], responses = [], comments = [], sentTo
   const byPriority = [...drivers].sort((a, b) => b.priority - a.priority);
   const focus = byPriority.filter(d => d.gap > 0 && (d.avg < 7.5 || d.favorable < 70)).slice(0, 3);
   const strengths = [...drivers]
-    .filter(d => d.gap < 0 && d.avg >= 7 && d.favorable >= 60)
+    .filter(d => d.avg >= baseline && d.avg >= TARGET_SCORE && d.favorable >= 60)
     .sort((a, b) => a.priority - b.priority)
     .slice(0, 2);
 

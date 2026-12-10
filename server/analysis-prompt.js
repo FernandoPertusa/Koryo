@@ -17,7 +17,7 @@ The exact numbers are shown next to your text, so NEVER write numbers or percent
 Write in plain English for a busy manager, no jargon, no markdown, full sentences:
 - headline: one sentence, max 20 words, with the main takeaway. Mention burnout only if the facts have a "Burnout risk" line.
 - focus: one item per focus area, in the order listed.
-  "why": max 20 words. Say in words why it matters: how weak it is, whether it moves engagement, whether it dropped. Say opinions are split only if the area is listed under "Split opinions". If employees commented on that area, say what they report. If there are no comments for it, do not guess what employees feel.
+  "why": max 20 words. Say in words why it matters: how weak it is, whether it moves engagement, whether it dropped. Say it moves engagement only if its line says "impact high" or "impact medium". Say opinions are split only if the area is listed under "Split opinions". If employees commented on that area, say what they report. If there are no comments for it, do not guess what employees feel.
   "action": one concrete step a manager can take this month, max 16 words, starting with a verb. Base it on the comments when there are any.
 - strength: why it is a strength worth protecting, max 16 words, no numbers.
 
