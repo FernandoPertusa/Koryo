@@ -1,8 +1,9 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
-import api, { streamAI, StreamError } from '../lib/api';
+import api, { streamAI, StreamError, type AISummary } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useTourAction } from '../components/Tour';
+import { InsightsPanel, AISummaryCard, type Insights } from '../components/ResultsInsights';
 
 const NPS_QUESTION_MARKER = 'recommend this company as a place to work';
 
@@ -44,10 +45,13 @@ export default function ResultsPage() {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
-  const [analysis, setAnalysis] = useState<string | null>(null);
+  const [summary, setSummary] = useState<AISummary | null>(null);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [insights, setInsights] = useState<Insights | null>(null);
+  const [summaryFocusCount, setSummaryFocusCount] = useState(0);
+  const resultsRequestRef = useRef(0); // ignores responses for a survey that is no longer selected
   const [analyzeElapsed, setAnalyzeElapsed] = useState(0);
   const analyzeAbortRef = useRef<AbortController | null>(null);
-  const [sentiment, setSentiment] = useState<{ label: string; score: number } | null>(null);
   const [trends, setTrends] = useState<any>(null);
   const [loadingTrends, setLoadingTrends] = useState(false);
   const [openCategories, setOpenCategories] = useState<Record<string, boolean>>({});
@@ -95,15 +99,15 @@ export default function ResultsPage() {
   // Reset scoreView and AI state when survey changes
   useEffect(() => {
     setScoreView('score');
-    setAnalysis(null);
-    setSentiment(null);
+    setSummary(null);
+    setAnalysisError(null);
   }, [selectedSurvey]);
 
   // Reset selection when switching tabs
   useEffect(() => {
     setSelectedSurvey(null);
     setData(null);
-    setAnalysis(null);
+    setInsights(null);
     setSearch('');
     setFilteredSurveys(allSurveys);
     if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
@@ -283,24 +287,34 @@ export default function ResultsPage() {
 
   const loadResults = async (survey: any) => {
     if (selectedSurvey?.id === survey.id) {
-      setSelectedSurvey(null); setData(null); setAnalysis(null);
+      resultsRequestRef.current++;
+      setSelectedSurvey(null); setData(null); setInsights(null);
       if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
       return;
     }
     analyzeAbortRef.current?.abort(); // an analysis still streaming belongs to the previous survey
-    setSelectedSurvey(survey); setLoading(true); setAnalysis(null);
+    setSelectedSurvey(survey); setLoading(true); setInsights(null);
     setOpenCategories({}); setAllExpanded(false); setActiveTab('categories');
     // Start loading the AI model (~15 s on CPU) in case they click "Analyze with AI"
     if (isAIEnabled && survey.response_count > 0) api.post('/api/ai/warmup', { task: 'analyze' }).catch(() => {});
     if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
+    const isPoll = survey.survey_type === 'polls';
+    const requestId = ++resultsRequestRef.current;
     try {
-      const res = await api.get(`/api/surveys/${survey.id}/results`);
+      const [res, ins] = await Promise.all([
+        api.get(`/api/surveys/${survey.id}/results`),
+        // Insights are a bonus: the results still show if they fail
+        isPoll || survey.response_count === 0 ? null : api.get(`/api/surveys/${survey.id}/insights`).catch(() => null),
+      ]);
+      if (requestId !== resultsRequestRef.current) return;
       setData(res.data);
+      setInsights(ins?.data ?? null);
     } catch {
+      if (requestId !== resultsRequestRef.current) return;
       setSelectedSurvey(null);
       setData(null);
     } finally {
-      setLoading(false);
+      if (requestId === resultsRequestRef.current) setLoading(false);
     }
   };
 
@@ -316,7 +330,7 @@ export default function ResultsPage() {
       tourOpenedRef.current = false;
       if (!isPollsCreator && activeResultsTab !== 'engagement') setActiveResultsTab('engagement');
       if (selectedSurvey) {
-        setSelectedSurvey(null); setData(null); setAnalysis(null);
+        setSelectedSurvey(null); setData(null); setInsights(null);
         if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
       }
     }
@@ -452,29 +466,31 @@ export default function ResultsPage() {
 
   useEffect(() => () => analyzeAbortRef.current?.abort(), []);
 
-  // The summary is streamed and shown as the AI writes it
+  // The server writes the summary from the computed insights; the headline and each focus
+  // area are shown as soon as the AI finishes writing them
   const analyzeWithAI = async () => {
-    if (!data) return;
+    if (!data || !selectedSurvey) return;
     const controller = new AbortController();
     analyzeAbortRef.current = controller;
-    setAnalyzing(true); setAnalysis(null); setSentiment(null); setAnalyzeElapsed(0);
+    setAnalyzing(true); setSummary({ headline: '', focus: [], strength: null }); setAnalysisError(null); setAnalyzeElapsed(0);
+    setSummaryFocusCount(0);
+    let finished = false;
     try {
-      const scores: Record<string, string> = {};
-      sortedCategories.forEach(([cat, subs]) => {
-        scores[cat] = avg(Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores))).toFixed(1);
-      });
-      const questionScores = data.questions.map((q: any, i: number) => {
-        const vals = data.responses.map((r: any) => Number(r.answers[`answer_${i}`])).filter(Boolean);
-        return { text: q.text, score: vals.length ? avg(vals).toFixed(1) : '0' };
-      }).sort((a: any, b: any) => parseFloat(a.score) - parseFloat(b.score));
-      await streamAI('/api/analyze', { title: data.title, questions: questionScores, scores, responseRate, responded: data.responded, sentTo: data.sent_to }, event => {
-        if (event.type === 'text') setAnalysis(prev => (prev || '') + event.text);
+      await streamAI('/api/analyze', { surveyId: selectedSurvey.id }, event => {
+        if (event.type === 'start') setSummaryFocusCount(event.focusCount);
+        if (event.type === 'headline') setSummary(prev => prev && { ...prev, headline: event.text });
+        if (event.type === 'focus') setSummary(prev => prev && { ...prev, focus: [...prev.focus, event.item] });
+        if (event.type === 'done' && event.summary) { finished = true; setSummary(event.summary); }
       }, controller.signal);
+      // The connection dropped before the server said it was done
+      if (!finished && !controller.signal.aborted) throw new Error('Stream ended early');
     } catch (e) {
       if (controller.signal.aborted) return;
-      if (e instanceof StreamError && e.status === 403) setAnalysis('_upgrade_');
-      else if (e instanceof StreamError && e.status === 429) setAnalysis('Too many AI requests in a minute. Wait a moment and try again.');
-      else setAnalysis('Something went wrong. Try again.');
+      setSummary(null);
+      if (e instanceof StreamError && e.status === 403) setAnalysisError('AI analysis is available on the Standard + AI plan.');
+      else if (e instanceof StreamError && e.status === 429) setAnalysisError('Too many AI requests in a minute. Wait a moment and try again.');
+      else if (e instanceof StreamError && e.status === 422) setAnalysisError('There are no scored answers to analyze yet.');
+      else setAnalysisError('Something went wrong. Try again.');
     } finally {
       if (analyzeAbortRef.current === controller) {
         analyzeAbortRef.current = null;
@@ -627,8 +643,8 @@ ${categoriesHtml}
           <div className="bg-white rounded-xl shadow p-5 mb-6">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
               <div>
-                <p className="font-semibold text-gray-800">✦ Trend predictions</p>
-                <p className="text-xs text-gray-400 mt-0.5">AI-detected changes between your last two surveys</p>
+                <p className="font-semibold text-gray-800">✦ Trends</p>
+                <p className="text-xs text-gray-400 mt-0.5">Areas that moved by half a point or more between your last two surveys</p>
               </div>
               {isAIEnabled ? (
                 !trends && (
@@ -981,12 +997,15 @@ ${categoriesHtml}
                           </div>
                         )}
 
+                        {/* KEY INSIGHTS (computed, no AI) */}
+                        {insights && <InsightsPanel insights={insights} />}
+
                         {/* ACTIONS */}
                         <div className="flex gap-2 mb-5" data-tour="results-actions">
                           {isAIEnabled ? (
                             analyzing ? (
                               <button className="btn-analyzing flex-1" disabled title="The AI runs on our own server and usually needs 10–30 seconds">
-                                <span>{analysis ? '✦ Writing…' : `✦ Analyzing… ${analyzeElapsed}s`}</span>
+                                <span>{summary?.headline ? `✦ Writing… ${analyzeElapsed}s` : `✦ Analyzing… ${analyzeElapsed}s`}</span>
                               </button>
                             ) : (
                               <button onClick={analyzeWithAI} disabled={data.responses.length === 0} className="glow-on-hover flex-1">✦ Analyze with AI</button>
@@ -1004,26 +1023,17 @@ ${categoriesHtml}
                         </div>
 
                         {/* AI ANALYSIS */}
-                        {analysis && analysis !== '_upgrade_' && (
-                          <div className="mb-5 bg-indigo-50 border border-indigo-100 rounded-lg p-4">
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
-                              <p className="text-xs font-semibold text-indigo-400 uppercase tracking-wide" style={{ margin: 0 }}>✦ AI Summary</p>
-                              {sentiment && (
-                                <span style={{
-                                  display: 'inline-flex', alignItems: 'center', gap: 5,
-                                  padding: '3px 10px', borderRadius: 99, fontSize: '0.72rem', fontWeight: 700,
-                                  background: sentiment.label === 'positive' ? '#DCFCE7' : sentiment.label === 'negative' ? '#FEE2E2' : '#FEF9C3',
-                                  color: sentiment.label === 'positive' ? '#15803D' : sentiment.label === 'negative' ? '#B91C1C' : '#A16207',
-                                }}>
-                                  {sentiment.label === 'positive' ? '😊' : sentiment.label === 'negative' ? '😟' : '😐'}
-                                  {' '}{sentiment.label.charAt(0).toUpperCase() + sentiment.label.slice(1)} sentiment · {sentiment.score}%
-                                </span>
-                              )}
-                            </div>
-                            {analysis.split('\n').filter((line: string) => line.trim()).map((line: string, i: number) => (
-                              <p key={i} className="text-sm text-gray-700 mb-1">{line}</p>
-                            ))}
-                          </div>
+                        {summary && (
+                          <AISummaryCard
+                            summary={summary}
+                            writing={analyzing}
+                            focusCount={summaryFocusCount}
+                            drivers={insights?.drivers}
+                            lowSample={insights?.lowSample}
+                          />
+                        )}
+                        {analysisError && (
+                          <p className="mb-5 text-sm rounded-lg px-4 py-3" style={{ background: '#FEF2F2', color: '#B91C1C', border: '1px solid #FECACA' }}>{analysisError}</p>
                         )}
 
                         {/* TABS */}

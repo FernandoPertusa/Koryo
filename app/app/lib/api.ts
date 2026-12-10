@@ -35,10 +35,17 @@ export class StreamError extends Error {
   }
 }
 
+// AI summary of survey results: written from the computed insights (see server/insights.js)
+export type AISummaryFocus = { area: string; why: string; action: string };
+export type AISummary = { headline: string; focus: AISummaryFocus[]; strength: { area: string; why: string } | null };
+
 export type AIStreamEvent =
   | { type: 'question'; question: { text: string; category: string; sub: string } }
   | { type: 'text'; text: string }
-  | { type: 'done' }
+  | { type: 'start'; focusCount: number }
+  | { type: 'headline'; text: string }
+  | { type: 'focus'; item: AISummaryFocus }
+  | { type: 'done'; summary?: AISummary }
   | { type: 'error'; error: string };
 
 // POSTs to an AI endpoint that streams NDJSON and calls onEvent for each line as it arrives,
