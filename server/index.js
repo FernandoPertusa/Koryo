@@ -1419,7 +1419,7 @@ async function answeredSurveysBefore(workspaceId, { before = null, excludeId = n
        AND EXISTS (SELECT 1 FROM responses r WHERE r.survey_id = s.id AND r.completed = true)
      GROUP BY s.id
      HAVING $3::timestamptz IS NULL OR MAX(ss.sent_at) < $3::timestamptz
-     ORDER BY last_sent_at DESC
+     ORDER BY last_sent_at DESC, s.id DESC
      LIMIT $4`,
     [workspaceId, excludeId, before, limit]
   );
@@ -2892,6 +2892,9 @@ receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_cr
   if (!req.workspaceId) return res.status(400).json({ error: 'Please log in again' });
   const surveyId = parseInt(req.body?.surveyId, 10);
   if (!Number.isInteger(surveyId)) return res.status(400).json({ error: 'surveyId is required' });
+  // Listen for a disconnect from the start, so a user who leaves while the insights load
+  // doesn't leave the model writing for nobody
+  const signal = abortOnDisconnect(res);
 
   let loaded;
   try {
@@ -2902,22 +2905,29 @@ receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_cr
   }
   if (!loaded) return res.status(404).json({ error: 'Survey not found' });
   const { survey, insights } = loaded;
-  if (!insights.drivers.length) return res.status(422).json({ error: 'There are no scored answers to analyze yet' });
+  // eNPS-only pulses have no areas but still get a headline
+  if (!insights.drivers.length && !insights.enps) return res.status(422).json({ error: 'There are no scored answers to analyze yet' });
+  if (signal.aborted) return;
 
   const prompt = buildAnalysisPrompt(survey.title, insights);
   const format = analysisSchema(insights);
+  const isEmpty = summary => !summary.headline && !summary.focus.length;
 
   if (!wantsStream(req)) {
     try {
-      const text = await callLocalAI(prompt, { format, maxTokens: ANALYSIS_MAX_TOKENS });
-      return res.json({ summary: finalizeSummary(text), insights });
+      const summary = finalizeSummary(await callLocalAI(prompt, { format, maxTokens: ANALYSIS_MAX_TOKENS, signal }));
+      if (isEmpty(summary)) return res.status(502).json({ error: 'The AI did not return a summary' });
+      const { comments, ...rest } = insights; // comments carry each person's score: keep them server-side
+      return res.json({ summary, insights: rest });
     } catch (error) {
+      if (error.name === 'AbortError') return;
       console.error('AI analysis error:', error);
       return res.status(500).json({ error: error.message });
     }
   }
 
   const send = startNdjson(res);
+  send({ type: 'start', focusCount: format.properties.focus ? format.properties.focus.maxItems : 0 });
   const streamed = { headline: null, focus: [] };
   const extract = createArrayItemExtractor();
   let soFar = '';
@@ -2925,7 +2935,7 @@ receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_cr
     const text = await callLocalAI(prompt, {
       format,
       maxTokens: ANALYSIS_MAX_TOKENS,
-      signal: abortOnDisconnect(res),
+      signal,
       onText: piece => {
         soFar += piece;
         if (streamed.headline === null) {
@@ -2939,7 +2949,8 @@ receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_cr
         }
       },
     });
-    send({ type: 'done', summary: finalizeSummary(text, streamed) });
+    const summary = finalizeSummary(text, streamed);
+    send(isEmpty(summary) ? { type: 'error', error: 'The AI did not return a summary' } : { type: 'done', summary });
   } catch (error) {
     if (error.name !== 'AbortError') {
       console.error('AI analysis error:', error);

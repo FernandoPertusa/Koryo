@@ -99,3 +99,33 @@ test('without an outcome question, the note explains how to get driver impact', 
   assert.ok(ins.notes.some(n => n.startsWith('Low participation (20%)')));
   assert.equal(ins.focus[0].driver, 'Workload');
 });
+
+test('eNPS-only pulse: no areas, eNPS kept, a note on how to see drivers', () => {
+  const ins = computeInsights({ questions: [Q.recommend], responses: [resp('a', [9]), resp('b', [6]), resp('c', [10])], sentTo: 3 });
+  assert.equal(ins.drivers.length, 0);
+  assert.equal(ins.enps.score, 34); // 67% promoters - 33% detractors
+  assert.ok(ins.notes.some(n => n.startsWith('Add questions about specific areas')));
+  assert.ok(!ins.notes.some(n => n.includes('at least 10 responses')));
+});
+
+test('same subcategory name in two categories gets unique labels everywhere', () => {
+  const customA = { text: 'Custom one', category: 'Engagement', sub: 'Custom' };
+  const customB = { text: 'Custom two', category: 'Health & Wellbeing', sub: 'Custom' };
+  const ins = computeInsights({
+    questions: [customA, customB],
+    responses: [resp('a', [2, 3]), resp('b', [3, 4])],
+    comments: [{ questionIndex: 1, userId: 'a', text: 'Too tired' }],
+    sentTo: 2,
+  });
+  assert.deepEqual(ins.drivers.map(d => d.driver).sort(), ['Custom (Engagement)', 'Custom (Health & Wellbeing)']);
+  assert.equal(ins.comments[0].driver, 'Custom (Health & Wellbeing)');
+});
+
+test('split opinions count people, not answers', () => {
+  const twoQ = [{ text: 'A1', category: 'Engagement', sub: 'Autonomy' }, { text: 'A2', category: 'Engagement', sub: 'Autonomy' }];
+  // 2 people, 4 answers: not enough people to call it split
+  const two = computeInsights({ questions: twoQ, responses: [resp('a', [9, 9]), resp('b', [2, 2])] });
+  assert.equal(two.polarized.length, 0);
+  const four = computeInsights({ questions: twoQ, responses: [resp('a', [9, 9]), resp('b', [2, 2]), resp('c', [8, 9]), resp('d', [1, 3])] });
+  assert.deepEqual(four.polarized.map(p => [p.driver, p.favorable, p.unfavorable]), [['Autonomy', 50, 50]]);
+});

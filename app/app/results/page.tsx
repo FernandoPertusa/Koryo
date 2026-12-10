@@ -48,6 +48,8 @@ export default function ResultsPage() {
   const [summary, setSummary] = useState<AISummary | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [insights, setInsights] = useState<Insights | null>(null);
+  const [summaryFocusCount, setSummaryFocusCount] = useState(0);
+  const resultsRequestRef = useRef(0); // ignores responses for a survey that is no longer selected
   const [analyzeElapsed, setAnalyzeElapsed] = useState(0);
   const analyzeAbortRef = useRef<AbortController | null>(null);
   const [trends, setTrends] = useState<any>(null);
@@ -285,6 +287,7 @@ export default function ResultsPage() {
 
   const loadResults = async (survey: any) => {
     if (selectedSurvey?.id === survey.id) {
+      resultsRequestRef.current++;
       setSelectedSurvey(null); setData(null); setInsights(null);
       if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
       return;
@@ -296,19 +299,22 @@ export default function ResultsPage() {
     if (isAIEnabled && survey.response_count > 0) api.post('/api/ai/warmup', { task: 'analyze' }).catch(() => {});
     if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
     const isPoll = survey.survey_type === 'polls';
+    const requestId = ++resultsRequestRef.current;
     try {
       const [res, ins] = await Promise.all([
         api.get(`/api/surveys/${survey.id}/results`),
         // Insights are a bonus: the results still show if they fail
         isPoll || survey.response_count === 0 ? null : api.get(`/api/surveys/${survey.id}/insights`).catch(() => null),
       ]);
+      if (requestId !== resultsRequestRef.current) return;
       setData(res.data);
       setInsights(ins?.data ?? null);
     } catch {
+      if (requestId !== resultsRequestRef.current) return;
       setSelectedSurvey(null);
       setData(null);
     } finally {
-      setLoading(false);
+      if (requestId === resultsRequestRef.current) setLoading(false);
     }
   };
 
@@ -467,12 +473,17 @@ export default function ResultsPage() {
     const controller = new AbortController();
     analyzeAbortRef.current = controller;
     setAnalyzing(true); setSummary({ headline: '', focus: [], strength: null }); setAnalysisError(null); setAnalyzeElapsed(0);
+    setSummaryFocusCount(0);
+    let finished = false;
     try {
       await streamAI('/api/analyze', { surveyId: selectedSurvey.id }, event => {
+        if (event.type === 'start') setSummaryFocusCount(event.focusCount);
         if (event.type === 'headline') setSummary(prev => prev && { ...prev, headline: event.text });
         if (event.type === 'focus') setSummary(prev => prev && { ...prev, focus: [...prev.focus, event.item] });
-        if (event.type === 'done' && event.summary) setSummary(event.summary);
+        if (event.type === 'done' && event.summary) { finished = true; setSummary(event.summary); }
       }, controller.signal);
+      // The connection dropped before the server said it was done
+      if (!finished && !controller.signal.aborted) throw new Error('Stream ended early');
     } catch (e) {
       if (controller.signal.aborted) return;
       setSummary(null);
@@ -1016,7 +1027,7 @@ ${categoriesHtml}
                           <AISummaryCard
                             summary={summary}
                             writing={analyzing}
-                            focusCount={insights ? Math.min(2, insights.focus.length) || 1 : 0}
+                            focusCount={summaryFocusCount}
                             drivers={insights?.drivers}
                             lowSample={insights?.lowSample}
                           />

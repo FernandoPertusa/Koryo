@@ -76,9 +76,23 @@ function DriverRow({ d, tone }: { d: DriverInsight; tone: 'focus' | 'strength' }
   );
 }
 
+// "overall 7.3 → 6.7 (-0.6), eNPS 0 → -33. Biggest moves: …"
+function sinceText(insights: Insights) {
+  const p = insights.previous;
+  if (!p) return '';
+  const totals: string[] = [];
+  if (p.avgChange !== null) totals.push(`overall ${p.avg} → ${insights.avg} (${signed(p.avgChange)})`);
+  if (p.enpsChange !== null && insights.enps) totals.push(`eNPS ${signed(p.enps ?? 0)} → ${signed(insights.enps.score)}`);
+  const compared = insights.drivers.some(d => d.change !== null);
+  const moves = insights.changes.length
+    ? `Biggest moves: ${insights.changes.slice(0, 3).map(c => `${c.driver} ${c.previous} → ${c.current}`).join(', ')}.`
+    : compared ? 'No area moved by half a point or more.' : 'The two surveys have no areas in common to compare.';
+  return [totals.length ? `${totals.join(', ')}.` : '', moves].filter(Boolean).join(' ');
+}
+
 // Computed instantly from the answers: where to act first, what to protect, what changed
 export function InsightsPanel({ insights }: { insights: Insights }) {
-  const { focus, strengths, notes, burnoutRisk, polarized, previous, changes } = insights;
+  const { focus, strengths, notes, burnoutRisk, polarized, previous } = insights;
   const hasContent = focus.length || strengths.length || notes.length || burnoutRisk || polarized.length || previous;
   if (!hasContent) return null;
 
@@ -132,11 +146,7 @@ export function InsightsPanel({ insights }: { insights: Insights }) {
         <div className="mt-3 pt-3 border-t border-gray-100">
           <p className="text-xs text-gray-500">
             <span className="font-semibold text-gray-800">Since “{previous.title}”: </span>
-            {previous.avgChange !== null && <>overall {previous.avg} → {insights.avg} ({signed(previous.avgChange)})</>}
-            {previous.enpsChange !== null && insights.enps && <>{previous.avgChange !== null ? ', ' : ''}eNPS {signed(previous.enps ?? 0)} → {signed(insights.enps.score)}</>}
-            {changes.length > 0
-              ? <>{'. '}Biggest moves: {changes.slice(0, 3).map(c => `${c.driver} ${c.previous} → ${c.current}`).join(', ')}.</>
-              : '. No area moved by half a point or more.'}
+            {sinceText(insights)}
           </p>
         </div>
       )}

@@ -89,7 +89,7 @@ function summarize(questions, responses) {
     const category = q.category || 'Other';
     const sub = q.sub || 'Other';
     const key = `${category}::${sub}`;
-    if (!groups.has(key)) groups.set(key, { key, category, driver: sub, indices: [] });
+    if (!groups.has(key)) groups.set(key, { key, category, sub, indices: [] });
     groups.get(key).indices.push(index);
   });
 
@@ -98,18 +98,29 @@ function summarize(questions, responses) {
     if (!scores.length) return null;
     const counts = { favorable: 0, neutral: 0, unfavorable: 0 };
     scores.forEach(s => { counts[bucket(s)]++; });
+    // Per person (their average on this area), so split opinions count people, not answers
+    const people = responses.map(r => mean(g.indices.map(i => scoreOf(r.answers, i)).filter(s => s !== null))).filter(m => m !== null);
     return {
       key: g.key,
       category: g.category,
-      driver: g.driver,
+      sub: g.sub,
+      driver: g.sub,
       questionIndices: g.indices,
       avg: round1(mean(scores)),
       favorable: pct(counts.favorable, scores.length),
       neutral: pct(counts.neutral, scores.length),
       unfavorable: pct(counts.unfavorable, scores.length),
       answers: scores.length,
+      people: people.length,
+      peopleFavorable: pct(people.filter(m => m >= 7).length, people.length),
+      peopleUnfavorable: pct(people.filter(m => m <= 3).length, people.length),
     };
   }).filter(Boolean);
+
+  // The same subcategory name can exist in two categories (e.g. "Custom"): make labels unique,
+  // since the AI schema, the UI and comments all refer to areas by label
+  const nameCount = drivers.reduce((m, d) => m.set(d.sub, (m.get(d.sub) || 0) + 1), new Map());
+  drivers.forEach(d => { if (nameCount.get(d.sub) > 1) d.driver = `${d.sub} (${d.category})`; });
 
   const npsIndex = questions.findIndex(isNpsQuestion);
   return {
@@ -122,6 +133,7 @@ function summarize(questions, responses) {
 
 // How strongly each driver moves with engagement across respondents (Pearson r)
 function driverImpact(questions, responses, drivers) {
+  if (!drivers.length) return { available: false, reason: 'no-drivers' };
   const outcomeIdx = questions.map((q, i) => (isOutcome(q) ? i : -1)).filter(i => i >= 0);
   if (!outcomeIdx.length) return { available: false, reason: 'no-outcome' };
   const outcomeOf = r => mean(outcomeIdx.map(i => scoreOf(r.answers, i)).filter(s => s !== null));
@@ -145,7 +157,7 @@ function driverImpact(questions, responses, drivers) {
 
 // Comments carry the score the same person gave that question, which is a more reliable
 // sentiment signal than guessing from the words (Peakon does the same).
-function commentsWithSentiment(questions, responses, comments) {
+function commentsWithSentiment(questions, responses, comments, labelByKey) {
   const byUser = new Map(responses.filter(r => r.user_id).map(r => [r.user_id, r]));
   return comments
     .filter(c => c && c.text && String(c.text).trim())
@@ -155,7 +167,9 @@ function commentsWithSentiment(questions, responses, comments) {
       const response = c.answers ? { answers: c.answers } : byUser.get(c.userId);
       const score = response ? scoreOf(response.answers, c.questionIndex) : null;
       const sentiment = score === null ? 'unknown' : score >= 7 ? 'positive' : score <= 3 ? 'negative' : 'mixed';
-      return { questionIndex: c.questionIndex, driver: q.sub || 'Other', category: q.category || 'Other', text: String(c.text).trim(), score, sentiment };
+      const category = q.category || 'Other';
+      const sub = q.sub || 'Other';
+      return { questionIndex: c.questionIndex, driver: labelByKey.get(`${category}::${sub}`) || sub, category, text: String(c.text).trim(), score, sentiment };
     })
     .filter(Boolean);
 }
@@ -212,11 +226,11 @@ function computeInsights({ questions = [], responses = [], comments = [], sentTo
     .slice(0, 2);
 
   const polarized = drivers
-    .filter(d => d.answers >= 4 && d.favorable >= 25 && d.unfavorable >= 25)
-    .map(d => ({ driver: d.driver, category: d.category, favorable: d.favorable, unfavorable: d.unfavorable }));
+    .filter(d => d.people >= 4 && d.peopleFavorable >= 25 && d.peopleUnfavorable >= 25)
+    .map(d => ({ driver: d.driver, category: d.category, favorable: d.peopleFavorable, unfavorable: d.peopleUnfavorable }));
 
-  const highDemands = drivers.filter(d => DEMAND_SUBS.has(d.driver) && d.avg < LOW_SCORE).map(d => d.driver);
-  const lowResources = drivers.filter(d => RESOURCE_SUBS.has(d.driver) && d.avg < LOW_SCORE).map(d => d.driver);
+  const highDemands = drivers.filter(d => DEMAND_SUBS.has(d.sub) && d.avg < LOW_SCORE).map(d => d.driver);
+  const lowResources = drivers.filter(d => RESOURCE_SUBS.has(d.sub) && d.avg < LOW_SCORE).map(d => d.driver);
   const burnoutRisk = highDemands.length && lowResources.length ? { highDemands, lowResources } : null;
 
   const responseRate = sentTo ? pct(respondents, sentTo) : null;
@@ -228,9 +242,12 @@ function computeInsights({ questions = [], responses = [], comments = [], sentTo
     notes.push(`Low participation (${responseRate}%): results may not represent the whole team.`);
   }
   if (!impact.available && respondents > 0) {
-    notes.push(impact.reason === 'no-outcome'
-      ? 'Add the question "How likely is it that you would recommend this company as a place to work?" to see which areas drive engagement.'
-      : `Impact on engagement needs at least ${MIN_IMPACT_RESPONSES} responses, so focus areas are ranked by score only.`);
+    const reasons = {
+      'no-drivers': 'Add questions about specific areas (such as workload or recognition) to see what drives this score.',
+      'no-outcome': 'Add the question "How likely is it that you would recommend this company as a place to work?" to see which areas drive engagement.',
+      'too-few-responses': `Impact on engagement needs at least ${MIN_IMPACT_RESPONSES} responses, so focus areas are ranked by score only.`,
+    };
+    notes.push(reasons[impact.reason]);
   }
 
   const strip = d => ({
@@ -255,7 +272,7 @@ function computeInsights({ questions = [], responses = [], comments = [], sentTo
     polarized,
     burnoutRisk,
     notes,
-    comments: commentsWithSentiment(questions, responses, comments),
+    comments: commentsWithSentiment(questions, responses, comments, new Map(drivers.map(d => [d.key, d.driver]))),
   };
 }
 

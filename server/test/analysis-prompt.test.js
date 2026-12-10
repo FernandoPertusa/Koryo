@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { computeInsights } = require('../insights');
-const { buildAnalysisPrompt, analysisSchema, pickComments, extractHeadline, finalizeSummary, MAX_COMMENTS } = require('../analysis-prompt');
+const { buildAnalysisPrompt, analysisSchema, pickComments, extractHeadline, finalizeSummary, focusAreas, MAX_COMMENTS } = require('../analysis-prompt');
 const { scenarios } = require('./fixtures/analysis-scenarios');
 
 const byName = Object.fromEntries(scenarios().map(s => [s.name, s]));
@@ -24,6 +24,15 @@ test('prompt mentions the previous survey and notes when they apply', () => {
   const tiny = buildAnalysisPrompt('HR Q1', insightsOf(byName['tiny-sample']));
   assert.match(tiny, /Notes: Only 1 response/);
   assert.doesNotMatch(tiny, /Since the previous survey/);
+});
+
+test('without enough answers for impact, the prompt forbids claiming an area drives engagement', () => {
+  const tiny = buildAnalysisPrompt('HR Q1', insightsOf(byName['tiny-sample']));
+  assert.match(tiny, /never say an area affects or impacts engagement/);
+  assert.doesNotMatch(tiny, /moves engagement strongly/);
+  const burnout = buildAnalysisPrompt('Q3', insightsOf(byName['burnout-team']));
+  assert.match(burnout, /how strongly it moves engagement/);
+  assert.doesNotMatch(burnout, /never say an area affects/);
 });
 
 test('schema limits areas to the computed focus areas and strengths', () => {
@@ -76,4 +85,24 @@ test('finalizeSummary parses JSON, de-duplicates areas and falls back to streame
     headline: 'Hi', focus: [{ area: 'X', why: 'y', action: 'z' }],
   });
   assert.deepEqual(cut, { headline: 'Hi', focus: [{ area: 'X', why: 'y', action: 'z' }], strength: null });
+});
+
+test('eNPS-only survey: schema asks for a headline only', () => {
+  const ins = computeInsights({
+    questions: [{ text: 'How likely is it that you would recommend this company as a place to work?', category: 'Engagement', sub: 'Engagement' }],
+    responses: [{ user_id: 'a', answers: { answer_0: '9' } }, { user_id: 'b', answers: { answer_0: '4' } }],
+    sentTo: 2,
+  });
+  const schema = analysisSchema(ins);
+  assert.deepEqual(schema.required, ['headline']);
+  assert.equal(schema.properties.focus, undefined);
+  assert.match(buildAnalysisPrompt('Pulse', ins), /write only the headline/);
+});
+
+test('when nothing is weak, the fallback area is never the strength', () => {
+  const q = { text: "I know the company will recognize me for the impact I've made.", category: 'Engagement', sub: 'Recognition' };
+  const ins = computeInsights({ questions: [q], responses: [{ user_id: 'a', answers: { answer_0: '9' } }, { user_id: 'b', answers: { answer_0: '8' } }] });
+  assert.equal(ins.strengths[0].driver, 'Recognition');
+  assert.equal(focusAreas(ins).length, 0);
+  assert.equal(analysisSchema(ins).properties.focus, undefined);
 });

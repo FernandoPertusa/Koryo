@@ -42,6 +42,7 @@ export type AISummary = { headline: string; focus: AISummaryFocus[]; strength: {
 export type AIStreamEvent =
   | { type: 'question'; question: { text: string; category: string; sub: string } }
   | { type: 'text'; text: string }
+  | { type: 'start'; focusCount: number }
   | { type: 'headline'; text: string }
   | { type: 'focus'; item: AISummaryFocus }
   | { type: 'done'; summary?: AISummary }
