@@ -115,6 +115,13 @@ The supported way to run your own instance is the Docker Compose stack in
 one machine. See that README for setup, environment variables, and how to expose it beyond
 `localhost` (including a public URL via Tailscale Funnel, which is how the demo above is served).
 
+To serve it at your own domain instead, `deploy/mini/docker-compose.domain.yml` adds Traefik
+routes (`/api` to the backend, everything else to the frontend) with a Let's Encrypt certificate
+for `PUBLIC_DOMAIN`, for a Traefik that watches the Docker socket (such as Coolify's). Enable it
+from `.env` (see the commented block in `.env.example`). If the host runs Docker inside WSL2 in
+NAT mode, Windows must also forward ports 80/443 into WSL (e.g. `netsh interface portproxy` from
+the LAN address to `127.0.0.1`, plus a firewall rule), and the router must forward them to Windows.
+
 Quick version:
 
 ```bash
