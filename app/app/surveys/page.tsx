@@ -127,7 +127,6 @@ export default function SurveysPage() {
   const [reminderSurvey, setReminderSurvey] = useState<any | null>(null);
   const [reminderMessage, setReminderMessage] = useState('');
   const [sendingReminder, setSendingReminder] = useState(false);
-  const [surveyDates, setSurveyDates] = useState<Record<number, string>>({});
   const [expandedDetails, setExpandedDetails] = useState<Record<number, boolean>>({});
   const [sendsCache, setSendsCache] = useState<Record<number, any[]>>({});
   const [closingConfirm, setClosingConfirm] = useState<number | null>(null);
@@ -180,20 +179,6 @@ export default function SurveysPage() {
 
   // Stop a running suggestion if the user leaves the page
   useEffect(() => () => suggestAbortRef.current?.abort(), []);
-
-  useEffect(() => {
-    const sent = surveys.filter(s => hasSent(s));
-    if (sent.length === 0) return;
-    Promise.all(
-      sent.map(s => api.get(`/api/surveys/${s.id}/results`).catch(() => null))
-    ).then(results => {
-      const updates: Record<number, string> = {};
-      results.forEach((r, i) => {
-        if (r?.data?.last_sent_at) updates[sent[i].id] = r.data.last_sent_at;
-      });
-      if (Object.keys(updates).length > 0) setSurveyDates(prev => ({ ...prev, ...updates }));
-    });
-  }, [surveys]);
 
   const loadUsers = async () => {
     const res = await api.get('/api/users');
@@ -917,7 +902,7 @@ export default function SurveysPage() {
                           ) : sent ? (
                             <>
                               <span className="text-xs font-medium px-2 py-0.5 rounded-full" style={{ backgroundColor: '#D1FAE5', color: '#065F46' }}>
-                                Sent{(s.last_sent_at || surveyDates[s.id]) ? ' · ' + new Date(s.last_sent_at || surveyDates[s.id]).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}
+                                Sent{s.last_sent_at ? ' · ' + new Date(s.last_sent_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}
                               </span>
                               {s.last_deadline && new Date(s.last_deadline) <= new Date() && (
                                 <span className="text-xs font-medium px-2 py-0.5 rounded-full" style={{ backgroundColor: '#FEE2E2', color: '#B91C1C' }}>

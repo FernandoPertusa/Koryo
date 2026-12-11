@@ -15,9 +15,10 @@ listed here until a fix lands; each fix PR removes its own lines.
 
 ## Performance
 
-- Survey delivery sends one message or email at a time; SMTP doesn't pool connections.
-- The results and surveys pages fetch every survey's full results to build the timeline and
-  last-sent dates.
+- The results page fetches every answered survey's full results to draw the timeline; a
+  server-side timeline endpoint (averages per survey and category) would send a few numbers instead.
+- Sending to a very large audience still happens inside the HTTP request; past a few hundred
+  emails it can outlast a proxy's timeout (Cloudflare: 100 s). A background job would fix that.
 
 ## Dependencies and infrastructure
 

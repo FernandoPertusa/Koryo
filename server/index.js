@@ -11,6 +11,7 @@ const {
 } = require('./ai-helpers');
 const { computeInsights, trendAlerts } = require('./insights');
 const { escapeHtml } = require('./email-html');
+const { mapWithConcurrency } = require('./concurrency');
 const { buildAnalysisPrompt, analysisSchema, extractHeadline, finalizeSummary } = require('./analysis-prompt');
 const Stripe = require('stripe');
 const stripe = Stripe(process.env.STRIPE_SECRET_KEY);
@@ -65,7 +66,10 @@ async function getBotToken(workspaceId) {
   }
 }
 
+// Pooled: a survey send reuses a few open SMTP connections instead of a new TLS handshake per email
 const mailer = nodemailer.createTransport({
+  pool: true,
+  maxConnections: 3,
   host: process.env.SMTP_HOST,
   port: Number(process.env.SMTP_PORT) || 465,
   secure: process.env.SMTP_SECURE !== 'false',
@@ -1304,10 +1308,9 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
     ? user_ids.filter(uid => userMap[uid]?.survey_channel === 'email')
     : user_ids; // no Slack bot → everyone gets email
 
-  // --- Slack delivery ---
-  const messageTimestamps = [];
-  for (const userId of slackUsers) {
-    const blocks = buildSurveyBlocks(survey, id);
+  // --- Slack delivery: a few DMs at a time (the Slack client waits out rate limits itself) ---
+  const blocks = buildSurveyBlocks(survey, id);
+  const delivered = await mapWithConcurrency(slackUsers, 5, async userId => {
     try {
       const msg = await app.client.chat.postMessage({
         token: botToken,
@@ -1315,11 +1318,13 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
         text: survey.title,
         blocks,
       });
-      messageTimestamps.push({ userId, ts: msg.ts, channel: msg.channel });
+      return { userId, ts: msg.ts, channel: msg.channel };
     } catch (e) {
       console.error(`Failed to send survey to ${userId}: ${e.message}`);
+      return null;
     }
-  }
+  });
+  const messageTimestamps = delivered.filter(Boolean);
 
   // Update record with actual message timestamps
   await pool.query(
@@ -1327,22 +1332,23 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
     [JSON.stringify(messageTimestamps), sendId]
   );
 
-  // --- Email delivery ---
+  // --- Email delivery: one personal link per person, created in one query, then sent over the
+  // SMTP pool a few at a time ---
   let emailsSent = 0;
   let emailWarnings = [];
   const appUrl = process.env.APP_URL || 'https://koryo-phi.vercel.app';
+  const emailRecipients = [];
   for (const userId of emailUsers) {
+    if (userMap[userId]?.email) emailRecipients.push(userId);
+    else emailWarnings.push(`${userMap[userId]?.name || userId}: no email address`);
+  }
+  const tokenRows = emailRecipients.length === 0 ? [] : (await pool.query(
+    `INSERT INTO email_survey_tokens (survey_id, send_id, user_id)
+     SELECT $1, $2, unnest($3::text[]) RETURNING token, user_id`,
+    [id, sendId, emailRecipients]
+  )).rows;
+  await mapWithConcurrency(tokenRows, 3, async ({ token, user_id: userId }) => {
     const user = userMap[userId];
-    if (!user?.email) {
-      emailWarnings.push(`${user?.name || userId}: no email address`);
-      continue;
-    }
-    // Create a unique token for this user+send
-    const tokenResult = await pool.query(
-      'INSERT INTO email_survey_tokens (survey_id, send_id, user_id) VALUES ($1, $2, $3) RETURNING token',
-      [id, sendId, userId]
-    );
-    const token = tokenResult.rows[0].token;
     const surveyLink = `${appUrl}/survey/${token}`;
 
     try {
@@ -1405,7 +1411,7 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
       console.error(`Failed to send email to ${user.email}: ${e.message}`);
       emailWarnings.push(`${user.name}: email delivery failed`);
     }
-  }
+  });
 
   return { slack: messageTimestamps.length, email: emailsSent, warnings: emailWarnings };
 }
@@ -3361,14 +3367,16 @@ receiver.app.post('/api/surveys/:id/remind', requireAuth, requireRole('hr_admin'
     const pending = allSent.filter(uid => !respondedIds.has(uid));
 
     const botToken = await getBotToken(workspaceId);
-    for (const uid of pending) {
-      await app.client.chat.postMessage({
-        token: botToken,
-        channel: uid,
-        text: message,
-      });
-    }
-    res.json({ reminded: pending.length });
+    const sent = await mapWithConcurrency(pending, 5, async uid => {
+      try {
+        await app.client.chat.postMessage({ token: botToken, channel: uid, text: message });
+        return true;
+      } catch (e) {
+        console.log(`Could not send reminder to ${uid}: ${e.message}`);
+        return false;
+      }
+    });
+    res.json({ reminded: sent.filter(Boolean).length });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
