@@ -117,9 +117,10 @@ one machine. See that README for setup, environment variables, and how to expose
 
 To serve it at your own domain instead, `deploy/mini/docker-compose.tunnel.yml` adds a
 Cloudflare Tunnel (`cloudflared`): the host needs no open ports, router port-forward or fixed IP,
-and Cloudflare serves the certificate. The domain must be on Cloudflare; its routes (`/api` to
-the backend, everything else to the frontend) are set in the Cloudflare dashboard, as described
-at the top of that file. Enable it from `.env` (see the commented block in `.env.example`).
+and Cloudflare serves the certificate. The domain must be on Cloudflare, and the tunnel needs a
+single route to `http://koryo-edge:80`: a small nginx in the stack (`tunnel-edge.conf`) sends
+`/api` to the backend and everything else to the frontend. Setup steps are at the top of that
+compose file; enable it from `.env` (see the commented block in `.env.example`).
 
 Quick version:
 
