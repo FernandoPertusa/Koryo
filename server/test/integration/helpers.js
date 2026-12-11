@@ -82,44 +82,51 @@ async function startServer({ env = {} } = {}) {
   const port = await freePort();
   const url = `http://127.0.0.1:${port}`;
   const logs = [];
-  const child = spawn(process.execPath, [path.join(__dirname, '..', '..', 'index.js')], {
-    // A neutral working directory keeps dotenv from loading a developer's real server/.env
-    cwd: os.tmpdir(),
-    env: {
-      PATH: process.env.PATH,
-      NODE_ENV: 'test',
-      PORT: String(port),
-      DATABASE_URL: databaseUrl(clientDb),
-      MASTER_DATABASE_URL: databaseUrl(masterDb),
-      DATABASE_SSL: 'false',
-      JWT_SECRET: TEST_JWT_SECRET,
-      SLACK_SIGNING_SECRET: TEST_SIGNING_SECRET,
-      SLACK_CLIENT_ID: 'test-client-id',
-      SLACK_CLIENT_SECRET: 'test-client-secret',
-      STRIPE_SECRET_KEY: 'sk_test_integration',
-      APP_URL: 'http://localhost:3000',
-      // Nothing listens on port 9: email and AI calls fail at once instead of leaving the machine
-      SMTP_HOST: '127.0.0.1',
-      SMTP_PORT: '9',
-      SMTP_SECURE: 'false',
-      SMTP_USER: 'koryo@example.test',
-      OLLAMA_URL: 'http://127.0.0.1:9/api/generate',
-      ...env,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  child.stdout.on('data', chunk => logs.push(chunk.toString()));
-  child.stderr.on('data', chunk => logs.push(chunk.toString()));
+  const serverEnv = {
+    PATH: process.env.PATH,
+    NODE_ENV: 'test',
+    PORT: String(port),
+    DATABASE_URL: databaseUrl(clientDb),
+    MASTER_DATABASE_URL: databaseUrl(masterDb),
+    DATABASE_SSL: 'false',
+    JWT_SECRET: TEST_JWT_SECRET,
+    SLACK_SIGNING_SECRET: TEST_SIGNING_SECRET,
+    SLACK_CLIENT_ID: 'test-client-id',
+    SLACK_CLIENT_SECRET: 'test-client-secret',
+    STRIPE_SECRET_KEY: 'sk_test_integration',
+    APP_URL: 'http://localhost:3000',
+    // Nothing listens on port 9: email and AI calls fail at once instead of leaving the machine
+    SMTP_HOST: '127.0.0.1',
+    SMTP_PORT: '9',
+    SMTP_SECURE: 'false',
+    SMTP_USER: 'koryo@example.test',
+    OLLAMA_URL: 'http://127.0.0.1:9/api/generate',
+    ...env,
+  };
+  let child;
+  const launch = () => {
+    child = spawn(process.execPath, [path.join(__dirname, '..', '..', 'index.js')], {
+      // A neutral working directory keeps dotenv from loading a developer's real server/.env
+      cwd: os.tmpdir(),
+      env: serverEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stdout.on('data', chunk => logs.push(chunk.toString()));
+    child.stderr.on('data', chunk => logs.push(chunk.toString()));
+  };
+  const kill = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise(resolve => child.once('exit', resolve));
+    child.kill('SIGTERM');
+    await exited;
+  };
+  launch();
 
   const db = new Client({ connectionString: databaseUrl(clientDb) });
   const master = new Client({ connectionString: databaseUrl(masterDb) });
 
   async function stop() {
-    if (child.exitCode === null) {
-      const exited = new Promise(resolve => child.once('exit', resolve));
-      child.kill('SIGTERM');
-      await exited;
-    }
+    await kill();
     await db.end().catch(() => {});
     await master.end().catch(() => {});
     await withAdmin(async admin => {
@@ -158,7 +165,14 @@ async function startServer({ env = {} } = {}) {
     return { status: res.status, body: parsed, headers: res.headers };
   }
 
-  return { url, db, master, logs, child, request, stop };
+  // Stops the server and starts it again on the same databases, as a deploy or crash would
+  async function restart() {
+    await kill();
+    launch();
+    await waitUntilHealthy(url, child, logs);
+  }
+
+  return { url, db, master, logs, request, restart, stop };
 }
 
 // Creates a company through the public signup and returns its admin's session.

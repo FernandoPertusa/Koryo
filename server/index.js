@@ -3701,21 +3701,63 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
     }
     await masterPool.query(`ALTER TABLE workspaces ALTER COLUMN slack_team_id TYPE VARCHAR(50)`).catch(() => {});
 
-    // Mark all existing users as having seen the tour (one-time migration for pre-tour deployments)
+    // Lookup indexes for the per-workspace lists, sign-in by email and the per-minute jobs
+    const indexes = [
+      'CREATE INDEX IF NOT EXISTS users_workspace_id_idx ON users (workspace_id)',
+      'CREATE INDEX IF NOT EXISTS users_lower_email_idx ON users (LOWER(email))',
+      'CREATE INDEX IF NOT EXISTS surveys_workspace_created_idx ON surveys (workspace_id, created_at DESC)',
+      'CREATE INDEX IF NOT EXISTS surveys_scheduled_at_idx ON surveys (scheduled_at) WHERE scheduled_at IS NOT NULL',
+      'CREATE INDEX IF NOT EXISTS survey_sends_survey_sent_idx ON survey_sends (survey_id, sent_at DESC)',
+      'CREATE INDEX IF NOT EXISTS survey_sends_open_deadline_idx ON survey_sends (deadline) WHERE message_timestamps IS NOT NULL',
+      'CREATE INDEX IF NOT EXISTS survey_sends_reminders_idx ON survey_sends (deadline) WHERE reminder_enabled',
+      'CREATE INDEX IF NOT EXISTS email_survey_tokens_survey_id_idx ON email_survey_tokens (survey_id)',
+      'CREATE INDEX IF NOT EXISTS email_survey_tokens_send_id_idx ON email_survey_tokens (send_id)',
+    ];
+    for (const sql of indexes) await pool.query(sql);
+
+    // ── One-time data fixes: recorded in schema_migrations so they never run twice ──
     await pool.query(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        name   TEXT PRIMARY KEY,
+        ran_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    // Users who existed before the product tour shipped had already seen the product. Running
+    // this at every boot (as it used to) took the tour away from everyone who joined since.
+    await runOnce('2026-12-mark-pre-tour-users', `
       INSERT INTO user_preferences (user_id, workspace_id, key, value, updated_at)
       SELECT id, workspace_id, 'tour_completed', 'true'::jsonb, NOW()
       FROM users
-      WHERE (active IS NULL OR active = true)
+      WHERE (active IS NULL OR active = true) AND workspace_id IS NOT NULL
       ON CONFLICT (user_id, workspace_id, key) DO NOTHING
     `);
+    // Slackbot rows from before the users sync filtered it out
+    await runOnce('2026-12-remove-slackbot', `DELETE FROM users WHERE LOWER(name) = 'slackbot' OR id = 'USLACKBOT'`);
 
-    // Remove Slackbot from DB if it snuck in before this filter was added
-    await pool.query(`DELETE FROM users WHERE LOWER(name) = 'slackbot' OR id = 'USLACKBOT'`);
-
-    await app.start(process.env.PORT || 3001);
-    console.log('⚡️ Koryo bot corriendo en el puerto 3001');
+    const port = process.env.PORT || 3001;
+    await app.start(port);
+    console.log(`Koryo API listening on port ${port}`);
   } catch (error) {
-    console.error('Error al arrancar:', error.message);
+    // Exit, so Docker restarts the container instead of leaving a process that never listens
+    console.error('Startup failed:', error);
+    process.exit(1);
   }
 })();
+
+// Runs `sql` once per database: the migration's name is claimed in the same transaction
+async function runOnce(name, sql) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const claimed = await client.query(
+      'INSERT INTO schema_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING RETURNING name', [name]
+    );
+    if (claimed.rowCount > 0) await client.query(sql);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
