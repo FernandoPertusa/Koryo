@@ -12,6 +12,10 @@ listed here until a fix lands; each fix PR removes its own lines.
 
 - Slack modal submissions don't check the survey deadline (expired messages are deleted, open modals aren't).
 - The "Connect Slack" redirect puts the new session token in the URL (`/slack-connected?token=`).
+- An installer from an old install who never set a password keeps the placeholder hash of their
+  old email if Slack later changes their email; login only refuses the current address.
+- Any end user who runs the public "Add to Slack" install again is promoted to `hr_admin` and
+  emailed a setup link (when their Slack workspace lets members install apps).
 
 ## Performance
 

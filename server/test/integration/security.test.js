@@ -35,6 +35,13 @@ describe('security', { skip: SKIP }, () => {
     assert.equal(rows[0].password_hash, null);
   });
 
+  it('keeps deactivated accounts from signing in', async () => {
+    const { workspaceId } = await signup(server);
+    await insertUser(server, { id: 'u_left', email: 'left@example.test', password: 'still-valid-1', workspaceId });
+    await server.db.query('UPDATE users SET active = false WHERE id = $1', ['u_left']);
+    assert.equal((await login(server, { email: 'left@example.test', password: 'still-valid-1' })).status, 401);
+  });
+
   it('does not accept the email as a new password', async () => {
     const res = await server.request('POST', '/api/auth/signup', {
       body: { company_name: 'Lazy Co', name: 'Lazy', email: 'lazy@example.test', password: 'lazy@example.test' },
@@ -68,6 +75,14 @@ describe('security', { skip: SKIP }, () => {
     const me = await server.request('GET', '/api/auth/me', { token: access.body.token });
     assert.equal(me.body.user.is_super_admin, true);
     assert.equal((await server.request('GET', '/api/super-admin/workspaces', { token: access.body.token })).status, 200);
+  });
+
+  it('does not report a super admin session for a token issued before the claim existed', async () => {
+    // The super admin's row exists since the previous test; this token predates the `sa` claim
+    const oldToken = jwt.sign({ id: SUPER_ADMIN_ID }, 'integration-test-jwt-secret', { expiresIn: '1h' });
+    const me = await server.request('GET', '/api/auth/me', { token: oldToken });
+    assert.equal(me.status, 200);
+    assert.equal(me.body.user.is_super_admin, false);
   });
 
   it('ignores a super admin claim the server did not issue to a configured id', async () => {

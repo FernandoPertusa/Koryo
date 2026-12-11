@@ -325,7 +325,7 @@ receiver.app.post('/api/auth/lookup-email', lookupEmailRateLimit, async (req, re
     if (!email) return res.status(400).json({ error: 'Email required' });
     const result = await pool.query(
       `SELECT DISTINCT workspace_id FROM users
-       WHERE LOWER(email) = LOWER($1) AND app_role != 'end_user' AND workspace_id IS NOT NULL`,
+       WHERE LOWER(email) = LOWER($1) AND app_role != 'end_user' AND workspace_id IS NOT NULL AND active IS NOT FALSE`,
       [email.trim()]
     );
     if (result.rows.length === 0) return res.json({ workspaces: [] });
@@ -349,9 +349,10 @@ receiver.app.post('/api/auth/login', loginRateLimit, async (req, res) => {
     if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
     // One address can have an account in several companies. Without a workspace, sign in to the
     // oldest one whose password matches instead of to whichever row comes first.
+    // Deactivated accounts (people who left the Slack workspace) can't sign in
     const { rows: accounts } = workspace_id
-      ? await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 LIMIT 1', [email, workspace_id])
-      : await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) ORDER BY created_at LIMIT 5', [email]);
+      ? await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 AND active IS NOT FALSE LIMIT 1', [email, workspace_id])
+      : await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND active IS NOT FALSE ORDER BY created_at LIMIT 5', [email]);
     if (accounts.length === 0) return res.status(401).json({ error: 'Invalid credentials' });
     const webAccounts = accounts.filter(u => u.app_role !== 'end_user');
     if (webAccounts.length === 0) return res.status(403).json({ error: 'No access to the web app' });
@@ -379,7 +380,8 @@ receiver.app.get('/api/auth/me', requireAuth, async (req, res) => {
   try {
     const result = await pool.query('SELECT id, name, email, app_role FROM users WHERE id = $1', [req.user.id]);
     if (!result.rows[0]) return res.status(404).json({ error: 'User not found' });
-    res.json({ user: publicUser(result.rows[0], req.superAdminId) });
+    // Only the session's own claim counts: an old token without it is not a super admin session
+    res.json({ user: publicUser(result.rows[0], req.superAdminId ?? null) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -3738,6 +3740,12 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
       FROM users
       WHERE (active IS NULL OR active = true) AND workspace_id IS NOT NULL
       ON CONFLICT (user_id, workspace_id, key) DO NOTHING
+    `);
+    // Slack poll answers used to be saved as not completed, so results never counted them.
+    // Email-link answers have no workspace_id and are left alone.
+    await runOnce('2026-12-complete-slack-poll-answers', `
+      UPDATE responses r SET completed = true FROM surveys s
+      WHERE s.id = r.survey_id AND s.survey_type = 'polls' AND NOT r.completed AND r.workspace_id IS NOT NULL
     `);
     // Slackbot rows from before the users sync filtered it out
     await runOnce('2026-12-remove-slackbot', `DELETE FROM users WHERE LOWER(name) = 'slackbot' OR id = 'USLACKBOT'`);
