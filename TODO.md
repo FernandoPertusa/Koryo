@@ -22,11 +22,11 @@ listed here until a fix lands; each fix PR removes its own lines.
 
 ## Dependencies and infrastructure
 
-- Known advisories: Next 16.1.6 (critical), Express and Slack SDK transitive deps, multer,
-  nodemailer (fix needs v10), xlsx (no npm fix; SheetJS publishes fixed builds on its own CDN).
-- The server image runs Node 18, which is end of life.
-- No healthchecks in `deploy/mini/docker-compose.yml`; no Postgres backups.
-- ESLint reports 108 errors (90 are `no-explicit-any`); CI shows lint without blocking on it.
+- `xlsx` has known advisories (prototype pollution and ReDoS when parsing crafted files, which the
+  user import does) and no fixed version on npm; SheetJS publishes fixed builds on its own CDN.
+- No Postgres backups.
+- ESLint reports 129 errors, 90 of them `no-explicit-any`; Next 16.5.1 added stricter React rules.
+  CI shows lint without blocking on it.
 
 ## Architecture
 
