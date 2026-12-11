@@ -10,16 +10,20 @@ const {
   CATEGORY_LIST, categorizeSchema, suggestSchema, normalizeClassification, createArrayItemExtractor, readOllamaStream,
 } = require('./ai-helpers');
 const { computeInsights, trendAlerts } = require('./insights');
+const { escapeHtml } = require('./email-html');
 const { buildAnalysisPrompt, analysisSchema, extractHeadline, finalizeSummary } = require('./analysis-prompt');
 const Stripe = require('stripe');
 const stripe = Stripe(process.env.STRIPE_SECRET_KEY);
 
+// JWT_SECRET signs every session and derives the bot-token encryption key, so there is no safe
+// default: refuse to start without it rather than fall back to a value anyone can read here.
+if (!process.env.JWT_SECRET) {
+  throw new Error('JWT_SECRET environment variable must be set');
+}
+const JWT_SECRET = process.env.JWT_SECRET;
+
 // Encryption key derived from JWT_SECRET — no extra env var needed
-const ENCRYPTION_KEY = crypto.scryptSync(
-  process.env.JWT_SECRET || 'koryo-dev-secret',
-  'koryo-enc-salt-v1',
-  32
-);
+const ENCRYPTION_KEY = crypto.scryptSync(JWT_SECRET, 'koryo-enc-salt-v1', 32);
 
 function encrypt(text) {
   const iv = crypto.randomBytes(16);
@@ -129,11 +133,6 @@ function abortOnDisconnect(res) {
   return controller.signal;
 }
 
-if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
-  throw new Error('JWT_SECRET environment variable must be set in production');
-}
-const JWT_SECRET = process.env.JWT_SECRET || 'koryo-dev-secret-change-in-production';
-
 function safeParseJSON(str, fallback = {}) {
   if (!str) return fallback;
   if (typeof str === 'object') return str; // pg auto-parses JSONB columns to objects
@@ -144,23 +143,68 @@ function safeParseJSON(str, fallback = {}) {
   }
 }
 
-function createToken(user) {
+// Super admins are named by user id in SUPER_ADMIN_USER_IDS (comma-separated), never by email:
+// self-signup doesn't verify that an address belongs to whoever signs up with it.
+const SUPER_ADMIN_USER_IDS = new Set(
+  (process.env.SUPER_ADMIN_USER_IDS || '').split(',').map(id => id.trim()).filter(Boolean)
+);
+const ownSuperAdminId = user => (SUPER_ADMIN_USER_IDS.has(user.id) ? user.id : undefined);
+
+// `superAdminId` marks a super admin's session. It stays the super admin's own user id when they
+// switch into an account in another workspace, so removing them from the env var revokes it.
+function createToken(user, superAdminId = ownSuperAdminId(user)) {
   return jwt.sign(
-    { id: user.id, email: user.email, app_role: user.app_role, slack_team_id: user.slack_workspace_id },
+    {
+      id: user.id, email: user.email, app_role: user.app_role, slack_team_id: user.slack_workspace_id,
+      ...(superAdminId ? { sa: superAdminId } : {}),
+    },
     JWT_SECRET,
     { expiresIn: '7d' }
   );
 }
 
-function requireAuth(req, res, next) {
+// What the frontend is told about the signed-in user
+function publicUser(user, superAdminId = ownSuperAdminId(user)) {
+  return { id: user.id, name: user.name, email: user.email, app_role: user.app_role, is_super_admin: !!superAdminId };
+}
+
+const sameText = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
+// Returns why a new password is not acceptable, or null when it is
+function passwordProblem(password, email) {
+  if (typeof password !== 'string' || password.length < 6) return 'Password must be at least 6 characters';
+  if (email && sameText(password, email)) return 'Password cannot be your email address';
+  return null;
+}
+
+// The token says who is calling. Whether that account still exists, its role and its workspace
+// come from the database on every request, so a demoted or removed user loses access at once
+// instead of when the token expires.
+async function requireAuth(req, res, next) {
   const auth = req.headers['authorization'];
   if (!auth || !auth.startsWith('Bearer ')) return res.status(401).json({ error: 'Unauthorized' });
+  let claims;
   try {
-    req.user = jwt.verify(auth.slice(7), JWT_SECRET);
-    req.workspaceId = req.user.slack_team_id || null;
-    next();
+    claims = jwt.verify(auth.slice(7), JWT_SECRET);
   } catch {
-    res.status(401).json({ error: 'Invalid or expired token' });
+    return res.status(401).json({ error: 'Invalid or expired token' });
+  }
+  // Other tokens signed with the same secret (e.g. the Slack attach state) are not sessions
+  if (!claims.id || claims.purpose) return res.status(401).json({ error: 'Invalid or expired token' });
+  try {
+    const { rows } = await pool.query(
+      'SELECT id, name, email, app_role, slack_workspace_id, active FROM users WHERE id = $1',
+      [claims.id]
+    );
+    const user = rows[0];
+    if (!user || user.active === false) return res.status(401).json({ error: 'Invalid or expired token' });
+    req.user = { id: user.id, name: user.name, email: user.email, app_role: user.app_role, slack_team_id: user.slack_workspace_id };
+    req.workspaceId = user.slack_workspace_id || null;
+    req.superAdminId = typeof claims.sa === 'string' && SUPER_ADMIN_USER_IDS.has(claims.sa) ? claims.sa : undefined;
+    next();
+  } catch (error) {
+    console.error('Session lookup failed:', error.message);
+    res.status(500).json({ error: 'Could not verify your session' });
   }
 }
 
@@ -171,9 +215,8 @@ function requireRole(...roles) {
   };
 }
 
-const SUPER_ADMIN_EMAIL = 'fernandopertusa@gmail.com';
 function requireSuperAdmin(req, res, next) {
-  if (req.user?.email !== SUPER_ADMIN_EMAIL) return res.status(403).json({ error: 'Forbidden' });
+  if (!req.superAdminId) return res.status(403).json({ error: 'Forbidden' });
   next();
 }
 
@@ -186,10 +229,45 @@ const receiver = new ExpressReceiver({
   signingSecret: process.env.SLACK_SIGNING_SECRET,
 });
 
-// Behind Tailscale Serve/Funnel (or any single reverse proxy) the container only ever sees the
-// proxy's own connection — trust its X-Forwarded-For so req.ip is the real caller, which the
-// rate limiters below rely on.
-receiver.app.set('trust proxy', true);
+// The API is reached only through reverse proxies on private addresses (Tailscale Serve/Funnel
+// via the Docker bridge, or the tunnel's nginx edge). Trust X-Forwarded-For hops added by
+// loopback and private addresses only: req.ip is then the first public address in the chain, the
+// real client, and a client can't choose its own rate-limit key by sending the header itself.
+receiver.app.set('trust proxy', 'loopback, linklocal, uniquelocal');
+
+// Simple in-memory fixed-window rate limiter, keyed by IP. Good enough for a single-instance
+// deployment; resets on restart and isn't shared across replicas.
+const rateLimitWindows = [];
+function rateLimit({ windowMs, max, message = 'Too many requests, please try again shortly' }) {
+  const hits = new Map();
+  rateLimitWindows.push({ hits, windowMs });
+  return (req, res, next) => {
+    const key = req.ip;
+    const now = Date.now();
+    const hit = hits.get(key);
+    if (!hit || now - hit.windowStart > windowMs) {
+      hits.set(key, { count: 1, windowStart: now });
+    } else {
+      hit.count++;
+      if (hit.count > max) return res.status(429).json({ error: message });
+    }
+    next();
+  };
+}
+
+// Forget finished windows, so the maps don't keep every address ever seen
+setInterval(() => {
+  const now = Date.now();
+  for (const { hits, windowMs } of rateLimitWindows) {
+    for (const [key, hit] of hits) if (now - hit.windowStart > windowMs) hits.delete(key);
+  }
+}, 60_000).unref();
+
+// Against password guessing, account probing and reset-email spam
+const loginRateLimit = rateLimit({ windowMs: 15 * 60_000, max: 20, message: 'Too many sign-in attempts, please try again in a few minutes' });
+const lookupEmailRateLimit = rateLimit({ windowMs: 15 * 60_000, max: 30 });
+const forgotPasswordRateLimit = rateLimit({ windowMs: 60 * 60_000, max: 5, message: 'Too many reset requests, please try again later' });
+const resetPasswordRateLimit = rateLimit({ windowMs: 15 * 60_000, max: 20 });
 
 receiver.app.use(require('express').json());
 
@@ -231,7 +309,7 @@ receiver.app.get('/api/workspace/info', async (req, res) => {
 });
 
 // Auth: look up workspaces for a given email (step 1 of email-first login)
-receiver.app.post('/api/auth/lookup-email', async (req, res) => {
+receiver.app.post('/api/auth/lookup-email', lookupEmailRateLimit, async (req, res) => {
   try {
     const { email } = req.body;
     if (!email) return res.status(400).json({ error: 'Email required' });
@@ -255,21 +333,31 @@ receiver.app.post('/api/auth/lookup-email', async (req, res) => {
 });
 
 // Auth: login
-receiver.app.post('/api/auth/login', async (req, res) => {
+receiver.app.post('/api/auth/login', loginRateLimit, async (req, res) => {
   try {
     const { email, password, workspace_id } = req.body;
     if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
-    const result = workspace_id
+    // One address can have an account in several companies. Without a workspace, sign in to the
+    // oldest one whose password matches instead of to whichever row comes first.
+    const { rows: accounts } = workspace_id
       ? await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 LIMIT 1', [email, workspace_id])
-      : await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1', [email]);
-    const user = result.rows[0];
-    if (!user) return res.status(401).json({ error: 'Invalid credentials' });
-    if (user.app_role === 'end_user') return res.status(403).json({ error: 'No access to the web app' });
-    if (!user.password_hash) return res.status(401).json({ error: 'Please check your email to set your password first.' });
-    const valid = await bcrypt.compare(password, user.password_hash);
-    if (!valid) return res.status(401).json({ error: 'Invalid credentials' });
-    const token = createToken(user);
-    res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
+      : await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) ORDER BY created_at LIMIT 5', [email]);
+    if (accounts.length === 0) return res.status(401).json({ error: 'Invalid credentials' });
+    const webAccounts = accounts.filter(u => u.app_role !== 'end_user');
+    if (webAccounts.length === 0) return res.status(403).json({ error: 'No access to the web app' });
+    const withPassword = webAccounts.filter(u => u.password_hash);
+    if (withPassword.length === 0) return res.status(401).json({ error: 'Please check your email to set your password first.' });
+    for (const user of withPassword) {
+      if (!(await bcrypt.compare(password, user.password_hash))) continue;
+      // Older Slack installs set the member's email as a placeholder password, which anyone who
+      // knows the address could use. Refuse it and make the owner choose a real one.
+      if (sameText(password, user.email)) {
+        await pool.query('UPDATE users SET password_hash = NULL, needs_setup = true WHERE id = $1', [user.id]);
+        return res.status(401).json({ error: 'Please set a new password with "Forgot password" first.' });
+      }
+      return res.json({ token: createToken(user), user: publicUser(user) });
+    }
+    res.status(401).json({ error: 'Invalid credentials' });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: error.message });
@@ -281,7 +369,7 @@ receiver.app.get('/api/auth/me', requireAuth, async (req, res) => {
   try {
     const result = await pool.query('SELECT id, name, email, app_role FROM users WHERE id = $1', [req.user.id]);
     if (!result.rows[0]) return res.status(404).json({ error: 'User not found' });
-    res.json({ user: result.rows[0] });
+    res.json({ user: publicUser(result.rows[0], req.superAdminId) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -292,10 +380,12 @@ receiver.app.put('/api/auth/password', requireAuth, async (req, res) => {
   try {
     const { current_password, new_password } = req.body;
     if (!current_password || !new_password) return res.status(400).json({ error: 'Both fields are required' });
-    if (new_password.length < 6) return res.status(400).json({ error: 'New password must be at least 6 characters' });
     const result = await pool.query('SELECT * FROM users WHERE id = $1', [req.user.id]);
     const user = result.rows[0];
     if (!user) return res.status(404).json({ error: 'User not found' });
+    const problem = passwordProblem(new_password, user.email);
+    if (problem) return res.status(400).json({ error: problem });
+    if (!user.password_hash) return res.status(400).json({ error: 'Set your password from the email link first' });
     const valid = await bcrypt.compare(current_password, user.password_hash);
     if (!valid) return res.status(401).json({ error: 'Current password is incorrect' });
     const hash = await bcrypt.hash(new_password, 10);
@@ -307,7 +397,7 @@ receiver.app.put('/api/auth/password', requireAuth, async (req, res) => {
 });
 
 // Auth: forgot password — send reset email
-receiver.app.post('/api/auth/forgot-password', async (req, res) => {
+receiver.app.post('/api/auth/forgot-password', forgotPasswordRateLimit, async (req, res) => {
   try {
     const { email, workspace_id } = req.body;
     if (!email) return res.status(400).json({ error: 'Email is required' });
@@ -338,7 +428,7 @@ receiver.app.post('/api/auth/forgot-password', async (req, res) => {
           </div>
           <h2 style="color:#111827;font-size:1.1rem;margin-bottom:8px;">Reset your password</h2>
           <p style="color:#6B7280;font-size:0.9rem;line-height:1.6;margin-bottom:24px;">
-            Hi ${user.name},<br/>Click the button below to reset your password. This link expires in <strong>24 hours</strong>.
+            Hi ${escapeHtml(user.name)},<br/>Click the button below to reset your password. This link expires in <strong>24 hours</strong>.
           </p>
           <a href="${resetLink}" style="display:block;text-align:center;background:#4F46E5;color:white;padding:12px 24px;border-radius:10px;text-decoration:none;font-weight:600;font-size:0.9rem;margin-bottom:24px;">
             Reset password
@@ -357,47 +447,29 @@ receiver.app.post('/api/auth/forgot-password', async (req, res) => {
 });
 
 // Auth: reset password with token
-receiver.app.post('/api/auth/reset-password', async (req, res) => {
+receiver.app.post('/api/auth/reset-password', resetPasswordRateLimit, async (req, res) => {
   try {
     const { token, new_password } = req.body;
     if (!token || !new_password) return res.status(400).json({ error: 'Token and new password are required' });
-    if (new_password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
     const result = await pool.query(
       'SELECT * FROM password_reset_tokens WHERE token = $1 AND used = false AND expires_at > NOW()',
       [token]
     );
     if (!result.rows[0]) return res.status(400).json({ error: 'Invalid or expired reset link' });
     const { user_id } = result.rows[0];
+    const userResult = await pool.query('SELECT * FROM users WHERE id = $1', [user_id]);
+    const user = userResult.rows[0];
+    const problem = passwordProblem(new_password, user?.email);
+    if (problem) return res.status(400).json({ error: problem });
     const hash = await bcrypt.hash(new_password, 10);
     await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, user_id]);
     await pool.query('UPDATE password_reset_tokens SET used = true WHERE token = $1', [token]);
     // Return a JWT so the client can auto-login to the correct workspace
-    const userResult = await pool.query('SELECT * FROM users WHERE id = $1', [user_id]);
-    const user = userResult.rows[0];
-    const jwtToken = user ? createToken(user) : null;
-    res.json({ reset: true, token: jwtToken, user: user ? { id: user.id, name: user.name, email: user.email, app_role: user.app_role } : null });
+    res.json({ reset: true, token: user ? createToken(user) : null, user: user ? publicUser(user) : null });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
-
-// Simple in-memory sliding-window rate limiter, keyed by IP. Good enough for a single-instance
-// deployment; resets on restart and isn't shared across replicas.
-function rateLimit({ windowMs, max, message = 'Too many requests, please try again shortly' }) {
-  const hits = new Map();
-  return (req, res, next) => {
-    const key = req.ip;
-    const now = Date.now();
-    const hit = hits.get(key);
-    if (!hit || now - hit.windowStart > windowMs) {
-      hits.set(key, { count: 1, windowStart: now });
-    } else {
-      hit.count++;
-      if (hit.count > max) return res.status(429).json({ error: message });
-    }
-    next();
-  };
-}
 
 // A handful of self-signups per IP per hour is plenty for real use and blocks a quick script
 // from mass-creating companies on a publicly reachable instance.
@@ -411,9 +483,8 @@ receiver.app.post('/api/auth/signup', signupRateLimit, async (req, res) => {
     if (!company_name?.trim() || !name?.trim() || !email?.trim() || !password) {
       return res.status(400).json({ error: 'company_name, name, email and password are required' });
     }
-    if (password.length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters' });
-    }
+    const problem = passwordProblem(password, email);
+    if (problem) return res.status(400).json({ error: problem });
 
     const slug = company_name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'co';
     const slack_team_id = `ws_${slug}_${crypto.randomBytes(3).toString('hex')}`;
@@ -434,8 +505,7 @@ receiver.app.post('/api/auth/signup', signupRateLimit, async (req, res) => {
 
     const userResult = await pool.query('SELECT * FROM users WHERE id = $1', [userId]);
     const user = userResult.rows[0];
-    const token = createToken(user);
-    res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
+    res.json({ token: createToken(user), user: publicUser(user) });
   } catch (error) {
     console.error('Signup error:', error);
     res.status(500).json({ error: error.message });
@@ -594,7 +664,7 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
         team: { id: teamId, name: teamName },
         previousCompanyName: result.previousCompanyName,
         token: createToken(actingUser),
-        user: { id: actingUser.id, name: actingUser.name, email: actingUser.email, app_role: actingUser.app_role },
+        user: publicUser(actingUser),
       });
     }
 
@@ -619,16 +689,18 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
         if (userInfo.ok) {
           const u = userInfo.user;
           const email = u.profile?.email || null;
-          const hash  = email ? await bcrypt.hash(email, 10) : null;
+          // No password until the installer sets one from the setup email below. An end user
+          // promoted by installing also drops any old password: it may be a placeholder.
           await pool.query(`
             INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id, is_slack_member)
-            VALUES ($1, $2, $3, $4, $5, 'hr_admin', $6, true)
+            VALUES ($1, $2, $3, $4, NULL, 'hr_admin', $5, true)
             ON CONFLICT (id) DO UPDATE SET
               name            = EXCLUDED.name,
               workspace_id    = EXCLUDED.workspace_id,
               is_slack_member = true,
+              password_hash   = CASE WHEN users.app_role = 'end_user' THEN NULL ELSE users.password_hash END,
               app_role        = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
-          `, [userId, teamId, u.real_name, email, hash, teamId]);
+          `, [userId, teamId, u.real_name, email, teamId]);
 
           // Send setup email with 72h token so the installer can set their password
           if (email) {
@@ -657,9 +729,9 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
                   <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
                     <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
                     <div style="padding:36px 32px 32px;">
-                      <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">Welcome, ${u.real_name}! 🎉</h1>
+                      <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">Welcome, ${escapeHtml(u.real_name)}! 🎉</h1>
                       <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
-                        Koryo has been successfully installed in <strong>${teamName}</strong>.
+                        Koryo has been successfully installed in <strong>${escapeHtml(teamName)}</strong>.
                       </p>
                       <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
                         Click the button below to set your password and access the dashboard. This link expires in <strong>72 hours</strong>.
@@ -753,7 +825,7 @@ receiver.app.get('/api/super-admin/workspaces', requireAuth, requireSuperAdmin, 
     // Check which workspaces the super admin has an account in
     const myAccounts = await pool.query(
       'SELECT workspace_id FROM users WHERE LOWER(email) = LOWER($1)',
-      [SUPER_ADMIN_EMAIL]
+      [req.user.email]
     );
     const myWorkspaces = new Set(myAccounts.rows.map(r => r.workspace_id));
     const result = workspaces.rows.map(w => ({
@@ -776,12 +848,11 @@ receiver.app.post('/api/super-admin/switch', requireAuth, requireSuperAdmin, asy
     if (!slack_team_id) return res.status(400).json({ error: 'slack_team_id required' });
     const result = await pool.query(
       'SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 LIMIT 1',
-      [SUPER_ADMIN_EMAIL, slack_team_id]
+      [req.user.email, slack_team_id]
     );
     const user = result.rows[0];
     if (!user) return res.status(404).json({ error: 'No account found in this workspace' });
-    const token = createToken(user);
-    res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
+    res.json({ token: createToken(user, req.superAdminId), user: publicUser(user, req.superAdminId) });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: e.message });
@@ -852,9 +923,9 @@ receiver.app.post('/api/super-admin/workspaces', requireAuth, requireSuperAdmin,
                 <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
                   <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
                   <div style="padding:36px 32px 32px;">
-                    <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">Welcome to Koryo, ${u.name}!</h1>
+                    <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">Welcome to Koryo, ${escapeHtml(u.name)}!</h1>
                     <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
-                      You've been invited to manage the <strong>${workspace.team_name}</strong> workspace as <strong>HR Admin</strong>.
+                      You've been invited to manage the <strong>${escapeHtml(workspace.team_name)}</strong> workspace as <strong>HR Admin</strong>.
                     </p>
                     <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
                       Click the button below to set your password and access the Koryo dashboard. This link expires in <strong>72 hours</strong>.
@@ -904,20 +975,19 @@ receiver.app.post('/api/super-admin/create-access', requireAuth, requireSuperAdm
     const userId = 'sa_' + crypto.randomBytes(6).toString('hex');
     await pool.query(
       `INSERT INTO users (id, email, name, app_role, workspace_id, slack_workspace_id, active, created_at)
-       VALUES ($1, $2, 'Fernando Pertusa', 'hr_admin', $3, $3, true, NOW())
+       VALUES ($1, $2, $3, 'hr_admin', $4, $4, true, NOW())
        ON CONFLICT DO NOTHING`,
-      [userId, SUPER_ADMIN_EMAIL, slack_team_id]
+      [userId, req.user.email, req.user.name, slack_team_id]
     );
 
     const userRes = await pool.query(
       'SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 LIMIT 1',
-      [SUPER_ADMIN_EMAIL, slack_team_id]
+      [req.user.email, slack_team_id]
     );
     const user = userRes.rows[0];
     if (!user) return res.status(500).json({ error: 'Failed to create user' });
 
-    const token = createToken(user);
-    res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
+    res.json({ token: createToken(user, req.superAdminId), user: publicUser(user, req.superAdminId) });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: e.message });
@@ -1005,29 +1075,24 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
     const newCount = users.filter(u => !existingIds.has(u.id)).length;
 
     if (users.length > 0) {
-      // Build user data with initial password hashes (parallel for speed)
-      const userData = await Promise.all(users.map(async user => {
-        const email = user.profile?.email || null;
-        const hash = email ? await bcrypt.hash(email, 10) : null;
-        return [user.id, user.team_id, user.real_name, email, hash, user.team_id];
-      }));
+      // Members get no password: one is set from a setup email if they're given web access
+      const userData = users.map(user => [user.id, user.team_id, user.real_name, user.profile?.email || null, user.team_id]);
 
       // Batch INSERT/UPDATE in chunks of 1000
       const CHUNK_SIZE = 1000;
       for (let i = 0; i < userData.length; i += CHUNK_SIZE) {
         const chunk = userData.slice(i, i + CHUNK_SIZE);
         const placeholders = chunk.map((_, j) => {
-          const base = j * 6;
-          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, true)`;
+          const base = j * 5;
+          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, true)`;
         }).join(', ');
         await pool.query(
-          `INSERT INTO users (id, slack_workspace_id, name, email, password_hash, workspace_id, is_slack_member)
+          `INSERT INTO users (id, slack_workspace_id, name, email, workspace_id, is_slack_member)
            VALUES ${placeholders}
            ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email,
              workspace_id = EXCLUDED.workspace_id,
              active = true,
-             is_slack_member = true,
-             password_hash = COALESCE(users.password_hash, EXCLUDED.password_hash)`,
+             is_slack_member = true`,
           chunk.flat()
         );
       }
@@ -1259,10 +1324,10 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
 
               <div style="padding:36px 32px 32px;">
                 <p style="color:#818CF8;font-size:0.78rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;margin:0 0 10px;">New survey for you</p>
-                <h1 style="color:#111827;font-size:1.3rem;font-weight:700;margin:0 0 16px;line-height:1.3;">${survey.title}</h1>
+                <h1 style="color:#111827;font-size:1.3rem;font-weight:700;margin:0 0 16px;line-height:1.3;">${escapeHtml(survey.title)}</h1>
 
                 <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
-                  Hi <strong>${user.name}</strong>,
+                  Hi <strong>${escapeHtml(user.name)}</strong>,
                 </p>
                 <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
                   Your opinion matters to us. This survey only takes a moment — and your feedback makes a real difference.
@@ -1372,7 +1437,8 @@ receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin'
     res.json({
       title: survey.title,
       questions: survey.questions,
-      responses: responsesResult.rows,
+      // Anonymous by design: answers only, never who gave them
+      responses: responsesResult.rows.map(r => ({ answers: r.answers })),
       sent_to: allSentIds.length,
       responded: uniqueResponders.length,
       last_sent_at: lastSentAt,
@@ -2108,7 +2174,7 @@ app.view(/^survey_confirm_/, async ({ ack, view, body, client }) => {
     text: 'Thank you for your feedback! 🎉 Your answers have been recorded.',
   });
 
-  console.log(`Survey ${surveyId} completed by ${userId}: ${JSON.stringify(currentAnswers)}`);
+  console.log(`Survey ${surveyId} completed by ${userId}`);
 });
 
 receiver.app.get("/api/groups", requireAuth, requireRole('hr_admin'), async (req, res) => {
@@ -2271,7 +2337,7 @@ receiver.app.post('/api/users/:id/send-setup-email', requireAuth, requireRole('h
           <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
             <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
             <div style="padding:36px 32px 32px;">
-              <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">You've been invited, ${u.name}!</h1>
+              <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">You've been invited, ${escapeHtml(u.name)}!</h1>
               <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
                 Your access level has been updated to <strong>${roleLabel}</strong>.
               </p>

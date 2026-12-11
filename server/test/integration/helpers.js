@@ -161,8 +161,12 @@ async function startServer({ env = {} } = {}) {
 // Creates a company through the public signup and returns its admin's session.
 async function signup(server, { company = 'Acme', name = 'Ada Admin', email, password = 'correct-horse-1' } = {}) {
   const address = email || `admin-${crypto.randomBytes(4).toString('hex')}@example.test`;
+  // Each signup comes from its own client address behind the (trusted, loopback) proxy, so
+  // tests can create more companies than one address is allowed to
+  const clientIp = `198.18.${crypto.randomInt(256)}.${crypto.randomInt(1, 255)}`;
   const res = await server.request('POST', '/api/auth/signup', {
     body: { company_name: company, name, email: address, password },
+    headers: { 'X-Forwarded-For': clientIp },
   });
   if (res.status !== 200) throw new Error(`Signup failed (${res.status}): ${JSON.stringify(res.body)}`);
   const { rows } = await server.db.query('SELECT workspace_id FROM users WHERE id = $1', [res.body.user.id]);

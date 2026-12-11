@@ -2,6 +2,14 @@
 
 Short log of decisions and why. Newest first.
 
+## 2026-12-11 — Super admins by user id; sessions checked against the database
+
+Super admins are listed by user id in `SUPER_ADMIN_USER_IDS` and their sessions carry that id,
+also after switching into another company's account. Why: they were recognised by email, and
+anyone could self-sign-up with that email. Every authenticated request now loads the user's row
+(one primary-key lookup), so role changes and removals apply at once instead of after the 7-day
+token expires.
+
 ## 2026-12-11 — Integration tests against throwaway databases
 
 The integration tests start the real `server/index.js` as a child process against a fresh pair

@@ -92,13 +92,15 @@ Koryo/
 | Database | PostgreSQL — one shared database for client data (`users`, `surveys`, `responses`, …), one master database for workspace/billing metadata |
 | AI | Local model via Ollama (e.g. `qwen2.5:7b-instruct`), optionally shared with other deployments through a keyed AI gateway endpoint |
 | Payments | Stripe (optional — see Billing above) |
-| Auth | JWT (7-day tokens), bcrypt password hashing |
+| Auth | JWT (7-day tokens) checked against the database on every request, bcrypt password hashing, per-IP rate limits on sign-in and password reset |
 | Encryption | AES-256-CBC for Slack bot tokens at rest, key derived from `JWT_SECRET` |
 
 ### Multi-tenancy model
 
 - Every table that holds company data carries a `workspace_id` column; all API routes are scoped
-  to the `workspace_id` on the caller's JWT
+  to the caller's workspace, read from their user row on every request
+- Platform super admins (who can see and manage every company) are listed by user id in
+  `SUPER_ADMIN_USER_IDS`, never recognised by email, since signup doesn't verify addresses
 - A company created through self-signup gets a synthetic `workspace_id` (`ws_...`); connecting
   Slack migrates every row for that company from the synthetic id to the real Slack `team_id`, in
   one transaction, and reissues the admin's session against the new id

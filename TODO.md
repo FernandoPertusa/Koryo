@@ -5,16 +5,6 @@ listed here until a fix lands; each fix PR removes its own lines.
 
 ## Security
 
-- Slack users get their own email address as password (OAuth installer and the users sync).
-- The super admin is recognised by email, and self-signup doesn't verify email ownership.
-- Login, forgot-password, reset-password and lookup-email have no rate limit; rate-limit keys
-  trust any `X-Forwarded-For` (`trust proxy` is `true`) and the limiter's map never shrinks.
-- Role and workspace come from the JWT: a demoted or deleted user keeps access for up to 7 days.
-- Without `JWT_SECRET` the server silently uses a known default unless `NODE_ENV=production`,
-  and the server image doesn't set `NODE_ENV`.
-- `/api/surveys/:id/results` returns `user_id` next to each response, against the "anonymous by
-  design" promise; the Slack completion handler logs the answers.
-- Names and titles go into email HTML unescaped.
 - 500 responses return internal error messages; CORS defaults to `*`.
 - Password reset tokens are stored in plain text.
 
@@ -27,8 +17,6 @@ listed here until a fix lands; each fix PR removes its own lines.
 - The users sync reads only the first page of Slack's `users.list`.
 - A failed startup leaves a process that never listens; the pools have no error handler.
 - Every boot marks all active users as having finished the product tour.
-- Login without a workspace picks an arbitrary account when the email exists in several companies.
-- Changing the password 500s for an account that has no password yet.
 
 ## Performance
 
