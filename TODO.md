@@ -28,7 +28,10 @@ listed here until a fix lands; each fix PR removes its own lines.
 
 - `xlsx` has known advisories (prototype pollution and ReDoS when parsing crafted files, which the
   user import does) and no fixed version on npm; SheetJS publishes fixed builds on its own CDN.
-- No Postgres backups.
+- Off-site Postgres backups are the copy pulled to Fer's Mac: everything is in one house. A cloud
+  copy (encrypted) would cover fire or theft.
+- A failed backup only shows in `journalctl -u koryo-backup.service` on the mini or in
+  `~/Library/Logs/koryo-pull-backups.log` on the Mac; nothing alerts.
 - ESLint reports 129 errors, 90 of them `no-explicit-any`; Next 16.5.1 added stricter React rules.
   CI shows lint without blocking on it.
 

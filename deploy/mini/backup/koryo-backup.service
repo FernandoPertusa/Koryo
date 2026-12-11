@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up the Koryo Postgres databases
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+User=ferna
+Environment=BACKUP_DIR=/home/ferna/koryo-backups
+Environment=MIRROR_DIR=/mnt/c/Users/ferna/KoryoBackups
+ExecStart=/home/ferna/koryo/deploy/mini/backup/koryo-backup.sh
