@@ -127,6 +127,31 @@ docker compose up -d --build
 docker exec koryo-ollama ollama pull qwen2.5:7b-instruct
 ```
 
+### Backups
+
+[`deploy/mini/backup/`](deploy/mini/backup) holds a nightly `pg_dumpall` of the Postgres
+container (all databases plus roles) run by a systemd timer at 03:30. It keeps 14 daily and 8
+Sunday dumps in `~/koryo-backups` and, if `MIRROR_DIR` is set, mirrors them there. On the mini
+that is the Windows disk, so a dump survives losing the WSL disk or the Docker volume. A dump is
+only kept if it is complete.
+
+```bash
+# Install (edit User= and the paths in the .service file first)
+sudo install -m 644 deploy/mini/backup/koryo-backup.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now koryo-backup.timer
+sudo systemctl start koryo-backup.service          # run one now
+sudo journalctl -u koryo-backup.service -n 5       # result of the last run
+```
+
+To restore, stop the app containers and load the dump into the Postgres container. The dump drops
+and recreates each database, so this replaces all current data:
+
+```bash
+docker compose stop server app umami
+gunzip -c ~/koryo-backups/daily/koryo-<stamp>.sql.gz | docker exec -i koryo-postgres psql -U koryo -d postgres
+docker compose start server app umami
+```
+
 ---
 
 ## Developing on the code

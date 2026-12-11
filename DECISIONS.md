@@ -2,6 +2,14 @@
 
 Short log of decisions and why. Newest first.
 
+## 2026-12-11 — Nightly pg_dumpall from a systemd timer
+
+Backups are a `pg_dumpall` of the Postgres container, run by a systemd timer on the host. Each
+dump is kept only if gzip can read it and it is complete. Retention is 14 daily and 8 weekly
+dumps, mirrored to the Windows disk. Why: the data is small (a few MB), so a logical dump is
+simpler than WAL archiving and restores into any Postgres 17. A host timer keeps working when the
+compose stack is rebuilt, and `Persistent=true` catches up after the mini was off.
+
 ## 2026-12-11 — One-time data fixes recorded in schema_migrations
 
 Startup still creates tables, columns and indexes with idempotent statements, but data fixes
