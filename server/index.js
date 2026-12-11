@@ -44,6 +44,9 @@ function decrypt(text) {
   }
 }
 
+// Slack's Web API. Overridable so the integration tests can point the server at a fake Slack.
+const SLACK_API_URL = process.env.SLACK_API_URL || 'https://slack.com/api/';
+
 // Bot token cache for setInterval (avoids master DB lookup on every tick)
 const botTokenCache = new Map();
 async function getBotToken(workspaceId) {
@@ -225,8 +228,11 @@ function requireSuperAdmin(req, res, next) {
 const { App, ExpressReceiver } = require('@slack/bolt');
 const pool = require('./db');
 
+// Slack posts events and interactivity to /api/slack/events when the API shares a host with the
+// frontend under /api (the tunnel's nginx edge keeps that prefix; Tailscale Funnel strips it).
 const receiver = new ExpressReceiver({
   signingSecret: process.env.SLACK_SIGNING_SECRET,
+  endpoints: { events: '/slack/events', eventsUnderApi: '/api/slack/events' },
 });
 
 // The API is reached only through reverse proxies on private addresses (Tailscale Serve/Funnel
@@ -606,166 +612,201 @@ async function attachSlackToWorkspace({ attachWorkspaceId, teamId, teamName, bot
   return { previousCompanyName, rekeyedUserId };
 }
 
-// OAuth install callback — called by Next.js /api/slack/oauth/callback
+// Exchanges a Slack OAuth code: installs Koryo for a new workspace, or connects Slack to an
+// existing company when `state` comes from /api/slack/attach-url. Returns { status, body }.
+async function completeSlackOAuth({ code, state }) {
+  if (!code) return { status: 400, body: { error: 'Missing code' } };
+
+  // A signed state means this is a "Connect Slack" request from an already-existing company,
+  // not a fresh install — see /api/slack/attach-url.
+  let attach = null;
+  if (state) {
+    try {
+      const decoded = jwt.verify(state, JWT_SECRET);
+      if (decoded.purpose === 'slack_attach') attach = decoded;
+    } catch (e) {
+      return { status: 400, body: { error: 'This Slack connection link has expired. Please try connecting again.' } };
+    }
+  }
+
+  const params = new URLSearchParams({
+    client_id:     process.env.SLACK_CLIENT_ID,
+    client_secret: process.env.SLACK_CLIENT_SECRET,
+    code,
+    redirect_uri: `${process.env.APP_URL}/api/slack/oauth/callback`,
+  });
+
+  const slackRes = await fetch(`${SLACK_API_URL}oauth.v2.access`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: params.toString(),
+  });
+  const data = await slackRes.json();
+
+  if (!data.ok) {
+    console.error('Slack OAuth error:', data.error);
+    return { status: 400, body: { error: data.error } };
+  }
+
+  const teamId   = data.team.id;
+  const teamName = data.team.name;
+  const botToken = data.access_token;
+
+  if (attach) {
+    const result = await attachSlackToWorkspace({
+      attachWorkspaceId: attach.attachWorkspaceId, teamId, teamName, botToken,
+      actingUserId: attach.userId, authedSlackUserId: data.authed_user?.id,
+    });
+    if (result.error) return { status: 409, body: { error: result.error } };
+
+    const actingUserRes = await pool.query('SELECT * FROM users WHERE id = $1', [result.rekeyedUserId || attach.userId]);
+    const actingUser = actingUserRes.rows[0];
+    if (!actingUser) return { status: 404, body: { error: 'Your account could not be found after connecting. Please log in again.' } };
+
+    return { status: 200, body: {
+      success: true,
+      mode: 'attach',
+      team: { id: teamId, name: teamName },
+      previousCompanyName: result.previousCompanyName,
+      token: createToken(actingUser),
+      user: publicUser(actingUser),
+    } };
+  }
+
+  // Register workspace in master DB
+  const { isReinstall } = await provisionWorkspace({ teamId, teamName, botToken });
+
+  // Ensure workspace_id column exists (idempotent — already done at startup for existing DBs)
+  const tables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
+  for (const t of tables) {
+    await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
+  }
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
+
+  // Find or create the installer as hr_admin and send setup email
+  if (data.authed_user?.id) {
+    const userId = data.authed_user.id;
+    try {
+      const userRes = await fetch(`${SLACK_API_URL}users.info?user=${encodeURIComponent(userId)}`, {
+        headers: { Authorization: `Bearer ${botToken}` },
+      });
+      const userInfo = await userRes.json();
+      if (userInfo.ok) {
+        const u = userInfo.user;
+        const email = u.profile?.email || null;
+        // No password until the installer sets one from the setup email below. An end user
+        // promoted by installing also drops any old password: it may be a placeholder.
+        await pool.query(`
+          INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id, is_slack_member)
+          VALUES ($1, $2, $3, $4, NULL, 'hr_admin', $5, true)
+          ON CONFLICT (id) DO UPDATE SET
+            name            = EXCLUDED.name,
+            workspace_id    = EXCLUDED.workspace_id,
+            is_slack_member = true,
+            password_hash   = CASE WHEN users.app_role = 'end_user' THEN NULL ELSE users.password_hash END,
+            app_role        = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
+        `, [userId, teamId, u.real_name, email, teamId]);
+
+        // Send setup email with 72h token so the installer can set their password
+        if (email) {
+          const setupToken = crypto.randomBytes(32).toString('hex');
+          const expiresAt  = new Date(Date.now() + 72 * 60 * 60 * 1000); // 72 hours
+          await pool.query(
+            'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
+            [setupToken, userId, expiresAt]
+          );
+          const appUrl    = process.env.APP_URL || 'https://koryo.vercel.app';
+          const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
+          await mailer.sendMail({
+            from: `"Koryo" <${process.env.SMTP_USER}>`,
+            to: email,
+            subject: 'Welcome to Koryo — set your password',
+            html: `
+              <!DOCTYPE html>
+              <html>
+              <body style="margin:0;padding:0;background:#eeecfb;">
+              <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:480px;margin:0 auto;padding:40px 16px;">
+                <div style="text-align:center;margin-bottom:28px;">
+                  <div style="display:inline-block;background:#111827;border-radius:12px;padding:10px 18px;">
+                    <span style="color:#818CF8;font-size:1.15rem;font-weight:700;letter-spacing:-0.5px;">koryo</span>
+                  </div>
+                </div>
+                <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
+                  <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
+                  <div style="padding:36px 32px 32px;">
+                    <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">Welcome, ${escapeHtml(u.real_name)}! 🎉</h1>
+                    <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
+                      Koryo has been successfully installed in <strong>${escapeHtml(teamName)}</strong>.
+                    </p>
+                    <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
+                      Click the button below to set your password and access the dashboard. This link expires in <strong>72 hours</strong>.
+                    </p>
+                    <a href="${setupLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:14px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;">
+                      Set my password
+                    </a>
+                    <p style="color:#9CA3AF;font-size:0.72rem;text-align:center;margin-top:20px;">
+                      If you didn't install Koryo, you can safely ignore this email.
+                    </p>
+                  </div>
+                </div>
+                <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:20px;">
+                  Sent by <a href="https://slack-apps-marketplace.vercel.app/" style="color:#A5B4FC;text-decoration:none;font-weight:600;">Koryo</a> &nbsp;&#183;&nbsp; Employee Experience
+                </p>
+              </div>
+              </body>
+              </html>
+            `,
+          });
+          console.log(`Setup email sent to ${email} for workspace ${teamName}`);
+        } else {
+          console.warn(`Installer ${userId} has no email — skipping setup email`);
+        }
+      }
+    } catch (e) {
+      console.error('Could not fetch installer user info or send setup email:', e.message);
+    }
+  }
+
+  return { status: 200, body: { success: true, isReinstall, team: { id: teamId, name: teamName } } };
+}
+
+// JSON form, used by the Next.js callback route when it reaches this API directly
 receiver.app.get('/api/slack/oauth', async (req, res) => {
   try {
-    const { code, state } = req.query;
-    if (!code) return res.status(400).json({ error: 'Missing code' });
-
-    // A signed state means this is a "Connect Slack" request from an already-existing company,
-    // not a fresh install — see /api/slack/attach-url.
-    let attach = null;
-    if (state) {
-      try {
-        const decoded = jwt.verify(state, JWT_SECRET);
-        if (decoded.purpose === 'slack_attach') attach = decoded;
-      } catch (e) {
-        return res.status(400).json({ error: 'This Slack connection link has expired. Please try connecting again.' });
-      }
-    }
-
-    const params = new URLSearchParams({
-      client_id:     process.env.SLACK_CLIENT_ID,
-      client_secret: process.env.SLACK_CLIENT_SECRET,
-      code,
-      redirect_uri: `${process.env.APP_URL}/api/slack/oauth/callback`,
-    });
-
-    const slackRes = await fetch('https://slack.com/api/oauth.v2.access', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: params.toString(),
-    });
-    const data = await slackRes.json();
-
-    if (!data.ok) {
-      console.error('Slack OAuth error:', data.error);
-      return res.status(400).json({ error: data.error });
-    }
-
-    const teamId   = data.team.id;
-    const teamName = data.team.name;
-    const botToken = data.access_token;
-
-    if (attach) {
-      const result = await attachSlackToWorkspace({
-        attachWorkspaceId: attach.attachWorkspaceId, teamId, teamName, botToken,
-        actingUserId: attach.userId, authedSlackUserId: data.authed_user?.id,
-      });
-      if (result.error) return res.status(409).json({ error: result.error });
-
-      const actingUserRes = await pool.query('SELECT * FROM users WHERE id = $1', [result.rekeyedUserId || attach.userId]);
-      const actingUser = actingUserRes.rows[0];
-      if (!actingUser) return res.status(404).json({ error: 'Your account could not be found after connecting. Please log in again.' });
-
-      return res.json({
-        success: true,
-        mode: 'attach',
-        team: { id: teamId, name: teamName },
-        previousCompanyName: result.previousCompanyName,
-        token: createToken(actingUser),
-        user: publicUser(actingUser),
-      });
-    }
-
-    // Register workspace in master DB
-    const { isReinstall } = await provisionWorkspace({ teamId, teamName, botToken });
-
-    // Ensure workspace_id column exists (idempotent — already done at startup for existing DBs)
-    const tables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
-    for (const t of tables) {
-      await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
-    }
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
-
-    // Find or create the installer as hr_admin and send setup email
-    if (data.authed_user?.id) {
-      const userId = data.authed_user.id;
-      try {
-        const userRes = await fetch(`https://slack.com/api/users.info?user=${userId}`, {
-          headers: { Authorization: `Bearer ${botToken}` },
-        });
-        const userInfo = await userRes.json();
-        if (userInfo.ok) {
-          const u = userInfo.user;
-          const email = u.profile?.email || null;
-          // No password until the installer sets one from the setup email below. An end user
-          // promoted by installing also drops any old password: it may be a placeholder.
-          await pool.query(`
-            INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id, is_slack_member)
-            VALUES ($1, $2, $3, $4, NULL, 'hr_admin', $5, true)
-            ON CONFLICT (id) DO UPDATE SET
-              name            = EXCLUDED.name,
-              workspace_id    = EXCLUDED.workspace_id,
-              is_slack_member = true,
-              password_hash   = CASE WHEN users.app_role = 'end_user' THEN NULL ELSE users.password_hash END,
-              app_role        = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
-          `, [userId, teamId, u.real_name, email, teamId]);
-
-          // Send setup email with 72h token so the installer can set their password
-          if (email) {
-            const setupToken = crypto.randomBytes(32).toString('hex');
-            const expiresAt  = new Date(Date.now() + 72 * 60 * 60 * 1000); // 72 hours
-            await pool.query(
-              'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
-              [setupToken, userId, expiresAt]
-            );
-            const appUrl    = process.env.APP_URL || 'https://koryo.vercel.app';
-            const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
-            await mailer.sendMail({
-              from: `"Koryo" <${process.env.SMTP_USER}>`,
-              to: email,
-              subject: 'Welcome to Koryo — set your password',
-              html: `
-                <!DOCTYPE html>
-                <html>
-                <body style="margin:0;padding:0;background:#eeecfb;">
-                <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:480px;margin:0 auto;padding:40px 16px;">
-                  <div style="text-align:center;margin-bottom:28px;">
-                    <div style="display:inline-block;background:#111827;border-radius:12px;padding:10px 18px;">
-                      <span style="color:#818CF8;font-size:1.15rem;font-weight:700;letter-spacing:-0.5px;">koryo</span>
-                    </div>
-                  </div>
-                  <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
-                    <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
-                    <div style="padding:36px 32px 32px;">
-                      <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">Welcome, ${escapeHtml(u.real_name)}! 🎉</h1>
-                      <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
-                        Koryo has been successfully installed in <strong>${escapeHtml(teamName)}</strong>.
-                      </p>
-                      <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
-                        Click the button below to set your password and access the dashboard. This link expires in <strong>72 hours</strong>.
-                      </p>
-                      <a href="${setupLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:14px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;">
-                        Set my password
-                      </a>
-                      <p style="color:#9CA3AF;font-size:0.72rem;text-align:center;margin-top:20px;">
-                        If you didn't install Koryo, you can safely ignore this email.
-                      </p>
-                    </div>
-                  </div>
-                  <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:20px;">
-                    Sent by <a href="https://slack-apps-marketplace.vercel.app/" style="color:#A5B4FC;text-decoration:none;font-weight:600;">Koryo</a> &nbsp;&#183;&nbsp; Employee Experience
-                  </p>
-                </div>
-                </body>
-                </html>
-              `,
-            });
-            console.log(`Setup email sent to ${email} for workspace ${teamName}`);
-          } else {
-            console.warn(`Installer ${userId} has no email — skipping setup email`);
-          }
-        }
-      } catch (e) {
-        console.error('Could not fetch installer user info or send setup email:', e.message);
-      }
-    }
-
-    res.json({ success: true, isReinstall, team: { id: teamId, name: teamName } });
+    const { status, body } = await completeSlackOAuth(req.query);
+    res.status(status).json(body);
   } catch (error) {
     console.error('OAuth provision error:', error);
     res.status(500).json({ error: error.message });
+  }
+});
+
+// Slack's OAuth redirect target. When /api/* is routed to this server (Tailscale Funnel, the
+// Cloudflare Tunnel edge) the Next.js route of the same path never sees the request, so this
+// does the same: finish the OAuth and send the browser on to the matching page.
+receiver.app.get('/api/slack/oauth/callback', async (req, res) => {
+  const { code, error, state } = req.query;
+  const appUrl = process.env.APP_URL || '';
+  // A state means "Connect Slack" from an existing company: failures go back to the Users page
+  const isAttach = !!state;
+  const oauthFailed = () => res.redirect(isAttach ? `${appUrl}/users?slack_error=oauth_failed` : `${appUrl}/login?error=slack_oauth_failed`);
+  if (error || !code) return oauthFailed();
+  try {
+    const { status, body } = await completeSlackOAuth({ code, state });
+    if (status !== 200 || !body.success) {
+      console.error('OAuth provision failed:', body.error);
+      return res.redirect(isAttach
+        ? `${appUrl}/users?slack_error=${encodeURIComponent(body.error || 'provision_failed')}`
+        : `${appUrl}/login?error=slack_provision_failed`);
+    }
+    if (body.mode === 'attach') {
+      const params = new URLSearchParams({ token: body.token, team: body.team?.name || '', previous: body.previousCompanyName || '' });
+      return res.redirect(`${appUrl}/slack-connected?${params}`);
+    }
+    res.redirect(`${appUrl}/install-success?team=${encodeURIComponent(body.team?.name || '')}${body.isReinstall ? '&reinstall=1' : ''}`);
+  } catch (e) {
+    console.error('OAuth callback error:', e);
+    oauthFailed();
   }
 });
 
@@ -1061,9 +1102,13 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
 
     const botToken = await getBotToken(workspaceId);
-    const result = await app.client.users.list({ token: botToken });
+    // Slack returns members a page at a time: read them all before deactivating anyone missing
+    const members = [];
+    for await (const page of app.client.paginate('users.list', { token: botToken, limit: 200 })) {
+      members.push(...(page.members || []));
+    }
     // Exclude bots, deleted accounts, and Slackbot
-    const users = result.members.filter(u => !u.is_bot && !u.deleted && u.id !== 'USLACKBOT' && u.name !== 'slackbot');
+    const users = members.filter(u => !u.is_bot && !u.deleted && u.id !== 'USLACKBOT' && u.name !== 'slackbot');
 
     // Get current active Slack-synced user IDs in this workspace
     const existingResult = await pool.query(
@@ -1687,6 +1732,7 @@ function readStateAnswers(stateValues) {
 
 const app = new App({
   signingSecret: process.env.SLACK_SIGNING_SECRET,
+  clientOptions: { slackApiUrl: SLACK_API_URL },
   authorize: async ({ teamId }) => {
     try {
       const res = await masterPool.query(
@@ -2047,7 +2093,7 @@ app.view(/^poll_modal_/, async ({ ack, view, body, client }) => {
   }
 
   await pool.query(
-    `INSERT INTO responses (survey_id, user_id, answers, workspace_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+    `INSERT INTO responses (survey_id, user_id, answers, completed, workspace_id) VALUES ($1, $2, $3, true, $4) ON CONFLICT DO NOTHING`,
     [surveyId, userId, JSON.stringify(answers), workspaceId]
   );
 
@@ -3613,6 +3659,12 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
         PRIMARY KEY (user_id, workspace_id, key)
       )
     `);
+
+    // Slack comments are saved with ON CONFLICT on this key, which needs a unique index. Old
+    // duplicates would block it: keep booting and say so rather than delete anyone's comments.
+    await pool.query(
+      'CREATE UNIQUE INDEX IF NOT EXISTS response_comments_survey_user_question_key ON response_comments (survey_id, user_id, question_index)'
+    ).catch(e => console.error('Could not add the unique index on response_comments:', e.message));
 
     // ── Client DB: workspace_id isolation columns ────────────────────────────
     const clientTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];

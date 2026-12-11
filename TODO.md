@@ -10,12 +10,9 @@ listed here until a fix lands; each fix PR removes its own lines.
 
 ## Bugs
 
-- The Slack OAuth callback and the Slack events URL 404 when the API is reached under `/api`
-  (Tailscale Funnel today, the Cloudflare Tunnel next).
-- Saving a comment from Slack fails: `response_comments` has no unique index for its `ON CONFLICT`.
-- Slack poll answers are saved as not completed, so results don't show them.
-- The users sync reads only the first page of Slack's `users.list`.
 - A failed startup leaves a process that never listens; the pools have no error handler.
+- Slack modal submissions don't check the survey deadline (expired messages are deleted, open modals aren't).
+- The "Connect Slack" redirect puts the new session token in the URL (`/slack-connected?token=`).
 - Every boot marks all active users as having finished the product tour.
 
 ## Performance

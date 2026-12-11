@@ -162,8 +162,9 @@ Never point `TEST_DATABASE_URL` at a database with real data. CI (`.github/workf
 runs the same tests against a Postgres service container, plus the frontend typecheck and build.
 
 For real Slack events while developing, tunnel the backend (e.g. `ngrok http 3001`) and point your
-Slack App's **OAuth Redirect URL** and **Interactivity Request URL** at the tunnel's
-`/slack/oauth_redirect` and `/slack/events`.
+Slack App's **Interactivity Request URL** at the tunnel's `/api/slack/events` (`/slack/events`
+also works). The **OAuth Redirect URL** is `<APP_URL>/api/slack/oauth/callback`: the backend
+answers it when `/api` is routed to it, and the frontend's route of the same path otherwise.
 
 ### Frontend
 

@@ -9,12 +9,15 @@
 
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { Client } = require('pg');
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;
+const TEST_JWT_SECRET = 'integration-test-jwt-secret';
+const TEST_SIGNING_SECRET = 'integration-test-signing-secret';
 const SKIP = ADMIN_URL ? false : 'TEST_DATABASE_URL is not set';
 
 function databaseUrl(name) {
@@ -89,8 +92,8 @@ async function startServer({ env = {} } = {}) {
       DATABASE_URL: databaseUrl(clientDb),
       MASTER_DATABASE_URL: databaseUrl(masterDb),
       DATABASE_SSL: 'false',
-      JWT_SECRET: 'integration-test-jwt-secret',
-      SLACK_SIGNING_SECRET: 'integration-test-signing-secret',
+      JWT_SECRET: TEST_JWT_SECRET,
+      SLACK_SIGNING_SECRET: TEST_SIGNING_SECRET,
       SLACK_CLIENT_ID: 'test-client-id',
       SLACK_CLIENT_SECRET: 'test-client-secret',
       STRIPE_SECRET_KEY: 'sk_test_integration',
@@ -173,4 +176,50 @@ async function signup(server, { company = 'Acme', name = 'Ada Admin', email, pas
   return { token: res.body.token, user: res.body.user, email: address, password, workspaceId: rows[0].workspace_id };
 }
 
-module.exports = { SKIP, startServer, signup };
+// A stand-in for Slack's Web API. `handlers` maps a method name ('users.list') to a function of
+// the call's params that returns the reply; other methods reply { ok: true }. Every call is
+// recorded in `calls`. Pass `url` to the server as SLACK_API_URL.
+async function startFakeSlack(handlers = {}) {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://fake-slack');
+    const method = url.pathname.replace(/^\//, '');
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const params = Object.fromEntries(url.searchParams);
+    if (raw) {
+      const isJson = (req.headers['content-type'] || '').includes('application/json');
+      Object.assign(params, isJson ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw)));
+    }
+    calls.push({ method, params });
+    const reply = handlers[method] ? await handlers[method](params) : { ok: true };
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(reply));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${server.address().port}/`,
+    calls,
+    close: () => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }),
+  };
+}
+
+// Headers that make a request body look like it came from Slack (signed with the test secret)
+function slackSignature(body) {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = 'v0=' + crypto.createHmac('sha256', TEST_SIGNING_SECRET).update(`v0:${timestamp}:${body}`).digest('hex');
+  return { 'X-Slack-Request-Timestamp': timestamp, 'X-Slack-Signature': signature };
+}
+
+// Waits until `check` returns something truthy (e.g. a row a background handler writes)
+async function eventually(check, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error('Condition not met in time');
+    await sleep(50);
+  }
+}
+
+module.exports = { SKIP, TEST_JWT_SECRET, startServer, signup, startFakeSlack, slackSignature, eventually };
