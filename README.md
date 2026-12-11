@@ -148,6 +148,17 @@ node index.js
 
 Run the backend tests (Node's built-in runner, no extra dependencies) with `npm test`.
 
+The integration tests in `server/test/integration` start the real server against throwaway
+databases. They need a disposable Postgres and are skipped without one:
+
+```bash
+docker run -d --rm --name koryo-test-pg -p 55432:5432 -e POSTGRES_PASSWORD=test postgres:17-alpine
+TEST_DATABASE_URL=postgres://postgres:test@localhost:55432/postgres npm test
+```
+
+Never point `TEST_DATABASE_URL` at a database with real data. CI (`.github/workflows/ci.yml`)
+runs the same tests against a Postgres service container, plus the frontend typecheck and build.
+
 For real Slack events while developing, tunnel the backend (e.g. `ngrok http 3001`) and point your
 Slack App's **OAuth Redirect URL** and **Interactivity Request URL** at the tunnel's
 `/slack/oauth_redirect` and `/slack/events`.
