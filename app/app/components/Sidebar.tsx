@@ -53,7 +53,7 @@
       if (main) { main.style.background = ''; main.style.backgroundColor = ''; main.style.backgroundImage = ''; main.style.backgroundSize = ''; }
     }, [dark]);
 
-    const isSuperAdmin = user?.email === 'fernandopertusa@gmail.com';
+    const isSuperAdmin = !!user?.is_super_admin;
 
     const allLinks = [
       {

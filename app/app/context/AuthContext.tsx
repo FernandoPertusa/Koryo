@@ -10,6 +10,7 @@ interface AuthUser {
   name: string;
   email: string;
   app_role: AppRole;
+  is_super_admin?: boolean;
 }
 
 interface AuthContextValue {

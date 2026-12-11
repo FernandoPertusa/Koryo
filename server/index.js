@@ -10,16 +10,21 @@ const {
   CATEGORY_LIST, categorizeSchema, suggestSchema, normalizeClassification, createArrayItemExtractor, readOllamaStream,
 } = require('./ai-helpers');
 const { computeInsights, trendAlerts } = require('./insights');
+const { escapeHtml } = require('./email-html');
+const { mapWithConcurrency } = require('./concurrency');
 const { buildAnalysisPrompt, analysisSchema, extractHeadline, finalizeSummary } = require('./analysis-prompt');
 const Stripe = require('stripe');
 const stripe = Stripe(process.env.STRIPE_SECRET_KEY);
 
+// JWT_SECRET signs every session and derives the bot-token encryption key, so there is no safe
+// default: refuse to start without it rather than fall back to a value anyone can read here.
+if (!process.env.JWT_SECRET) {
+  throw new Error('JWT_SECRET environment variable must be set');
+}
+const JWT_SECRET = process.env.JWT_SECRET;
+
 // Encryption key derived from JWT_SECRET — no extra env var needed
-const ENCRYPTION_KEY = crypto.scryptSync(
-  process.env.JWT_SECRET || 'koryo-dev-secret',
-  'koryo-enc-salt-v1',
-  32
-);
+const ENCRYPTION_KEY = crypto.scryptSync(JWT_SECRET, 'koryo-enc-salt-v1', 32);
 
 function encrypt(text) {
   const iv = crypto.randomBytes(16);
@@ -40,6 +45,9 @@ function decrypt(text) {
   }
 }
 
+// Slack's Web API. Overridable so the integration tests can point the server at a fake Slack.
+const SLACK_API_URL = process.env.SLACK_API_URL || 'https://slack.com/api/';
+
 // Bot token cache for setInterval (avoids master DB lookup on every tick)
 const botTokenCache = new Map();
 async function getBotToken(workspaceId) {
@@ -58,7 +66,10 @@ async function getBotToken(workspaceId) {
   }
 }
 
+// Pooled: a survey send reuses a few open SMTP connections instead of a new TLS handshake per email
 const mailer = nodemailer.createTransport({
+  pool: true,
+  maxConnections: 3,
   host: process.env.SMTP_HOST,
   port: Number(process.env.SMTP_PORT) || 465,
   secure: process.env.SMTP_SECURE !== 'false',
@@ -129,11 +140,6 @@ function abortOnDisconnect(res) {
   return controller.signal;
 }
 
-if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
-  throw new Error('JWT_SECRET environment variable must be set in production');
-}
-const JWT_SECRET = process.env.JWT_SECRET || 'koryo-dev-secret-change-in-production';
-
 function safeParseJSON(str, fallback = {}) {
   if (!str) return fallback;
   if (typeof str === 'object') return str; // pg auto-parses JSONB columns to objects
@@ -144,23 +150,68 @@ function safeParseJSON(str, fallback = {}) {
   }
 }
 
-function createToken(user) {
+// Super admins are named by user id in SUPER_ADMIN_USER_IDS (comma-separated), never by email:
+// self-signup doesn't verify that an address belongs to whoever signs up with it.
+const SUPER_ADMIN_USER_IDS = new Set(
+  (process.env.SUPER_ADMIN_USER_IDS || '').split(',').map(id => id.trim()).filter(Boolean)
+);
+const ownSuperAdminId = user => (SUPER_ADMIN_USER_IDS.has(user.id) ? user.id : undefined);
+
+// `superAdminId` marks a super admin's session. It stays the super admin's own user id when they
+// switch into an account in another workspace, so removing them from the env var revokes it.
+function createToken(user, superAdminId = ownSuperAdminId(user)) {
   return jwt.sign(
-    { id: user.id, email: user.email, app_role: user.app_role, slack_team_id: user.slack_workspace_id },
+    {
+      id: user.id, email: user.email, app_role: user.app_role, slack_team_id: user.slack_workspace_id,
+      ...(superAdminId ? { sa: superAdminId } : {}),
+    },
     JWT_SECRET,
     { expiresIn: '7d' }
   );
 }
 
-function requireAuth(req, res, next) {
+// What the frontend is told about the signed-in user
+function publicUser(user, superAdminId = ownSuperAdminId(user)) {
+  return { id: user.id, name: user.name, email: user.email, app_role: user.app_role, is_super_admin: !!superAdminId };
+}
+
+const sameText = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
+// Returns why a new password is not acceptable, or null when it is
+function passwordProblem(password, email) {
+  if (typeof password !== 'string' || password.length < 6) return 'Password must be at least 6 characters';
+  if (email && sameText(password, email)) return 'Password cannot be your email address';
+  return null;
+}
+
+// The token says who is calling. Whether that account still exists, its role and its workspace
+// come from the database on every request, so a demoted or removed user loses access at once
+// instead of when the token expires.
+async function requireAuth(req, res, next) {
   const auth = req.headers['authorization'];
   if (!auth || !auth.startsWith('Bearer ')) return res.status(401).json({ error: 'Unauthorized' });
+  let claims;
   try {
-    req.user = jwt.verify(auth.slice(7), JWT_SECRET);
-    req.workspaceId = req.user.slack_team_id || null;
-    next();
+    claims = jwt.verify(auth.slice(7), JWT_SECRET);
   } catch {
-    res.status(401).json({ error: 'Invalid or expired token' });
+    return res.status(401).json({ error: 'Invalid or expired token' });
+  }
+  // Other tokens signed with the same secret (e.g. the Slack attach state) are not sessions
+  if (!claims.id || claims.purpose) return res.status(401).json({ error: 'Invalid or expired token' });
+  try {
+    const { rows } = await pool.query(
+      'SELECT id, name, email, app_role, slack_workspace_id, active FROM users WHERE id = $1',
+      [claims.id]
+    );
+    const user = rows[0];
+    if (!user || user.active === false) return res.status(401).json({ error: 'Invalid or expired token' });
+    req.user = { id: user.id, name: user.name, email: user.email, app_role: user.app_role, slack_team_id: user.slack_workspace_id };
+    req.workspaceId = user.slack_workspace_id || null;
+    req.superAdminId = typeof claims.sa === 'string' && SUPER_ADMIN_USER_IDS.has(claims.sa) ? claims.sa : undefined;
+    next();
+  } catch (error) {
+    console.error('Session lookup failed:', error.message);
+    res.status(500).json({ error: 'Could not verify your session' });
   }
 }
 
@@ -171,9 +222,8 @@ function requireRole(...roles) {
   };
 }
 
-const SUPER_ADMIN_EMAIL = 'fernandopertusa@gmail.com';
 function requireSuperAdmin(req, res, next) {
-  if (req.user?.email !== SUPER_ADMIN_EMAIL) return res.status(403).json({ error: 'Forbidden' });
+  if (!req.superAdminId) return res.status(403).json({ error: 'Forbidden' });
   next();
 }
 
@@ -182,14 +232,52 @@ function requireSuperAdmin(req, res, next) {
 const { App, ExpressReceiver } = require('@slack/bolt');
 const pool = require('./db');
 
+// Slack posts events and interactivity to /api/slack/events when the API shares a host with the
+// frontend under /api (the tunnel's nginx edge keeps that prefix; Tailscale Funnel strips it).
 const receiver = new ExpressReceiver({
   signingSecret: process.env.SLACK_SIGNING_SECRET,
+  endpoints: { events: '/slack/events', eventsUnderApi: '/api/slack/events' },
 });
 
-// Behind Tailscale Serve/Funnel (or any single reverse proxy) the container only ever sees the
-// proxy's own connection — trust its X-Forwarded-For so req.ip is the real caller, which the
-// rate limiters below rely on.
-receiver.app.set('trust proxy', true);
+// The API is reached only through reverse proxies on private addresses (Tailscale Serve/Funnel
+// via the Docker bridge, or the tunnel's nginx edge). Trust X-Forwarded-For hops added by
+// loopback and private addresses only: req.ip is then the first public address in the chain, the
+// real client, and a client can't choose its own rate-limit key by sending the header itself.
+receiver.app.set('trust proxy', 'loopback, linklocal, uniquelocal');
+
+// Simple in-memory fixed-window rate limiter, keyed by IP. Good enough for a single-instance
+// deployment; resets on restart and isn't shared across replicas.
+const rateLimitWindows = [];
+function rateLimit({ windowMs, max, message = 'Too many requests, please try again shortly' }) {
+  const hits = new Map();
+  rateLimitWindows.push({ hits, windowMs });
+  return (req, res, next) => {
+    const key = req.ip;
+    const now = Date.now();
+    const hit = hits.get(key);
+    if (!hit || now - hit.windowStart > windowMs) {
+      hits.set(key, { count: 1, windowStart: now });
+    } else {
+      hit.count++;
+      if (hit.count > max) return res.status(429).json({ error: message });
+    }
+    next();
+  };
+}
+
+// Forget finished windows, so the maps don't keep every address ever seen
+setInterval(() => {
+  const now = Date.now();
+  for (const { hits, windowMs } of rateLimitWindows) {
+    for (const [key, hit] of hits) if (now - hit.windowStart > windowMs) hits.delete(key);
+  }
+}, 60_000).unref();
+
+// Against password guessing, account probing and reset-email spam
+const loginRateLimit = rateLimit({ windowMs: 15 * 60_000, max: 20, message: 'Too many sign-in attempts, please try again in a few minutes' });
+const lookupEmailRateLimit = rateLimit({ windowMs: 15 * 60_000, max: 30 });
+const forgotPasswordRateLimit = rateLimit({ windowMs: 60 * 60_000, max: 5, message: 'Too many reset requests, please try again later' });
+const resetPasswordRateLimit = rateLimit({ windowMs: 15 * 60_000, max: 20 });
 
 receiver.app.use(require('express').json());
 
@@ -231,13 +319,13 @@ receiver.app.get('/api/workspace/info', async (req, res) => {
 });
 
 // Auth: look up workspaces for a given email (step 1 of email-first login)
-receiver.app.post('/api/auth/lookup-email', async (req, res) => {
+receiver.app.post('/api/auth/lookup-email', lookupEmailRateLimit, async (req, res) => {
   try {
     const { email } = req.body;
     if (!email) return res.status(400).json({ error: 'Email required' });
     const result = await pool.query(
       `SELECT DISTINCT workspace_id FROM users
-       WHERE LOWER(email) = LOWER($1) AND app_role != 'end_user' AND workspace_id IS NOT NULL`,
+       WHERE LOWER(email) = LOWER($1) AND app_role != 'end_user' AND workspace_id IS NOT NULL AND active IS NOT FALSE`,
       [email.trim()]
     );
     if (result.rows.length === 0) return res.json({ workspaces: [] });
@@ -255,21 +343,32 @@ receiver.app.post('/api/auth/lookup-email', async (req, res) => {
 });
 
 // Auth: login
-receiver.app.post('/api/auth/login', async (req, res) => {
+receiver.app.post('/api/auth/login', loginRateLimit, async (req, res) => {
   try {
     const { email, password, workspace_id } = req.body;
     if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
-    const result = workspace_id
-      ? await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 LIMIT 1', [email, workspace_id])
-      : await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1', [email]);
-    const user = result.rows[0];
-    if (!user) return res.status(401).json({ error: 'Invalid credentials' });
-    if (user.app_role === 'end_user') return res.status(403).json({ error: 'No access to the web app' });
-    if (!user.password_hash) return res.status(401).json({ error: 'Please check your email to set your password first.' });
-    const valid = await bcrypt.compare(password, user.password_hash);
-    if (!valid) return res.status(401).json({ error: 'Invalid credentials' });
-    const token = createToken(user);
-    res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
+    // One address can have an account in several companies. Without a workspace, sign in to the
+    // oldest one whose password matches instead of to whichever row comes first.
+    // Deactivated accounts (people who left the Slack workspace) can't sign in
+    const { rows: accounts } = workspace_id
+      ? await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 AND active IS NOT FALSE LIMIT 1', [email, workspace_id])
+      : await pool.query('SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND active IS NOT FALSE ORDER BY created_at LIMIT 5', [email]);
+    if (accounts.length === 0) return res.status(401).json({ error: 'Invalid credentials' });
+    const webAccounts = accounts.filter(u => u.app_role !== 'end_user');
+    if (webAccounts.length === 0) return res.status(403).json({ error: 'No access to the web app' });
+    const withPassword = webAccounts.filter(u => u.password_hash);
+    if (withPassword.length === 0) return res.status(401).json({ error: 'Please check your email to set your password first.' });
+    for (const user of withPassword) {
+      if (!(await bcrypt.compare(password, user.password_hash))) continue;
+      // Older Slack installs set the member's email as a placeholder password, which anyone who
+      // knows the address could use. Refuse it and make the owner choose a real one.
+      if (sameText(password, user.email)) {
+        await pool.query('UPDATE users SET password_hash = NULL, needs_setup = true WHERE id = $1', [user.id]);
+        return res.status(401).json({ error: 'Please set a new password with "Forgot password" first.' });
+      }
+      return res.json({ token: createToken(user), user: publicUser(user) });
+    }
+    res.status(401).json({ error: 'Invalid credentials' });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: error.message });
@@ -281,7 +380,8 @@ receiver.app.get('/api/auth/me', requireAuth, async (req, res) => {
   try {
     const result = await pool.query('SELECT id, name, email, app_role FROM users WHERE id = $1', [req.user.id]);
     if (!result.rows[0]) return res.status(404).json({ error: 'User not found' });
-    res.json({ user: result.rows[0] });
+    // Only the session's own claim counts: an old token without it is not a super admin session
+    res.json({ user: publicUser(result.rows[0], req.superAdminId ?? null) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -292,10 +392,12 @@ receiver.app.put('/api/auth/password', requireAuth, async (req, res) => {
   try {
     const { current_password, new_password } = req.body;
     if (!current_password || !new_password) return res.status(400).json({ error: 'Both fields are required' });
-    if (new_password.length < 6) return res.status(400).json({ error: 'New password must be at least 6 characters' });
     const result = await pool.query('SELECT * FROM users WHERE id = $1', [req.user.id]);
     const user = result.rows[0];
     if (!user) return res.status(404).json({ error: 'User not found' });
+    const problem = passwordProblem(new_password, user.email);
+    if (problem) return res.status(400).json({ error: problem });
+    if (!user.password_hash) return res.status(400).json({ error: 'Set your password from the email link first' });
     const valid = await bcrypt.compare(current_password, user.password_hash);
     if (!valid) return res.status(401).json({ error: 'Current password is incorrect' });
     const hash = await bcrypt.hash(new_password, 10);
@@ -307,7 +409,7 @@ receiver.app.put('/api/auth/password', requireAuth, async (req, res) => {
 });
 
 // Auth: forgot password — send reset email
-receiver.app.post('/api/auth/forgot-password', async (req, res) => {
+receiver.app.post('/api/auth/forgot-password', forgotPasswordRateLimit, async (req, res) => {
   try {
     const { email, workspace_id } = req.body;
     if (!email) return res.status(400).json({ error: 'Email is required' });
@@ -338,7 +440,7 @@ receiver.app.post('/api/auth/forgot-password', async (req, res) => {
           </div>
           <h2 style="color:#111827;font-size:1.1rem;margin-bottom:8px;">Reset your password</h2>
           <p style="color:#6B7280;font-size:0.9rem;line-height:1.6;margin-bottom:24px;">
-            Hi ${user.name},<br/>Click the button below to reset your password. This link expires in <strong>24 hours</strong>.
+            Hi ${escapeHtml(user.name)},<br/>Click the button below to reset your password. This link expires in <strong>24 hours</strong>.
           </p>
           <a href="${resetLink}" style="display:block;text-align:center;background:#4F46E5;color:white;padding:12px 24px;border-radius:10px;text-decoration:none;font-weight:600;font-size:0.9rem;margin-bottom:24px;">
             Reset password
@@ -357,47 +459,29 @@ receiver.app.post('/api/auth/forgot-password', async (req, res) => {
 });
 
 // Auth: reset password with token
-receiver.app.post('/api/auth/reset-password', async (req, res) => {
+receiver.app.post('/api/auth/reset-password', resetPasswordRateLimit, async (req, res) => {
   try {
     const { token, new_password } = req.body;
     if (!token || !new_password) return res.status(400).json({ error: 'Token and new password are required' });
-    if (new_password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
     const result = await pool.query(
       'SELECT * FROM password_reset_tokens WHERE token = $1 AND used = false AND expires_at > NOW()',
       [token]
     );
     if (!result.rows[0]) return res.status(400).json({ error: 'Invalid or expired reset link' });
     const { user_id } = result.rows[0];
+    const userResult = await pool.query('SELECT * FROM users WHERE id = $1', [user_id]);
+    const user = userResult.rows[0];
+    const problem = passwordProblem(new_password, user?.email);
+    if (problem) return res.status(400).json({ error: problem });
     const hash = await bcrypt.hash(new_password, 10);
     await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, user_id]);
     await pool.query('UPDATE password_reset_tokens SET used = true WHERE token = $1', [token]);
     // Return a JWT so the client can auto-login to the correct workspace
-    const userResult = await pool.query('SELECT * FROM users WHERE id = $1', [user_id]);
-    const user = userResult.rows[0];
-    const jwtToken = user ? createToken(user) : null;
-    res.json({ reset: true, token: jwtToken, user: user ? { id: user.id, name: user.name, email: user.email, app_role: user.app_role } : null });
+    res.json({ reset: true, token: user ? createToken(user) : null, user: user ? publicUser(user) : null });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
-
-// Simple in-memory sliding-window rate limiter, keyed by IP. Good enough for a single-instance
-// deployment; resets on restart and isn't shared across replicas.
-function rateLimit({ windowMs, max, message = 'Too many requests, please try again shortly' }) {
-  const hits = new Map();
-  return (req, res, next) => {
-    const key = req.ip;
-    const now = Date.now();
-    const hit = hits.get(key);
-    if (!hit || now - hit.windowStart > windowMs) {
-      hits.set(key, { count: 1, windowStart: now });
-    } else {
-      hit.count++;
-      if (hit.count > max) return res.status(429).json({ error: message });
-    }
-    next();
-  };
-}
 
 // A handful of self-signups per IP per hour is plenty for real use and blocks a quick script
 // from mass-creating companies on a publicly reachable instance.
@@ -411,9 +495,8 @@ receiver.app.post('/api/auth/signup', signupRateLimit, async (req, res) => {
     if (!company_name?.trim() || !name?.trim() || !email?.trim() || !password) {
       return res.status(400).json({ error: 'company_name, name, email and password are required' });
     }
-    if (password.length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters' });
-    }
+    const problem = passwordProblem(password, email);
+    if (problem) return res.status(400).json({ error: problem });
 
     const slug = company_name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'co';
     const slack_team_id = `ws_${slug}_${crypto.randomBytes(3).toString('hex')}`;
@@ -434,8 +517,7 @@ receiver.app.post('/api/auth/signup', signupRateLimit, async (req, res) => {
 
     const userResult = await pool.query('SELECT * FROM users WHERE id = $1', [userId]);
     const user = userResult.rows[0];
-    const token = createToken(user);
-    res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
+    res.json({ token: createToken(user), user: publicUser(user) });
   } catch (error) {
     console.error('Signup error:', error);
     res.status(500).json({ error: error.message });
@@ -536,164 +618,201 @@ async function attachSlackToWorkspace({ attachWorkspaceId, teamId, teamName, bot
   return { previousCompanyName, rekeyedUserId };
 }
 
-// OAuth install callback — called by Next.js /api/slack/oauth/callback
+// Exchanges a Slack OAuth code: installs Koryo for a new workspace, or connects Slack to an
+// existing company when `state` comes from /api/slack/attach-url. Returns { status, body }.
+async function completeSlackOAuth({ code, state }) {
+  if (!code) return { status: 400, body: { error: 'Missing code' } };
+
+  // A signed state means this is a "Connect Slack" request from an already-existing company,
+  // not a fresh install — see /api/slack/attach-url.
+  let attach = null;
+  if (state) {
+    try {
+      const decoded = jwt.verify(state, JWT_SECRET);
+      if (decoded.purpose === 'slack_attach') attach = decoded;
+    } catch (e) {
+      return { status: 400, body: { error: 'This Slack connection link has expired. Please try connecting again.' } };
+    }
+  }
+
+  const params = new URLSearchParams({
+    client_id:     process.env.SLACK_CLIENT_ID,
+    client_secret: process.env.SLACK_CLIENT_SECRET,
+    code,
+    redirect_uri: `${process.env.APP_URL}/api/slack/oauth/callback`,
+  });
+
+  const slackRes = await fetch(`${SLACK_API_URL}oauth.v2.access`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: params.toString(),
+  });
+  const data = await slackRes.json();
+
+  if (!data.ok) {
+    console.error('Slack OAuth error:', data.error);
+    return { status: 400, body: { error: data.error } };
+  }
+
+  const teamId   = data.team.id;
+  const teamName = data.team.name;
+  const botToken = data.access_token;
+
+  if (attach) {
+    const result = await attachSlackToWorkspace({
+      attachWorkspaceId: attach.attachWorkspaceId, teamId, teamName, botToken,
+      actingUserId: attach.userId, authedSlackUserId: data.authed_user?.id,
+    });
+    if (result.error) return { status: 409, body: { error: result.error } };
+
+    const actingUserRes = await pool.query('SELECT * FROM users WHERE id = $1', [result.rekeyedUserId || attach.userId]);
+    const actingUser = actingUserRes.rows[0];
+    if (!actingUser) return { status: 404, body: { error: 'Your account could not be found after connecting. Please log in again.' } };
+
+    return { status: 200, body: {
+      success: true,
+      mode: 'attach',
+      team: { id: teamId, name: teamName },
+      previousCompanyName: result.previousCompanyName,
+      token: createToken(actingUser),
+      user: publicUser(actingUser),
+    } };
+  }
+
+  // Register workspace in master DB
+  const { isReinstall } = await provisionWorkspace({ teamId, teamName, botToken });
+
+  // Ensure workspace_id column exists (idempotent — already done at startup for existing DBs)
+  const tables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
+  for (const t of tables) {
+    await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
+  }
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
+
+  // Find or create the installer as hr_admin and send setup email
+  if (data.authed_user?.id) {
+    const userId = data.authed_user.id;
+    try {
+      const userRes = await fetch(`${SLACK_API_URL}users.info?user=${encodeURIComponent(userId)}`, {
+        headers: { Authorization: `Bearer ${botToken}` },
+      });
+      const userInfo = await userRes.json();
+      if (userInfo.ok) {
+        const u = userInfo.user;
+        const email = u.profile?.email || null;
+        // No password until the installer sets one from the setup email below. An end user
+        // promoted by installing also drops any old password: it may be a placeholder.
+        await pool.query(`
+          INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id, is_slack_member)
+          VALUES ($1, $2, $3, $4, NULL, 'hr_admin', $5, true)
+          ON CONFLICT (id) DO UPDATE SET
+            name            = EXCLUDED.name,
+            workspace_id    = EXCLUDED.workspace_id,
+            is_slack_member = true,
+            password_hash   = CASE WHEN users.app_role = 'end_user' THEN NULL ELSE users.password_hash END,
+            app_role        = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
+        `, [userId, teamId, u.real_name, email, teamId]);
+
+        // Send setup email with 72h token so the installer can set their password
+        if (email) {
+          const setupToken = crypto.randomBytes(32).toString('hex');
+          const expiresAt  = new Date(Date.now() + 72 * 60 * 60 * 1000); // 72 hours
+          await pool.query(
+            'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
+            [setupToken, userId, expiresAt]
+          );
+          const appUrl    = process.env.APP_URL || 'https://koryo.vercel.app';
+          const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
+          await mailer.sendMail({
+            from: `"Koryo" <${process.env.SMTP_USER}>`,
+            to: email,
+            subject: 'Welcome to Koryo — set your password',
+            html: `
+              <!DOCTYPE html>
+              <html>
+              <body style="margin:0;padding:0;background:#eeecfb;">
+              <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:480px;margin:0 auto;padding:40px 16px;">
+                <div style="text-align:center;margin-bottom:28px;">
+                  <div style="display:inline-block;background:#111827;border-radius:12px;padding:10px 18px;">
+                    <span style="color:#818CF8;font-size:1.15rem;font-weight:700;letter-spacing:-0.5px;">koryo</span>
+                  </div>
+                </div>
+                <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
+                  <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
+                  <div style="padding:36px 32px 32px;">
+                    <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">Welcome, ${escapeHtml(u.real_name)}! 🎉</h1>
+                    <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
+                      Koryo has been successfully installed in <strong>${escapeHtml(teamName)}</strong>.
+                    </p>
+                    <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
+                      Click the button below to set your password and access the dashboard. This link expires in <strong>72 hours</strong>.
+                    </p>
+                    <a href="${setupLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:14px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;">
+                      Set my password
+                    </a>
+                    <p style="color:#9CA3AF;font-size:0.72rem;text-align:center;margin-top:20px;">
+                      If you didn't install Koryo, you can safely ignore this email.
+                    </p>
+                  </div>
+                </div>
+                <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:20px;">
+                  Sent by <a href="https://slack-apps-marketplace.vercel.app/" style="color:#A5B4FC;text-decoration:none;font-weight:600;">Koryo</a> &nbsp;&#183;&nbsp; Employee Experience
+                </p>
+              </div>
+              </body>
+              </html>
+            `,
+          });
+          console.log(`Setup email sent to ${email} for workspace ${teamName}`);
+        } else {
+          console.warn(`Installer ${userId} has no email — skipping setup email`);
+        }
+      }
+    } catch (e) {
+      console.error('Could not fetch installer user info or send setup email:', e.message);
+    }
+  }
+
+  return { status: 200, body: { success: true, isReinstall, team: { id: teamId, name: teamName } } };
+}
+
+// JSON form, used by the Next.js callback route when it reaches this API directly
 receiver.app.get('/api/slack/oauth', async (req, res) => {
   try {
-    const { code, state } = req.query;
-    if (!code) return res.status(400).json({ error: 'Missing code' });
-
-    // A signed state means this is a "Connect Slack" request from an already-existing company,
-    // not a fresh install — see /api/slack/attach-url.
-    let attach = null;
-    if (state) {
-      try {
-        const decoded = jwt.verify(state, JWT_SECRET);
-        if (decoded.purpose === 'slack_attach') attach = decoded;
-      } catch (e) {
-        return res.status(400).json({ error: 'This Slack connection link has expired. Please try connecting again.' });
-      }
-    }
-
-    const params = new URLSearchParams({
-      client_id:     process.env.SLACK_CLIENT_ID,
-      client_secret: process.env.SLACK_CLIENT_SECRET,
-      code,
-      redirect_uri: `${process.env.APP_URL}/api/slack/oauth/callback`,
-    });
-
-    const slackRes = await fetch('https://slack.com/api/oauth.v2.access', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: params.toString(),
-    });
-    const data = await slackRes.json();
-
-    if (!data.ok) {
-      console.error('Slack OAuth error:', data.error);
-      return res.status(400).json({ error: data.error });
-    }
-
-    const teamId   = data.team.id;
-    const teamName = data.team.name;
-    const botToken = data.access_token;
-
-    if (attach) {
-      const result = await attachSlackToWorkspace({
-        attachWorkspaceId: attach.attachWorkspaceId, teamId, teamName, botToken,
-        actingUserId: attach.userId, authedSlackUserId: data.authed_user?.id,
-      });
-      if (result.error) return res.status(409).json({ error: result.error });
-
-      const actingUserRes = await pool.query('SELECT * FROM users WHERE id = $1', [result.rekeyedUserId || attach.userId]);
-      const actingUser = actingUserRes.rows[0];
-      if (!actingUser) return res.status(404).json({ error: 'Your account could not be found after connecting. Please log in again.' });
-
-      return res.json({
-        success: true,
-        mode: 'attach',
-        team: { id: teamId, name: teamName },
-        previousCompanyName: result.previousCompanyName,
-        token: createToken(actingUser),
-        user: { id: actingUser.id, name: actingUser.name, email: actingUser.email, app_role: actingUser.app_role },
-      });
-    }
-
-    // Register workspace in master DB
-    const { isReinstall } = await provisionWorkspace({ teamId, teamName, botToken });
-
-    // Ensure workspace_id column exists (idempotent — already done at startup for existing DBs)
-    const tables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
-    for (const t of tables) {
-      await pool.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
-    }
-    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(20)`);
-
-    // Find or create the installer as hr_admin and send setup email
-    if (data.authed_user?.id) {
-      const userId = data.authed_user.id;
-      try {
-        const userRes = await fetch(`https://slack.com/api/users.info?user=${userId}`, {
-          headers: { Authorization: `Bearer ${botToken}` },
-        });
-        const userInfo = await userRes.json();
-        if (userInfo.ok) {
-          const u = userInfo.user;
-          const email = u.profile?.email || null;
-          const hash  = email ? await bcrypt.hash(email, 10) : null;
-          await pool.query(`
-            INSERT INTO users (id, slack_workspace_id, name, email, password_hash, app_role, workspace_id, is_slack_member)
-            VALUES ($1, $2, $3, $4, $5, 'hr_admin', $6, true)
-            ON CONFLICT (id) DO UPDATE SET
-              name            = EXCLUDED.name,
-              workspace_id    = EXCLUDED.workspace_id,
-              is_slack_member = true,
-              app_role        = CASE WHEN users.app_role = 'end_user' THEN 'hr_admin' ELSE users.app_role END
-          `, [userId, teamId, u.real_name, email, hash, teamId]);
-
-          // Send setup email with 72h token so the installer can set their password
-          if (email) {
-            const setupToken = crypto.randomBytes(32).toString('hex');
-            const expiresAt  = new Date(Date.now() + 72 * 60 * 60 * 1000); // 72 hours
-            await pool.query(
-              'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
-              [setupToken, userId, expiresAt]
-            );
-            const appUrl    = process.env.APP_URL || 'https://koryo.vercel.app';
-            const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
-            await mailer.sendMail({
-              from: `"Koryo" <${process.env.SMTP_USER}>`,
-              to: email,
-              subject: 'Welcome to Koryo — set your password',
-              html: `
-                <!DOCTYPE html>
-                <html>
-                <body style="margin:0;padding:0;background:#eeecfb;">
-                <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:480px;margin:0 auto;padding:40px 16px;">
-                  <div style="text-align:center;margin-bottom:28px;">
-                    <div style="display:inline-block;background:#111827;border-radius:12px;padding:10px 18px;">
-                      <span style="color:#818CF8;font-size:1.15rem;font-weight:700;letter-spacing:-0.5px;">koryo</span>
-                    </div>
-                  </div>
-                  <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
-                    <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
-                    <div style="padding:36px 32px 32px;">
-                      <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">Welcome, ${u.real_name}! 🎉</h1>
-                      <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
-                        Koryo has been successfully installed in <strong>${teamName}</strong>.
-                      </p>
-                      <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
-                        Click the button below to set your password and access the dashboard. This link expires in <strong>72 hours</strong>.
-                      </p>
-                      <a href="${setupLink}" style="display:block;text-align:center;background:linear-gradient(135deg,#6366F1,#4F46E5);color:white;padding:14px 24px;border-radius:10px;text-decoration:none;font-weight:700;font-size:0.95rem;">
-                        Set my password
-                      </a>
-                      <p style="color:#9CA3AF;font-size:0.72rem;text-align:center;margin-top:20px;">
-                        If you didn't install Koryo, you can safely ignore this email.
-                      </p>
-                    </div>
-                  </div>
-                  <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:20px;">
-                    Sent by <a href="https://slack-apps-marketplace.vercel.app/" style="color:#A5B4FC;text-decoration:none;font-weight:600;">Koryo</a> &nbsp;&#183;&nbsp; Employee Experience
-                  </p>
-                </div>
-                </body>
-                </html>
-              `,
-            });
-            console.log(`Setup email sent to ${email} for workspace ${teamName}`);
-          } else {
-            console.warn(`Installer ${userId} has no email — skipping setup email`);
-          }
-        }
-      } catch (e) {
-        console.error('Could not fetch installer user info or send setup email:', e.message);
-      }
-    }
-
-    res.json({ success: true, isReinstall, team: { id: teamId, name: teamName } });
+    const { status, body } = await completeSlackOAuth(req.query);
+    res.status(status).json(body);
   } catch (error) {
     console.error('OAuth provision error:', error);
     res.status(500).json({ error: error.message });
+  }
+});
+
+// Slack's OAuth redirect target. When /api/* is routed to this server (Tailscale Funnel, the
+// Cloudflare Tunnel edge) the Next.js route of the same path never sees the request, so this
+// does the same: finish the OAuth and send the browser on to the matching page.
+receiver.app.get('/api/slack/oauth/callback', async (req, res) => {
+  const { code, error, state } = req.query;
+  const appUrl = process.env.APP_URL || '';
+  // A state means "Connect Slack" from an existing company: failures go back to the Users page
+  const isAttach = !!state;
+  const oauthFailed = () => res.redirect(isAttach ? `${appUrl}/users?slack_error=oauth_failed` : `${appUrl}/login?error=slack_oauth_failed`);
+  if (error || !code) return oauthFailed();
+  try {
+    const { status, body } = await completeSlackOAuth({ code, state });
+    if (status !== 200 || !body.success) {
+      console.error('OAuth provision failed:', body.error);
+      return res.redirect(isAttach
+        ? `${appUrl}/users?slack_error=${encodeURIComponent(body.error || 'provision_failed')}`
+        : `${appUrl}/login?error=slack_provision_failed`);
+    }
+    if (body.mode === 'attach') {
+      const params = new URLSearchParams({ token: body.token, team: body.team?.name || '', previous: body.previousCompanyName || '' });
+      return res.redirect(`${appUrl}/slack-connected?${params}`);
+    }
+    res.redirect(`${appUrl}/install-success?team=${encodeURIComponent(body.team?.name || '')}${body.isReinstall ? '&reinstall=1' : ''}`);
+  } catch (e) {
+    console.error('OAuth callback error:', e);
+    oauthFailed();
   }
 });
 
@@ -753,7 +872,7 @@ receiver.app.get('/api/super-admin/workspaces', requireAuth, requireSuperAdmin, 
     // Check which workspaces the super admin has an account in
     const myAccounts = await pool.query(
       'SELECT workspace_id FROM users WHERE LOWER(email) = LOWER($1)',
-      [SUPER_ADMIN_EMAIL]
+      [req.user.email]
     );
     const myWorkspaces = new Set(myAccounts.rows.map(r => r.workspace_id));
     const result = workspaces.rows.map(w => ({
@@ -776,12 +895,11 @@ receiver.app.post('/api/super-admin/switch', requireAuth, requireSuperAdmin, asy
     if (!slack_team_id) return res.status(400).json({ error: 'slack_team_id required' });
     const result = await pool.query(
       'SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 LIMIT 1',
-      [SUPER_ADMIN_EMAIL, slack_team_id]
+      [req.user.email, slack_team_id]
     );
     const user = result.rows[0];
     if (!user) return res.status(404).json({ error: 'No account found in this workspace' });
-    const token = createToken(user);
-    res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
+    res.json({ token: createToken(user, req.superAdminId), user: publicUser(user, req.superAdminId) });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: e.message });
@@ -852,9 +970,9 @@ receiver.app.post('/api/super-admin/workspaces', requireAuth, requireSuperAdmin,
                 <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
                   <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
                   <div style="padding:36px 32px 32px;">
-                    <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">Welcome to Koryo, ${u.name}!</h1>
+                    <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">Welcome to Koryo, ${escapeHtml(u.name)}!</h1>
                     <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
-                      You've been invited to manage the <strong>${workspace.team_name}</strong> workspace as <strong>HR Admin</strong>.
+                      You've been invited to manage the <strong>${escapeHtml(workspace.team_name)}</strong> workspace as <strong>HR Admin</strong>.
                     </p>
                     <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
                       Click the button below to set your password and access the Koryo dashboard. This link expires in <strong>72 hours</strong>.
@@ -904,20 +1022,19 @@ receiver.app.post('/api/super-admin/create-access', requireAuth, requireSuperAdm
     const userId = 'sa_' + crypto.randomBytes(6).toString('hex');
     await pool.query(
       `INSERT INTO users (id, email, name, app_role, workspace_id, slack_workspace_id, active, created_at)
-       VALUES ($1, $2, 'Fernando Pertusa', 'hr_admin', $3, $3, true, NOW())
+       VALUES ($1, $2, $3, 'hr_admin', $4, $4, true, NOW())
        ON CONFLICT DO NOTHING`,
-      [userId, SUPER_ADMIN_EMAIL, slack_team_id]
+      [userId, req.user.email, req.user.name, slack_team_id]
     );
 
     const userRes = await pool.query(
       'SELECT * FROM users WHERE LOWER(email) = LOWER($1) AND workspace_id = $2 LIMIT 1',
-      [SUPER_ADMIN_EMAIL, slack_team_id]
+      [req.user.email, slack_team_id]
     );
     const user = userRes.rows[0];
     if (!user) return res.status(500).json({ error: 'Failed to create user' });
 
-    const token = createToken(user);
-    res.json({ token, user: { id: user.id, name: user.name, email: user.email, app_role: user.app_role } });
+    res.json({ token: createToken(user, req.superAdminId), user: publicUser(user, req.superAdminId) });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: e.message });
@@ -991,9 +1108,13 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
 
     const botToken = await getBotToken(workspaceId);
-    const result = await app.client.users.list({ token: botToken });
+    // Slack returns members a page at a time: read them all before deactivating anyone missing
+    const members = [];
+    for await (const page of app.client.paginate('users.list', { token: botToken, limit: 200 })) {
+      members.push(...(page.members || []));
+    }
     // Exclude bots, deleted accounts, and Slackbot
-    const users = result.members.filter(u => !u.is_bot && !u.deleted && u.id !== 'USLACKBOT' && u.name !== 'slackbot');
+    const users = members.filter(u => !u.is_bot && !u.deleted && u.id !== 'USLACKBOT' && u.name !== 'slackbot');
 
     // Get current active Slack-synced user IDs in this workspace
     const existingResult = await pool.query(
@@ -1005,29 +1126,24 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
     const newCount = users.filter(u => !existingIds.has(u.id)).length;
 
     if (users.length > 0) {
-      // Build user data with initial password hashes (parallel for speed)
-      const userData = await Promise.all(users.map(async user => {
-        const email = user.profile?.email || null;
-        const hash = email ? await bcrypt.hash(email, 10) : null;
-        return [user.id, user.team_id, user.real_name, email, hash, user.team_id];
-      }));
+      // Members get no password: one is set from a setup email if they're given web access
+      const userData = users.map(user => [user.id, user.team_id, user.real_name, user.profile?.email || null, user.team_id]);
 
       // Batch INSERT/UPDATE in chunks of 1000
       const CHUNK_SIZE = 1000;
       for (let i = 0; i < userData.length; i += CHUNK_SIZE) {
         const chunk = userData.slice(i, i + CHUNK_SIZE);
         const placeholders = chunk.map((_, j) => {
-          const base = j * 6;
-          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, true)`;
+          const base = j * 5;
+          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, true)`;
         }).join(', ');
         await pool.query(
-          `INSERT INTO users (id, slack_workspace_id, name, email, password_hash, workspace_id, is_slack_member)
+          `INSERT INTO users (id, slack_workspace_id, name, email, workspace_id, is_slack_member)
            VALUES ${placeholders}
            ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email,
              workspace_id = EXCLUDED.workspace_id,
              active = true,
-             is_slack_member = true,
-             password_hash = COALESCE(users.password_hash, EXCLUDED.password_hash)`,
+             is_slack_member = true`,
           chunk.flat()
         );
       }
@@ -1194,10 +1310,9 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
     ? user_ids.filter(uid => userMap[uid]?.survey_channel === 'email')
     : user_ids; // no Slack bot → everyone gets email
 
-  // --- Slack delivery ---
-  const messageTimestamps = [];
-  for (const userId of slackUsers) {
-    const blocks = buildSurveyBlocks(survey, id);
+  // --- Slack delivery: a few DMs at a time (the Slack client waits out rate limits itself) ---
+  const blocks = buildSurveyBlocks(survey, id);
+  const delivered = await mapWithConcurrency(slackUsers, 5, async userId => {
     try {
       const msg = await app.client.chat.postMessage({
         token: botToken,
@@ -1205,11 +1320,13 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
         text: survey.title,
         blocks,
       });
-      messageTimestamps.push({ userId, ts: msg.ts, channel: msg.channel });
+      return { userId, ts: msg.ts, channel: msg.channel };
     } catch (e) {
       console.error(`Failed to send survey to ${userId}: ${e.message}`);
+      return null;
     }
-  }
+  });
+  const messageTimestamps = delivered.filter(Boolean);
 
   // Update record with actual message timestamps
   await pool.query(
@@ -1217,22 +1334,23 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
     [JSON.stringify(messageTimestamps), sendId]
   );
 
-  // --- Email delivery ---
+  // --- Email delivery: one personal link per person, created in one query, then sent over the
+  // SMTP pool a few at a time ---
   let emailsSent = 0;
   let emailWarnings = [];
   const appUrl = process.env.APP_URL || 'https://koryo-phi.vercel.app';
+  const emailRecipients = [];
   for (const userId of emailUsers) {
+    if (userMap[userId]?.email) emailRecipients.push(userId);
+    else emailWarnings.push(`${userMap[userId]?.name || userId}: no email address`);
+  }
+  const tokenRows = emailRecipients.length === 0 ? [] : (await pool.query(
+    `INSERT INTO email_survey_tokens (survey_id, send_id, user_id)
+     SELECT $1, $2, unnest($3::text[]) RETURNING token, user_id`,
+    [id, sendId, emailRecipients]
+  )).rows;
+  await mapWithConcurrency(tokenRows, 3, async ({ token, user_id: userId }) => {
     const user = userMap[userId];
-    if (!user?.email) {
-      emailWarnings.push(`${user?.name || userId}: no email address`);
-      continue;
-    }
-    // Create a unique token for this user+send
-    const tokenResult = await pool.query(
-      'INSERT INTO email_survey_tokens (survey_id, send_id, user_id) VALUES ($1, $2, $3) RETURNING token',
-      [id, sendId, userId]
-    );
-    const token = tokenResult.rows[0].token;
     const surveyLink = `${appUrl}/survey/${token}`;
 
     try {
@@ -1259,10 +1377,10 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
 
               <div style="padding:36px 32px 32px;">
                 <p style="color:#818CF8;font-size:0.78rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;margin:0 0 10px;">New survey for you</p>
-                <h1 style="color:#111827;font-size:1.3rem;font-weight:700;margin:0 0 16px;line-height:1.3;">${survey.title}</h1>
+                <h1 style="color:#111827;font-size:1.3rem;font-weight:700;margin:0 0 16px;line-height:1.3;">${escapeHtml(survey.title)}</h1>
 
                 <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
-                  Hi <strong>${user.name}</strong>,
+                  Hi <strong>${escapeHtml(user.name)}</strong>,
                 </p>
                 <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 24px;">
                   Your opinion matters to us. This survey only takes a moment — and your feedback makes a real difference.
@@ -1295,7 +1413,7 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
       console.error(`Failed to send email to ${user.email}: ${e.message}`);
       emailWarnings.push(`${user.name}: email delivery failed`);
     }
-  }
+  });
 
   return { slack: messageTimestamps.length, email: emailsSent, warnings: emailWarnings };
 }
@@ -1372,7 +1490,8 @@ receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin'
     res.json({
       title: survey.title,
       questions: survey.questions,
-      responses: responsesResult.rows,
+      // Anonymous by design: answers only, never who gave them
+      responses: responsesResult.rows.map(r => ({ answers: r.answers })),
       sent_to: allSentIds.length,
       responded: uniqueResponders.length,
       last_sent_at: lastSentAt,
@@ -1621,6 +1740,7 @@ function readStateAnswers(stateValues) {
 
 const app = new App({
   signingSecret: process.env.SLACK_SIGNING_SECRET,
+  clientOptions: { slackApiUrl: SLACK_API_URL },
   authorize: async ({ teamId }) => {
     try {
       const res = await masterPool.query(
@@ -1981,7 +2101,7 @@ app.view(/^poll_modal_/, async ({ ack, view, body, client }) => {
   }
 
   await pool.query(
-    `INSERT INTO responses (survey_id, user_id, answers, workspace_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+    `INSERT INTO responses (survey_id, user_id, answers, completed, workspace_id) VALUES ($1, $2, $3, true, $4) ON CONFLICT DO NOTHING`,
     [surveyId, userId, JSON.stringify(answers), workspaceId]
   );
 
@@ -2108,7 +2228,7 @@ app.view(/^survey_confirm_/, async ({ ack, view, body, client }) => {
     text: 'Thank you for your feedback! 🎉 Your answers have been recorded.',
   });
 
-  console.log(`Survey ${surveyId} completed by ${userId}: ${JSON.stringify(currentAnswers)}`);
+  console.log(`Survey ${surveyId} completed by ${userId}`);
 });
 
 receiver.app.get("/api/groups", requireAuth, requireRole('hr_admin'), async (req, res) => {
@@ -2271,7 +2391,7 @@ receiver.app.post('/api/users/:id/send-setup-email', requireAuth, requireRole('h
           <div style="background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(79,70,229,0.10);">
             <div style="height:4px;background:linear-gradient(90deg,#818CF8,#4F46E5);"></div>
             <div style="padding:36px 32px 32px;">
-              <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">You've been invited, ${u.name}!</h1>
+              <h1 style="color:#111827;font-size:1.25rem;font-weight:700;margin:0 0 12px;">You've been invited, ${escapeHtml(u.name)}!</h1>
               <p style="color:#6B7280;font-size:0.9rem;line-height:1.7;margin:0 0 8px;">
                 Your access level has been updated to <strong>${roleLabel}</strong>.
               </p>
@@ -3249,14 +3369,16 @@ receiver.app.post('/api/surveys/:id/remind', requireAuth, requireRole('hr_admin'
     const pending = allSent.filter(uid => !respondedIds.has(uid));
 
     const botToken = await getBotToken(workspaceId);
-    for (const uid of pending) {
-      await app.client.chat.postMessage({
-        token: botToken,
-        channel: uid,
-        text: message,
-      });
-    }
-    res.json({ reminded: pending.length });
+    const sent = await mapWithConcurrency(pending, 5, async uid => {
+      try {
+        await app.client.chat.postMessage({ token: botToken, channel: uid, text: message });
+        return true;
+      } catch (e) {
+        console.log(`Could not send reminder to ${uid}: ${e.message}`);
+        return false;
+      }
+    });
+    res.json({ reminded: sent.filter(Boolean).length });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -3548,6 +3670,12 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
       )
     `);
 
+    // Slack comments are saved with ON CONFLICT on this key, which needs a unique index. Old
+    // duplicates would block it: keep booting and say so rather than delete anyone's comments.
+    await pool.query(
+      'CREATE UNIQUE INDEX IF NOT EXISTS response_comments_survey_user_question_key ON response_comments (survey_id, user_id, question_index)'
+    ).catch(e => console.error('Could not add the unique index on response_comments:', e.message));
+
     // ── Client DB: workspace_id isolation columns ────────────────────────────
     const clientTables = ['surveys', 'survey_sends', 'responses', 'response_comments', 'groups'];
     for (const t of clientTables) {
@@ -3583,21 +3711,69 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
     }
     await masterPool.query(`ALTER TABLE workspaces ALTER COLUMN slack_team_id TYPE VARCHAR(50)`).catch(() => {});
 
-    // Mark all existing users as having seen the tour (one-time migration for pre-tour deployments)
+    // Lookup indexes for the per-workspace lists, sign-in by email and the per-minute jobs
+    const indexes = [
+      'CREATE INDEX IF NOT EXISTS users_workspace_id_idx ON users (workspace_id)',
+      'CREATE INDEX IF NOT EXISTS users_lower_email_idx ON users (LOWER(email))',
+      'CREATE INDEX IF NOT EXISTS surveys_workspace_created_idx ON surveys (workspace_id, created_at DESC)',
+      'CREATE INDEX IF NOT EXISTS surveys_scheduled_at_idx ON surveys (scheduled_at) WHERE scheduled_at IS NOT NULL',
+      'CREATE INDEX IF NOT EXISTS survey_sends_survey_sent_idx ON survey_sends (survey_id, sent_at DESC)',
+      'CREATE INDEX IF NOT EXISTS survey_sends_open_deadline_idx ON survey_sends (deadline) WHERE message_timestamps IS NOT NULL',
+      'CREATE INDEX IF NOT EXISTS survey_sends_reminders_idx ON survey_sends (deadline) WHERE reminder_enabled',
+      'CREATE INDEX IF NOT EXISTS email_survey_tokens_survey_id_idx ON email_survey_tokens (survey_id)',
+      'CREATE INDEX IF NOT EXISTS email_survey_tokens_send_id_idx ON email_survey_tokens (send_id)',
+    ];
+    for (const sql of indexes) await pool.query(sql);
+
+    // ── One-time data fixes: recorded in schema_migrations so they never run twice ──
     await pool.query(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        name   TEXT PRIMARY KEY,
+        ran_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    // Users who existed before the product tour shipped had already seen the product. Running
+    // this at every boot (as it used to) took the tour away from everyone who joined since.
+    await runOnce('2026-12-mark-pre-tour-users', `
       INSERT INTO user_preferences (user_id, workspace_id, key, value, updated_at)
       SELECT id, workspace_id, 'tour_completed', 'true'::jsonb, NOW()
       FROM users
-      WHERE (active IS NULL OR active = true)
+      WHERE (active IS NULL OR active = true) AND workspace_id IS NOT NULL
       ON CONFLICT (user_id, workspace_id, key) DO NOTHING
     `);
+    // Slack poll answers used to be saved as not completed, so results never counted them.
+    // Email-link answers have no workspace_id and are left alone.
+    await runOnce('2026-12-complete-slack-poll-answers', `
+      UPDATE responses r SET completed = true FROM surveys s
+      WHERE s.id = r.survey_id AND s.survey_type = 'polls' AND NOT r.completed AND r.workspace_id IS NOT NULL
+    `);
+    // Slackbot rows from before the users sync filtered it out
+    await runOnce('2026-12-remove-slackbot', `DELETE FROM users WHERE LOWER(name) = 'slackbot' OR id = 'USLACKBOT'`);
 
-    // Remove Slackbot from DB if it snuck in before this filter was added
-    await pool.query(`DELETE FROM users WHERE LOWER(name) = 'slackbot' OR id = 'USLACKBOT'`);
-
-    await app.start(process.env.PORT || 3001);
-    console.log('⚡️ Koryo bot corriendo en el puerto 3001');
+    const port = process.env.PORT || 3001;
+    await app.start(port);
+    console.log(`Koryo API listening on port ${port}`);
   } catch (error) {
-    console.error('Error al arrancar:', error.message);
+    // Exit, so Docker restarts the container instead of leaving a process that never listens
+    console.error('Startup failed:', error);
+    process.exit(1);
   }
 })();
+
+// Runs `sql` once per database: the migration's name is claimed in the same transaction
+async function runOnce(name, sql) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const claimed = await client.query(
+      'INSERT INTO schema_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING RETURNING name', [name]
+    );
+    if (claimed.rowCount > 0) await client.query(sql);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}

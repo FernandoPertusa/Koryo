@@ -2,6 +2,22 @@
 
 Short log of decisions and why. Newest first.
 
+## 2026-12-11 — One-time data fixes recorded in schema_migrations
+
+Startup still creates tables, columns and indexes with idempotent statements, but data fixes
+that must run once (like marking pre-tour users as having seen the tour) are claimed by name in
+`schema_migrations` inside the same transaction. Why: the tour backfill ran at every boot and
+took the tour away from everyone who joined since the last restart. A failed startup now exits
+with code 1 so Docker restarts it, instead of leaving a process that never listens.
+
+## 2026-12-11 — Super admins by user id; sessions checked against the database
+
+Super admins are listed by user id in `SUPER_ADMIN_USER_IDS` and their sessions carry that id,
+also after switching into another company's account. Why: they were recognised by email, and
+anyone could self-sign-up with that email. Every authenticated request now loads the user's row
+(one primary-key lookup), so role changes and removals apply at once instead of after the 7-day
+token expires.
+
 ## 2026-12-11 — Integration tests against throwaway databases
 
 The integration tests start the real `server/index.js` as a child process against a fresh pair

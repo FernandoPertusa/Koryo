@@ -4,8 +4,6 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 import api from '../lib/api';
 
-const SUPER_ADMIN_EMAIL = 'fernandopertusa@gmail.com';
-
 interface Workspace {
   id: number;
   slack_team_id: string;
@@ -81,7 +79,7 @@ export default function SuperAdminPage() {
   useEffect(() => {
     if (loading) return;
     if (!user) { router.replace('/login'); return; }
-    if (user.email !== SUPER_ADMIN_EMAIL) { router.replace('/'); return; }
+    if (!user.is_super_admin) { router.replace('/'); return; }
     loadWorkspaces();
   }, [user, loading, router, loadWorkspaces]);
 

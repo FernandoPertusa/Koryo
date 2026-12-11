@@ -9,12 +9,15 @@
 
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { Client } = require('pg');
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;
+const TEST_JWT_SECRET = 'integration-test-jwt-secret';
+const TEST_SIGNING_SECRET = 'integration-test-signing-secret';
 const SKIP = ADMIN_URL ? false : 'TEST_DATABASE_URL is not set';
 
 function databaseUrl(name) {
@@ -79,44 +82,51 @@ async function startServer({ env = {} } = {}) {
   const port = await freePort();
   const url = `http://127.0.0.1:${port}`;
   const logs = [];
-  const child = spawn(process.execPath, [path.join(__dirname, '..', '..', 'index.js')], {
-    // A neutral working directory keeps dotenv from loading a developer's real server/.env
-    cwd: os.tmpdir(),
-    env: {
-      PATH: process.env.PATH,
-      NODE_ENV: 'test',
-      PORT: String(port),
-      DATABASE_URL: databaseUrl(clientDb),
-      MASTER_DATABASE_URL: databaseUrl(masterDb),
-      DATABASE_SSL: 'false',
-      JWT_SECRET: 'integration-test-jwt-secret',
-      SLACK_SIGNING_SECRET: 'integration-test-signing-secret',
-      SLACK_CLIENT_ID: 'test-client-id',
-      SLACK_CLIENT_SECRET: 'test-client-secret',
-      STRIPE_SECRET_KEY: 'sk_test_integration',
-      APP_URL: 'http://localhost:3000',
-      // Nothing listens on port 9: email and AI calls fail at once instead of leaving the machine
-      SMTP_HOST: '127.0.0.1',
-      SMTP_PORT: '9',
-      SMTP_SECURE: 'false',
-      SMTP_USER: 'koryo@example.test',
-      OLLAMA_URL: 'http://127.0.0.1:9/api/generate',
-      ...env,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  child.stdout.on('data', chunk => logs.push(chunk.toString()));
-  child.stderr.on('data', chunk => logs.push(chunk.toString()));
+  const serverEnv = {
+    PATH: process.env.PATH,
+    NODE_ENV: 'test',
+    PORT: String(port),
+    DATABASE_URL: databaseUrl(clientDb),
+    MASTER_DATABASE_URL: databaseUrl(masterDb),
+    DATABASE_SSL: 'false',
+    JWT_SECRET: TEST_JWT_SECRET,
+    SLACK_SIGNING_SECRET: TEST_SIGNING_SECRET,
+    SLACK_CLIENT_ID: 'test-client-id',
+    SLACK_CLIENT_SECRET: 'test-client-secret',
+    STRIPE_SECRET_KEY: 'sk_test_integration',
+    APP_URL: 'http://localhost:3000',
+    // Nothing listens on port 9: email and AI calls fail at once instead of leaving the machine
+    SMTP_HOST: '127.0.0.1',
+    SMTP_PORT: '9',
+    SMTP_SECURE: 'false',
+    SMTP_USER: 'koryo@example.test',
+    OLLAMA_URL: 'http://127.0.0.1:9/api/generate',
+    ...env,
+  };
+  let child;
+  const launch = () => {
+    child = spawn(process.execPath, [path.join(__dirname, '..', '..', 'index.js')], {
+      // A neutral working directory keeps dotenv from loading a developer's real server/.env
+      cwd: os.tmpdir(),
+      env: serverEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stdout.on('data', chunk => logs.push(chunk.toString()));
+    child.stderr.on('data', chunk => logs.push(chunk.toString()));
+  };
+  const kill = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise(resolve => child.once('exit', resolve));
+    child.kill('SIGTERM');
+    await exited;
+  };
+  launch();
 
   const db = new Client({ connectionString: databaseUrl(clientDb) });
   const master = new Client({ connectionString: databaseUrl(masterDb) });
 
   async function stop() {
-    if (child.exitCode === null) {
-      const exited = new Promise(resolve => child.once('exit', resolve));
-      child.kill('SIGTERM');
-      await exited;
-    }
+    await kill();
     await db.end().catch(() => {});
     await master.end().catch(() => {});
     await withAdmin(async admin => {
@@ -155,18 +165,75 @@ async function startServer({ env = {} } = {}) {
     return { status: res.status, body: parsed, headers: res.headers };
   }
 
-  return { url, db, master, logs, child, request, stop };
+  // Stops the server and starts it again on the same databases, as a deploy or crash would
+  async function restart() {
+    await kill();
+    launch();
+    await waitUntilHealthy(url, child, logs);
+  }
+
+  return { url, db, master, logs, request, restart, stop };
 }
 
 // Creates a company through the public signup and returns its admin's session.
 async function signup(server, { company = 'Acme', name = 'Ada Admin', email, password = 'correct-horse-1' } = {}) {
   const address = email || `admin-${crypto.randomBytes(4).toString('hex')}@example.test`;
+  // Each signup comes from its own client address behind the (trusted, loopback) proxy, so
+  // tests can create more companies than one address is allowed to
+  const clientIp = `198.18.${crypto.randomInt(256)}.${crypto.randomInt(1, 255)}`;
   const res = await server.request('POST', '/api/auth/signup', {
     body: { company_name: company, name, email: address, password },
+    headers: { 'X-Forwarded-For': clientIp },
   });
   if (res.status !== 200) throw new Error(`Signup failed (${res.status}): ${JSON.stringify(res.body)}`);
   const { rows } = await server.db.query('SELECT workspace_id FROM users WHERE id = $1', [res.body.user.id]);
   return { token: res.body.token, user: res.body.user, email: address, password, workspaceId: rows[0].workspace_id };
 }
 
-module.exports = { SKIP, startServer, signup };
+// A stand-in for Slack's Web API. `handlers` maps a method name ('users.list') to a function of
+// the call's params that returns the reply; other methods reply { ok: true }. Every call is
+// recorded in `calls`. Pass `url` to the server as SLACK_API_URL.
+async function startFakeSlack(handlers = {}) {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://fake-slack');
+    const method = url.pathname.replace(/^\//, '');
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const params = Object.fromEntries(url.searchParams);
+    if (raw) {
+      const isJson = (req.headers['content-type'] || '').includes('application/json');
+      Object.assign(params, isJson ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw)));
+    }
+    calls.push({ method, params });
+    const reply = handlers[method] ? await handlers[method](params) : { ok: true };
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(reply));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${server.address().port}/`,
+    calls,
+    close: () => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }),
+  };
+}
+
+// Headers that make a request body look like it came from Slack (signed with the test secret)
+function slackSignature(body) {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = 'v0=' + crypto.createHmac('sha256', TEST_SIGNING_SECRET).update(`v0:${timestamp}:${body}`).digest('hex');
+  return { 'X-Slack-Request-Timestamp': timestamp, 'X-Slack-Signature': signature };
+}
+
+// Waits until `check` returns something truthy (e.g. a row a background handler writes)
+async function eventually(check, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error('Condition not met in time');
+    await sleep(50);
+  }
+}
+
+module.exports = { SKIP, TEST_JWT_SECRET, startServer, signup, startFakeSlack, slackSignature, eventually };
