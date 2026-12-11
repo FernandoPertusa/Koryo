@@ -143,6 +143,20 @@ sudo systemctl start koryo-backup.service          # run one now
 sudo journalctl -u koryo-backup.service -n 5       # result of the last run
 ```
 
+A second machine on the tailnet can keep its own copy with `pull-backups.sh`, run by launchd on
+a Mac every 6 hours and at login. It never deletes a dump to match the mini, so a wiped mini
+doesn't wipe the copy, and it keeps 30 daily and 26 weekly dumps in `~/KoryoBackups`:
+
+```bash
+install -m 755 deploy/mini/backup/pull-backups.sh ~/.local/bin/koryo-pull-backups.sh
+sed "s#USER_HOME#$HOME#g" deploy/mini/backup/com.koryo.pull-backups.plist > ~/Library/LaunchAgents/com.koryo.pull-backups.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.koryo.pull-backups.plist
+tail ~/Library/Logs/koryo-pull-backups.log           # result of each run
+```
+
+The script and the agent's paths live outside `~/Desktop` and `~/Documents`, which macOS keeps
+background jobs out of.
+
 To restore, stop the app containers and load the dump into the Postgres container. The dump drops
 and recreates each database, so this replaces all current data:
 

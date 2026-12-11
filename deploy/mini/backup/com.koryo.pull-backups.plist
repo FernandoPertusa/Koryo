@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- launchd agent for pull-backups.sh. Replace USER_HOME with your home directory. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.koryo.pull-backups</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>USER_HOME/.local/bin/koryo-pull-backups.sh</string>
+  </array>
+  <!-- Every 6 hours and at login; runs on wake if a slot was missed while asleep -->
+  <key>StartInterval</key>
+  <integer>21600</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>USER_HOME/Library/Logs/koryo-pull-backups.log</string>
+  <key>StandardErrorPath</key>
+  <string>USER_HOME/Library/Logs/koryo-pull-backups.log</string>
+</dict>
+</plist>
