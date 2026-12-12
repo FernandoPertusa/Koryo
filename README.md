@@ -240,8 +240,8 @@ Open [http://localhost:3000](http://localhost:3000)
 | `chat:write` | Send survey DMs |
 | `users:read` | Import workspace members |
 | `users:read.email` | Sync member emails |
-| `im:history` | Read DM survey responses |
-| `mpim:history` | Read group-DM survey responses |
+
+Answers arrive as button and modal interactions, so no scope that reads messages is needed.
 
 ---
 

@@ -5,7 +5,12 @@
 # Setup:
 #   1. In .env:  COMPOSE_FILE=docker-compose.yml:docker-compose.funnel.yml
 #                TS_HOSTNAME=koryo      (first part of the address)
-#   2. docker compose up -d, then open the login link from:  docker logs koryo-tailscale
+#   2. Log the machine in once (the container itself gives up on a login after a minute). Run this,
+#      open the link it prints, and stop it with Ctrl+C when it says it is done:
+#        docker compose run --rm --entrypoint sh tailscale -c 'tailscaled \
+#          --tun=userspace-networking --statedir=/var/lib/tailscale >/dev/null 2>&1 & sleep 3; \
+#          tailscale up --hostname="$TS_HOSTNAME" && echo done'
+#      Then start everything:  docker compose up -d
 #   3. In the Tailscale admin console, disable key expiry for the new machine. Otherwise the site
 #      goes offline when the key expires (180 days by default).
 #   4. Point the four URLs in .env (and the Slack app) at the new address and rebuild the app.
