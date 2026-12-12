@@ -2,6 +2,17 @@
 
 Short log of decisions and why. Newest first.
 
+## 2026-12-12 — Errors, password links and Excel files on a public instance
+
+- A 500 answers with one generic message and the real error goes to the log, with its route. Errors
+  the admin can act on (Slack refusing a sync, an unreadable file) keep their own message.
+- Password links are stored as a SHA-256 of the emailed code. A plain hash is enough because the
+  code is 32 random bytes. Why: the database is now copied to two more places every night.
+- `APP_URL` has no hosted default any more. The old defaults were vercel.app names nobody here
+  controls, and these emails carry codes that sign people in.
+- `xlsx` is installed from SheetJS's own CDN, pinned by the lockfile's hash. Why: they stopped
+  publishing to npm, and the last version there has known holes when reading crafted files.
+
 ## 2026-12-12 — Public address: Koryo as its own Tailscale machine
 
 The demo is published at `https://koryo.tail2b4d3d.ts.net` by a Tailscale container with Funnel,

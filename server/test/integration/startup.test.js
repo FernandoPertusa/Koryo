@@ -23,7 +23,9 @@ describe('startup', { skip: SKIP }, () => {
       const tours = await server.db.query("SELECT count(*)::int AS n FROM user_preferences WHERE key = 'tour_completed'");
       assert.equal(tours.rows[0].n, 0);
       const ran = await server.db.query('SELECT name FROM schema_migrations ORDER BY name');
-      assert.deepEqual(ran.rows.map(r => r.name), ['2026-12-complete-slack-poll-answers', '2026-12-mark-pre-tour-users', '2026-12-remove-slackbot']);
+      assert.deepEqual(ran.rows.map(r => r.name), [
+      '2026-12-complete-slack-poll-answers', '2026-12-hash-reset-tokens', '2026-12-mark-pre-tour-users', '2026-12-remove-slackbot',
+    ]);
 
       const { rows } = await server.db.query('SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()');
       const names = rows.map(r => r.indexname);

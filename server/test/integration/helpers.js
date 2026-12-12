@@ -195,6 +195,7 @@ async function signup(server, { company = 'Acme', name = 'Ada Admin', email, pas
 // recorded in `calls`. Pass `url` to the server as SLACK_API_URL.
 async function startFakeSlack(handlers = {}) {
   const calls = [];
+  const failures = {};
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://fake-slack');
     const method = url.pathname.replace(/^\//, '');
@@ -206,7 +207,8 @@ async function startFakeSlack(handlers = {}) {
       Object.assign(params, isJson ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw)));
     }
     calls.push({ method, params });
-    const reply = handlers[method] ? await handlers[method](params) : { ok: true };
+    const reply = failures[method] ? { ok: false, error: failures[method] }
+      : handlers[method] ? await handlers[method](params) : { ok: true };
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(reply));
   });
@@ -214,7 +216,47 @@ async function startFakeSlack(handlers = {}) {
   return {
     url: `http://127.0.0.1:${server.address().port}/`,
     calls,
+    // Makes a method answer with this Slack error until called again with null
+    fail: (method, error) => { failures[method] = error; },
     close: () => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }),
+  };
+}
+
+// A stand-in for the SMTP server. It accepts every email except to rejected@… . `env` points the server at it and
+// `emails` holds the raw messages, with quoted-printable line wraps undone.
+async function startFakeSmtp() {
+  const emails = [];
+  const sockets = new Set();
+  const server = net.createServer(socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    let buffer = '';
+    let message = null; // the lines of the email being received, once DATA starts
+    socket.write('220 fake\r\n');
+    socket.on('data', chunk => {
+      buffer += chunk;
+      for (let end; (end = buffer.indexOf('\r\n')) >= 0;) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (message) {
+          if (line !== '.') { message.push(line); continue; }
+          emails.push(message.join('\n').replace(/=\n/g, '').replace(/=3D/g, '='));
+          message = null;
+          socket.write('250 ok\r\n');
+        } else if (/^EHLO/i.test(line)) socket.write('250-fake\r\n250 AUTH PLAIN\r\n');
+        else if (/^AUTH/i.test(line)) socket.write('235 ok\r\n');
+        else if (/^RCPT TO:<rejected@/i.test(line)) socket.write('550 no such user\r\n');
+        else if (/^DATA/i.test(line)) { message = []; socket.write('354 go\r\n'); }
+        else socket.write('250 ok\r\n');
+      }
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return {
+    emails,
+    env: { SMTP_PORT: String(server.address().port), SMTP_PASSWORD: 'unused' },
+    close: () => new Promise(resolve => { for (const s of sockets) s.destroy(); server.close(resolve); }),
   };
 }
 
@@ -236,4 +278,4 @@ async function eventually(check, timeoutMs = 5000) {
   }
 }
 
-module.exports = { SKIP, TEST_JWT_SECRET, startServer, signup, startFakeSlack, slackSignature, eventually };
+module.exports = { SKIP, TEST_JWT_SECRET, startServer, signup, startFakeSlack, startFakeSmtp, slackSignature, eventually };
