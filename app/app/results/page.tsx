@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
 import api, { streamAI, StreamError, type AISummary } from '../lib/api';
+import { overallScore } from '../lib/scores';
 import { useAuth } from '../context/AuthContext';
 import { useTourAction } from '../components/Tour';
 import { InsightsPanel, AISummaryCard, type Insights } from '../components/ResultsInsights';
@@ -127,16 +128,8 @@ export default function ResultsPage() {
     eligible.forEach((s: any, i: number) => {
       const r = results[i];
       if (!r || r.data.responses.length === 0) return;
-      const allScores: number[] = [];
-      r.data.responses.forEach((resp: any) => {
-        Object.entries(resp.answers).forEach(([key, v]) => {
-          if (!key.startsWith('answer_')) return;
-          const n = Number(v);
-          if (!isNaN(n) && n > 0) allScores.push(n);
-        });
-      });
-      if (allScores.length === 0) return;
-      const globalAvg = allScores.reduce((a, b) => a + b, 0) / allScores.length;
+      const globalAvg = overallScore(r.data.responses);
+      if (globalAvg === null) return;
       scores[s.id] = globalAvg;
 
       const catMap: Record<string, number[]> = {};
@@ -428,9 +421,7 @@ export default function ResultsPage() {
 
   const structure = buildStructure();
   const responseRate = data ? Math.round((data.responded / Math.max(data.sent_to, 1)) * 100) : 0;
-  const globalScore = Object.keys(structure).length > 0
-    ? avg(Object.values(structure).map(subs => avg(Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores)))))
-    : null;
+  const globalScore = data ? overallScore(data.responses) : null;
   const sortedCategories = Object.entries(structure).sort(([, subsA], [, subsB]) => {
     const scoreA = avg(Object.values(subsA).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores)));
     const scoreB = avg(Object.values(subsB).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores)));
@@ -531,15 +522,7 @@ export default function ResultsPage() {
     if (!selectedSurvey || !data) return;
     const structure = buildStructure();
 
-    const allScores: number[] = [];
-    data.responses.forEach((r: any) => {
-      Object.entries(r.answers).forEach(([key, v]) => {
-        if (!key.startsWith('answer_')) return;
-        const n = Number(v);
-        if (!isNaN(n) && n > 0) allScores.push(n);
-      });
-    });
-    const overallScore = allScores.length > 0 ? allScores.reduce((a: number, b: number) => a + b, 0) / allScores.length : 0;
+    const overall = overallScore(data.responses) ?? 0;
     const responseRate = data.sent_to > 0 ? Math.round((data.responded / data.sent_to) * 100) : 0;
     const sc = (s: number) => s >= 8 ? '#065F46' : s >= 5 ? '#92400E' : '#991B1B';
     const sbg = (s: number) => s >= 8 ? '#D1FAE5' : s >= 5 ? '#FEF3C7' : '#FEE2E2';
@@ -591,7 +574,7 @@ export default function ResultsPage() {
     <p style="color:#6B7280;font-size:13px;">${sentDate}</p>
   </div>
   <div style="text-align:right;">
-    <div style="font-size:36px;font-weight:700;color:${sc(overallScore)};">${overallScore.toFixed(1)}</div>
+    <div style="font-size:36px;font-weight:700;color:${sc(overall)};">${overall.toFixed(1)}</div>
     <div style="font-size:12px;color:#6B7280;margin-top:2px;">Overall score</div>
     <div style="font-size:12px;color:#6B7280;margin-top:6px;">${data.responded} / ${data.sent_to} responded &nbsp;·&nbsp; ${responseRate}%</div>
   </div>
