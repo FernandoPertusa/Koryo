@@ -8,6 +8,27 @@ short, native survey UI — no external links, no survey fatigue.
 sign up and create your own company, no Slack required. This is a demo instance (see
 [Self-hosting](#self-hosting) below) — don't put real company data in it.
 
+## Screenshots
+
+*Made-up company and answers.*
+
+**Results** — where to act first, plus a short summary written by the local AI model:
+
+![Results of a survey: response rate, overall score, the areas to focus on first, the strengths to protect, and an AI summary with a next step for each area](docs/images/results.png)
+
+**Answering** — in a Slack form (here in Slack's Block Kit preview) or from an email link, on any
+device:
+
+<p align="center">
+  <img src="docs/images/slack-survey.png" height="520" alt="Survey form in Slack: each question has a 1 to 10 score and a button to add a comment">
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="docs/images/email-survey.png" height="520" alt="The same survey opened from an email link on a phone, with two scores selected">
+</p>
+
+**Creating a survey** — pick questions from the bank, write your own or ask the AI for ideas:
+
+![Survey form: a title, the question bank by category with some questions switched on, and a field for custom questions with an AI Suggest button](docs/images/survey-builder.png)
+
 ---
 
 ## Features
@@ -24,7 +45,7 @@ sign up and create your own company, no Slack required. This is a demo instance 
   never saves or sends anything). Replay it any time from Settings → Product tour
 
 ### Surveys
-- **Engagement surveys** — multi-page modal with 60+ questions across 4 categories (Engagement,
+- **Engagement surveys** — multi-page modal with 40 questions across 4 categories (Engagement,
   Diversity & Inclusion, Health & Wellbeing, Transformation & Change)
 - **Polls** — single-page modal with custom questions, multiple choice or rating scale
 - **Delivery by Slack DM or email**, per user
