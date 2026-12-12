@@ -1,0 +1,35 @@
+# Optional: publish Koryo for free at https://<TS_HOSTNAME>.<tailnet>.ts.net with Tailscale Funnel.
+# Koryo joins the tailnet as a machine of its own, so its address has its own name and port 443
+# even if the host already runs Tailscale for something else.
+#
+# Setup:
+#   1. In .env:  COMPOSE_FILE=docker-compose.yml:docker-compose.funnel.yml
+#                TS_HOSTNAME=koryo      (first part of the address)
+#   2. docker compose up -d, then open the login link from:  docker logs koryo-tailscale
+#   3. In the Tailscale admin console, disable key expiry for the new machine. Otherwise the site
+#      goes offline when the key expires (180 days by default).
+#   4. Point the four URLs in .env (and the Slack app) at the new address and rebuild the app.
+#
+# Needs HTTPS certificates and the "funnel" node attribute enabled in the tailnet; both are, if
+# `tailscale funnel` has ever worked on another of its machines.
+
+services:
+  tailscale:
+    image: tailscale/tailscale:stable
+    container_name: koryo-tailscale
+    restart: unless-stopped
+    environment:
+      TS_HOSTNAME: ${TS_HOSTNAME:-koryo}
+      # Keeps the machine's identity and certificate across restarts and upgrades
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_AUTH_ONCE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - koryo_tailscale:/var/lib/tailscale
+      - ./funnel:/config:ro
+    depends_on:
+      - edge
+    networks: [koryo]
+
+volumes:
+  koryo_tailscale:

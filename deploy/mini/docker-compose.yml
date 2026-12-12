@@ -79,6 +79,19 @@ services:
       - server
     networks: [koryo]
 
+  # Single entry point for whatever publishes Koryo (docker-compose.funnel.yml or
+  # docker-compose.tunnel.yml): routes by path to the frontend, the backend and Umami's tracker
+  edge:
+    image: nginx:alpine
+    container_name: koryo-edge
+    restart: unless-stopped
+    volumes:
+      - ./edge.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - server
+      - app
+    networks: [koryo]
+
 networks:
   koryo:
     name: koryo-net

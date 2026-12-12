@@ -5,7 +5,7 @@
 # The tunnel is "remotely managed": create it in the Cloudflare dashboard (Networking → Tunnels)
 # and give it ONE published application route:
 #   <your domain>, no path  →  Service URL  http://koryo-edge:80
-# koryo-edge (tunnel-edge.conf) sends /api to the backend and everything else to the frontend.
+# koryo-edge (edge.conf) sends /api to the backend and everything else to the frontend.
 #
 # Enable it by adding to .env (docker compose reads COMPOSE_FILE from there, so the usual
 # `docker compose up -d` picks it up):
@@ -13,17 +13,6 @@
 #   CLOUDFLARE_TUNNEL_TOKEN=<the token from the tunnel's install command, starts with eyJ>
 
 services:
-  edge:
-    image: nginx:alpine
-    container_name: koryo-edge
-    restart: unless-stopped
-    volumes:
-      - ./tunnel-edge.conf:/etc/nginx/conf.d/default.conf:ro
-    depends_on:
-      - server
-      - app
-    networks: [koryo]
-
   cloudflared:
     image: cloudflare/cloudflared:latest
     container_name: koryo-cloudflared
