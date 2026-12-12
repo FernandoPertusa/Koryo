@@ -2,6 +2,12 @@
 
 Short log of decisions and why. Newest first.
 
+## 2026-12-12 — README screenshots come from a throwaway copy
+
+They show a made-up company in a temporary local copy, not the demo. Why: the demo stays empty and
+no real name or answer gets published. The AI summary in them was written by the demo's own model,
+and the Slack form is Koryo's own blocks shown in Slack's Block Kit Builder.
+
 ## 2026-12-12 — Errors, password links and Excel files on a public instance
 
 - A 500 answers with one generic message and the real error goes to the log, with its route. Errors
