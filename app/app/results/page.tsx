@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
 import api, { streamAI, StreamError, type AISummary } from '../lib/api';
+import { overallScore, roundScore } from '../lib/scores';
 import { useAuth } from '../context/AuthContext';
 import { useTourAction } from '../components/Tour';
 import { InsightsPanel, AISummaryCard, type Insights } from '../components/ResultsInsights';
@@ -127,16 +128,8 @@ export default function ResultsPage() {
     eligible.forEach((s: any, i: number) => {
       const r = results[i];
       if (!r || r.data.responses.length === 0) return;
-      const allScores: number[] = [];
-      r.data.responses.forEach((resp: any) => {
-        Object.entries(resp.answers).forEach(([key, v]) => {
-          if (!key.startsWith('answer_')) return;
-          const n = Number(v);
-          if (!isNaN(n) && n > 0) allScores.push(n);
-        });
-      });
-      if (allScores.length === 0) return;
-      const globalAvg = allScores.reduce((a, b) => a + b, 0) / allScores.length;
+      const globalAvg = overallScore(r.data.questions, r.data.responses);
+      if (globalAvg === null) return;
       scores[s.id] = globalAvg;
 
       const catMap: Record<string, number[]> = {};
@@ -155,7 +148,7 @@ export default function ResultsPage() {
       });
       const categoryScores: Record<string, number> = {};
       Object.entries(catMap).forEach(([cat, sc]) => {
-        categoryScores[cat] = sc.reduce((a, b) => a + b, 0) / sc.length;
+        categoryScores[cat] = roundScore(sc.reduce((a, b) => a + b, 0) / sc.length);
       });
 
       const npsIdx = detectNpsQuestion(r.data.questions);
@@ -428,9 +421,7 @@ export default function ResultsPage() {
 
   const structure = buildStructure();
   const responseRate = data ? Math.round((data.responded / Math.max(data.sent_to, 1)) * 100) : 0;
-  const globalScore = Object.keys(structure).length > 0
-    ? avg(Object.values(structure).map(subs => avg(Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores)))))
-    : null;
+  const globalScore = data ? overallScore(data.questions, data.responses) : null;
   const sortedCategories = Object.entries(structure).sort(([, subsA], [, subsB]) => {
     const scoreA = avg(Object.values(subsA).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores)));
     const scoreB = avg(Object.values(subsB).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores)));
@@ -531,15 +522,7 @@ export default function ResultsPage() {
     if (!selectedSurvey || !data) return;
     const structure = buildStructure();
 
-    const allScores: number[] = [];
-    data.responses.forEach((r: any) => {
-      Object.entries(r.answers).forEach(([key, v]) => {
-        if (!key.startsWith('answer_')) return;
-        const n = Number(v);
-        if (!isNaN(n) && n > 0) allScores.push(n);
-      });
-    });
-    const overallScore = allScores.length > 0 ? allScores.reduce((a: number, b: number) => a + b, 0) / allScores.length : 0;
+    const overall = overallScore(data.questions, data.responses) ?? 0;
     const responseRate = data.sent_to > 0 ? Math.round((data.responded / data.sent_to) * 100) : 0;
     const sc = (s: number) => s >= 8 ? '#065F46' : s >= 5 ? '#92400E' : '#991B1B';
     const sbg = (s: number) => s >= 8 ? '#D1FAE5' : s >= 5 ? '#FEF3C7' : '#FEE2E2';
@@ -547,12 +530,12 @@ export default function ResultsPage() {
     const categoriesHtml = Object.entries(structure).map(([cat, subs]: [string, any]) => {
       const catScores: number[] = [];
       Object.values(subs).forEach((s: any) => s.questions.forEach((q: any) => catScores.push(...q.scores)));
-      const catAvg = catScores.reduce((a: number, b: number) => a + b, 0) / catScores.length;
+      const catAvg = roundScore(avg(catScores));
 
       const subsHtml = Object.entries(subs).map(([sub, { questions }]: [string, any]) =>
         `<tr><td colspan="2" style="padding:6px 14px 2px;font-size:11px;font-weight:600;color:#9CA3AF;text-transform:uppercase;letter-spacing:.06em;">${sub}</td></tr>` +
         questions.map((q: any) => {
-          const qAvg = q.scores.reduce((a: number, b: number) => a + b, 0) / q.scores.length;
+          const qAvg = roundScore(avg(q.scores));
           const commentsHtml = q.comments?.length ? q.comments.map((c: string) =>
             `<div style="margin:2px 0 0 14px;font-size:11px;color:#6B7280;font-style:italic;">💬 "${c}"</div>`
           ).join('') : '';
@@ -591,7 +574,7 @@ export default function ResultsPage() {
     <p style="color:#6B7280;font-size:13px;">${sentDate}</p>
   </div>
   <div style="text-align:right;">
-    <div style="font-size:36px;font-weight:700;color:${sc(overallScore)};">${overallScore.toFixed(1)}</div>
+    <div style="font-size:36px;font-weight:700;color:${sc(overall)};">${overall.toFixed(1)}</div>
     <div style="font-size:12px;color:#6B7280;margin-top:2px;">Overall score</div>
     <div style="font-size:12px;color:#6B7280;margin-top:6px;">${data.responded} / ${data.sent_to} responded &nbsp;·&nbsp; ${responseRate}%</div>
   </div>
@@ -1051,7 +1034,7 @@ ${categoriesHtml}
                             <div style={{ height: '300px', position: 'relative' }}><canvas ref={radarRef} /></div>
                             <div className="mt-4 grid grid-cols-2 gap-2">
                               {sortedCategories.map(([cat, subs]) => {
-                                const catAvg = avg(Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores)));
+                                const catAvg = roundScore(avg(Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores))));
                                 return (
                                   <div key={cat} className="flex items-center justify-between px-3 py-2 rounded-lg" style={{ background: '#F9FAFB' }}>
                                     <span className="text-xs text-gray-600 truncate mr-2">{cat}</span>
@@ -1074,7 +1057,7 @@ ${categoriesHtml}
                             )}
                             {sortedCategories.map(([cat, subs], catIdx) => {
                               const catScores = Object.values(subs).flatMap((s: any) => s.questions.flatMap((q: any) => q.scores));
-                              const catAvg = avg(catScores);
+                              const catAvg = roundScore(avg(catScores));
                               const isOpen = openCategories[cat];
                               const totalQuestions = Object.values(subs).reduce((acc: number, s: any) => acc + s.questions.length, 0);
                               return (
@@ -1093,7 +1076,7 @@ ${categoriesHtml}
                                   {isOpen && (
                                     <div className="border-t">
                                       {Object.entries(subs).map(([sub, { questions }]: any) => {
-                                        const subAvg = avg(questions.flatMap((q: any) => q.scores));
+                                        const subAvg = roundScore(avg(questions.flatMap((q: any) => q.scores)));
                                         return (
                                           <div key={sub} className="border-b last:border-0">
                                             <div className="flex items-center justify-between px-5 py-3 bg-gray-50">
@@ -1104,7 +1087,7 @@ ${categoriesHtml}
                                               </div>
                                             </div>
                                             {questions.map((q: any, qi: number) => {
-                                              const qAvg = avg(q.scores);
+                                              const qAvg = roundScore(avg(q.scores));
                                               return (
                                                 <div key={qi} className="px-6 py-2.5 hover:bg-blue-50 border-t border-gray-100" style={{ borderLeft: q.isLowest ? '3px solid #EF4444' : '3px solid transparent' }}>
   <div className="flex items-center justify-between">

@@ -15,8 +15,8 @@ listed here until a fix lands; each fix PR removes its own lines.
   old email if Slack later changes their email; login only refuses the current address.
 - Any end user who runs the public "Add to Slack" install again is promoted to `hr_admin` and
   emailed a setup link (when their Slack workspace lets members install apps).
-- The big "Overall score" on Results averages the categories, while the survey list, the timeline,
-  the insights and the PDF average every answer, so one survey can show 7.4 and 7.5 at once.
+- The public submit endpoint for email surveys (`/api/survey/token/:token/submit`) stores whatever
+  `answers` it gets. A valid link sending `null` can leave Results unable to open that survey.
 - The AI summary's headline can say an area "dips" because its score is low even when it went up
   since the last survey (3 of 7 runs on the same sample survey). The figures next to it are right.
 
@@ -35,7 +35,7 @@ listed here until a fix lands; each fix PR removes its own lines.
   copy (encrypted) would cover fire or theft.
 - A failed backup only shows in `journalctl -u koryo-backup.service` on the mini or in
   `~/Library/Logs/koryo-pull-backups.log` on the Mac; nothing alerts.
-- ESLint reports 129 errors, 90 of them `no-explicit-any`; Next 16.5.1 added stricter React rules.
+- ESLint reports 125 errors, 86 of them `no-explicit-any`; Next 16.5.1 added stricter React rules.
   CI shows lint without blocking on it.
 
 ## Architecture

@@ -2,6 +2,12 @@
 
 Short log of decisions and why. Newest first.
 
+## 2026-12-12 — The overall score is the average of every answer
+
+The big number on Results averaged the categories instead, so a category with one question weighed
+as much as one with ten. The page now has a single function for it (`app/app/lib/scores.ts`), with
+the server's rounding. Why this rule: the list, the timeline, the PDF and the insights already used it.
+
 ## 2026-12-12 — README screenshots come from a throwaway copy
 
 They show a made-up company in a temporary local copy, not the demo. Why: the demo stays empty and
