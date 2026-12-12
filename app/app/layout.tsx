@@ -1,12 +1,9 @@
 import type { Metadata } from "next";
 import { Sora } from "next/font/google";
-import Script from "next/script";
 import "./globals.css";
 import { AuthProvider } from "./context/AuthContext";
 import AuthShell from "./components/AuthShell";
-
-const umamiScriptUrl = process.env.NEXT_PUBLIC_UMAMI_SCRIPT_URL;
-const umamiWebsiteId = process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID;
+import Analytics from "./components/Analytics";
 
 const sora = Sora({
   variable: "--font-sora",
@@ -32,13 +29,7 @@ export default function RootLayout({
         <AuthProvider>
           <AuthShell>{children}</AuthShell>
         </AuthProvider>
-        {umamiScriptUrl && umamiWebsiteId && (
-          <Script
-            defer
-            src={umamiScriptUrl}
-            data-website-id={umamiWebsiteId}
-          />
-        )}
+        <Analytics />
       </body>
     </html>
   );

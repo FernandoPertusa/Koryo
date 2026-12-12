@@ -1,0 +1,26 @@
+# Optional: publish Koryo at your own domain through a Cloudflare Tunnel. cloudflared opens an
+# outbound connection to Cloudflare, so the host needs no open ports, no router port-forward and
+# no fixed IP, and Cloudflare serves the certificate. The Tailscale URL keeps working alongside it.
+#
+# The tunnel is "remotely managed": create it in the Cloudflare dashboard (Networking → Tunnels)
+# and give it ONE published application route:
+#   <your domain>, no path  →  Service URL  http://koryo-edge:80
+# koryo-edge (edge.conf) sends /api to the backend and everything else to the frontend.
+#
+# Enable it by adding to .env (docker compose reads COMPOSE_FILE from there, so the usual
+# `docker compose up -d` picks it up):
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.tunnel.yml
+#   CLOUDFLARE_TUNNEL_TOKEN=<the token from the tunnel's install command, starts with eyJ>
+
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: koryo-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      # Read by `tunnel run`; keeps the token out of the container's command line
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in .env}
+    depends_on:
+      - edge
+    networks: [koryo]

@@ -4,7 +4,7 @@ Koryo is an employee engagement platform for small teams. HR admins create and s
 surveys from a web dashboard; employees receive them as Slack DMs (or email) and respond using a
 short, native survey UI — no external links, no survey fatigue.
 
-**Try the self-hosted demo:** [claudia-bot.tail2b4d3d.ts.net:10000](https://claudia-bot.tail2b4d3d.ts.net:10000) —
+**Try the self-hosted demo:** [koryo.tail2b4d3d.ts.net](https://koryo.tail2b4d3d.ts.net) —
 sign up and create your own company, no Slack required. This is a demo instance (see
 [Self-hosting](#self-hosting) below) — don't put real company data in it.
 
@@ -117,6 +117,17 @@ The supported way to run your own instance is the Docker Compose stack in
 one machine. See that README for setup, environment variables, and how to expose it beyond
 `localhost` (including a public URL via Tailscale Funnel, which is how the demo above is served).
 
+The demo uses `deploy/mini/docker-compose.funnel.yml`: Koryo joins the tailnet as a machine of its
+own, so its free address is `https://<TS_HOSTNAME>.<tailnet>.ts.net`, without a port and without the
+host's name. Setup steps are at the top of that file.
+
+To serve it at your own domain instead, `deploy/mini/docker-compose.tunnel.yml` adds a
+Cloudflare Tunnel (`cloudflared`): the host needs no open ports, router port-forward or fixed IP,
+and Cloudflare serves the certificate. The domain must be on Cloudflare, and the tunnel needs a
+single route to `http://koryo-edge:80`: a small nginx in the stack (`edge.conf`) sends
+`/api` to the backend and everything else to the frontend. Setup steps are at the top of that
+compose file; enable it from `.env` (see the commented block in `.env.example`).
+
 Quick version:
 
 ```bash
@@ -226,6 +237,17 @@ Open [http://localhost:3000](http://localhost:3000)
 
 ---
 
+## Slack app setup
+
+In your app at [api.slack.com/apps](https://api.slack.com/apps), with your public address in place
+of `https://your-host`:
+
+- **OAuth & Permissions → Redirect URLs:** `https://your-host/api/slack/oauth/callback`
+- **Interactivity & Shortcuts → Request URL:** `https://your-host/api/slack/events`. Slack checks
+  that it answers when you save.
+- **Manage Distribution → Activate Public Distribution**, to let other companies install it. This
+  doesn't list the app in the Slack Marketplace and needs no review by Slack.
+
 ## Slack App scopes
 
 | Scope | Purpose |
@@ -233,8 +255,8 @@ Open [http://localhost:3000](http://localhost:3000)
 | `chat:write` | Send survey DMs |
 | `users:read` | Import workspace members |
 | `users:read.email` | Sync member emails |
-| `im:history` | Read DM survey responses |
-| `mpim:history` | Read group-DM survey responses |
+
+Answers arrive as button and modal interactions, so no scope that reads messages is needed.
 
 ---
 

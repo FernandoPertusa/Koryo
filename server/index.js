@@ -299,7 +299,8 @@ receiver.app.use((req, res, next) => {
   next();
 });
 
-receiver.app.get('/health', (req, res) => {
+// Also under /api, for proxies that keep the prefix (koryo-edge)
+receiver.app.get(['/health', '/api/health'], (req, res) => {
   res.json({ status: 'ok' });
 });
 
@@ -816,13 +817,12 @@ receiver.app.get('/api/slack/oauth/callback', async (req, res) => {
   }
 });
 
+// Survey answers arrive as button and modal interactions, so Koryo needs no scope that reads messages
+const SLACK_SCOPES = 'chat:write,users:read,users:read.email';
+
 // "Add to Slack" install URL helper
 receiver.app.get('/api/slack/install-url', (req, res) => {
-  const scopes = [
-    'chat:write', 'users:read', 'users:read.email',
-    'im:history', 'mpim:history',
-  ].join(',');
-  const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${scopes}&redirect_uri=${encodeURIComponent(`${process.env.APP_URL}/api/slack/oauth/callback`)}`;
+  const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${SLACK_SCOPES}&redirect_uri=${encodeURIComponent(`${process.env.APP_URL}/api/slack/oauth/callback`)}`;
   res.json({ url });
 });
 
@@ -834,11 +834,7 @@ receiver.app.get('/api/slack/attach-url', requireAuth, requireRole('hr_admin'), 
     JWT_SECRET,
     { expiresIn: '10m' }
   );
-  const scopes = [
-    'chat:write', 'users:read', 'users:read.email',
-    'im:history', 'mpim:history',
-  ].join(',');
-  const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${scopes}&redirect_uri=${encodeURIComponent(`${process.env.APP_URL}/api/slack/oauth/callback`)}&state=${encodeURIComponent(state)}`;
+  const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${SLACK_SCOPES}&redirect_uri=${encodeURIComponent(`${process.env.APP_URL}/api/slack/oauth/callback`)}&state=${encodeURIComponent(state)}`;
   res.json({ url });
 });
 

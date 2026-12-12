@@ -43,6 +43,19 @@ describe('Slack flows', { skip: SKIP }, () => {
     view: { id: 'V_TEST', type: 'modal', private_metadata: '', ...view },
   });
 
+  it('asks Slack only for the scopes it uses, none of which read messages', async () => {
+    const { status, body } = await server.request('GET', '/api/slack/install-url');
+    assert.equal(status, 200);
+    const url = new URL(body.url);
+    assert.deepEqual(url.searchParams.get('scope').split(','), ['chat:write', 'users:read', 'users:read.email']);
+    assert.equal(url.searchParams.get('redirect_uri'), 'http://localhost:3000/api/slack/oauth/callback');
+  });
+
+  it('answers health checks with and without the /api prefix', async () => {
+    assert.equal((await server.request('GET', '/health')).status, 200);
+    assert.equal((await server.request('GET', '/api/health')).status, 200);
+  });
+
   it('installs from the Slack redirect under /api without giving the installer a password', async () => {
     const res = await fetch(`${server.url}/api/slack/oauth/callback?code=test-code`, { redirect: 'manual' });
     assert.equal(res.status, 302);

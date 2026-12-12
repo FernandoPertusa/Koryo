@@ -2,6 +2,21 @@
 
 Short log of decisions and why. Newest first.
 
+## 2026-12-12 — Public address: Koryo as its own Tailscale machine
+
+The demo is published at `https://koryo.tail2b4d3d.ts.net` by a Tailscale container with Funnel,
+instead of a port on the host's own Tailscale name. Why: the domain at axon-apps.com depends on
+someone else, and the host's name belongs to another project. It is free and leaves the host's
+Tailscale alone. Both this and the Cloudflare Tunnel go through `koryo-edge`, so moving to a domain
+later only changes the address in `.env` and in the Slack app.
+
+## 2026-12-12 — Analytics on the same address, without survey pages
+
+Umami's tracker is served under `/stats` on Koryo's address. It used to load from a private
+Tailscale address, so only devices on the tailnet were counted. The dashboard stays private. Survey
+pages are never recorded, because their address is the recipient's personal code and answers are
+promised to be anonymous; other pages keep only `utm_*` parameters.
+
 ## 2026-12-11 — Nightly pg_dumpall from a systemd timer
 
 Backups are a `pg_dumpall` of the Postgres container, run by a systemd timer on the host. Each
