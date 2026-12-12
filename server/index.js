@@ -232,6 +232,21 @@ function requireSuperAdmin(req, res, next) {
 const { App, ExpressReceiver } = require('@slack/bolt');
 const pool = require('./db');
 
+// Where emails and redirects point. No hosted default: links in emails carry sign-in codes
+const APP_URL = process.env.APP_URL || 'http://localhost:3000';
+
+// Password links: the email carries the code and the database only its hash, so reading the
+// database or a backup doesn't let anyone use a pending link
+const hashResetCode = code => crypto.createHash('sha256').update(String(code)).digest('hex');
+async function createPasswordLink(userId, hours) {
+  const code = crypto.randomBytes(32).toString('hex');
+  await pool.query(
+    'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
+    [hashResetCode(code), userId, new Date(Date.now() + hours * 60 * 60 * 1000)]
+  );
+  return `${APP_URL}/reset-password?token=${code}`;
+}
+
 // Slack posts events and interactivity to /api/slack/events when the API shares a host with the
 // frontend under /api (the tunnel's nginx edge keeps that prefix; Tailscale Funnel strips it).
 const receiver = new ExpressReceiver({
@@ -281,6 +296,12 @@ const resetPasswordRateLimit = rateLimit({ windowMs: 15 * 60_000, max: 20 });
 
 receiver.app.use(require('express').json());
 
+// Logs the real error and answers with a generic one: messages can carry SQL, hosts or emails
+function serverError(res, error) {
+  console.error(`${res.req.method} ${res.req.route?.path || res.req.path} failed:`, error);
+  res.status(500).json({ error: 'Something went wrong on our side. Please try again.' });
+}
+
 receiver.app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', process.env.ALLOWED_ORIGIN || '*');
   res.header('Access-Control-Allow-Headers', 'Content-Type, ngrok-skip-browser-warning, Authorization');
@@ -315,7 +336,7 @@ receiver.app.get('/api/workspace/info', async (req, res) => {
     if (!result.rows[0]) return res.status(404).json({ error: 'Workspace not found' });
     res.json({ team_name: result.rows[0].team_name });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    serverError(res, e);
   }
 });
 
@@ -339,7 +360,7 @@ receiver.app.post('/api/auth/lookup-email', lookupEmailRateLimit, async (req, re
     const workspaces = workspaceIds.map(id => ({ id, name: masterMap.get(id) || id }));
     res.json({ workspaces });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    serverError(res, e);
   }
 });
 
@@ -371,8 +392,7 @@ receiver.app.post('/api/auth/login', loginRateLimit, async (req, res) => {
     }
     res.status(401).json({ error: 'Invalid credentials' });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -384,7 +404,7 @@ receiver.app.get('/api/auth/me', requireAuth, async (req, res) => {
     // Only the session's own claim counts: an old token without it is not a super admin session
     res.json({ user: publicUser(result.rows[0], req.superAdminId ?? null) });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -405,7 +425,7 @@ receiver.app.put('/api/auth/password', requireAuth, async (req, res) => {
     await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, user.id]);
     res.json({ updated: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -420,14 +440,7 @@ receiver.app.post('/api/auth/forgot-password', forgotPasswordRateLimit, async (r
     // Always return success to avoid email enumeration
     if (!result.rows[0]) return res.json({ sent: true });
     const user = result.rows[0];
-    const token = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
-    await pool.query(
-      'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
-      [token, user.id, expiresAt]
-    );
-    const appUrl = process.env.APP_URL || 'https://koryo.vercel.app';
-    const resetLink = `${appUrl}/reset-password?token=${token}`;
+    const resetLink = await createPasswordLink(user.id, 24);
     await mailer.sendMail({
       from: `"Koryo" <${process.env.SMTP_USER}>`,
       to: user.email,
@@ -454,8 +467,7 @@ receiver.app.post('/api/auth/forgot-password', forgotPasswordRateLimit, async (r
     });
     res.json({ sent: true });
   } catch (error) {
-    console.error('Forgot password error:', error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -466,7 +478,7 @@ receiver.app.post('/api/auth/reset-password', resetPasswordRateLimit, async (req
     if (!token || !new_password) return res.status(400).json({ error: 'Token and new password are required' });
     const result = await pool.query(
       'SELECT * FROM password_reset_tokens WHERE token = $1 AND used = false AND expires_at > NOW()',
-      [token]
+      [hashResetCode(token)]
     );
     if (!result.rows[0]) return res.status(400).json({ error: 'Invalid or expired reset link' });
     const { user_id } = result.rows[0];
@@ -476,11 +488,11 @@ receiver.app.post('/api/auth/reset-password', resetPasswordRateLimit, async (req
     if (problem) return res.status(400).json({ error: problem });
     const hash = await bcrypt.hash(new_password, 10);
     await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, user_id]);
-    await pool.query('UPDATE password_reset_tokens SET used = true WHERE token = $1', [token]);
+    await pool.query('UPDATE password_reset_tokens SET used = true WHERE id = $1', [result.rows[0].id]);
     // Return a JWT so the client can auto-login to the correct workspace
     res.json({ reset: true, token: user ? createToken(user) : null, user: user ? publicUser(user) : null });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -520,8 +532,7 @@ receiver.app.post('/api/auth/signup', signupRateLimit, async (req, res) => {
     const user = userResult.rows[0];
     res.json({ token: createToken(user), user: publicUser(user) });
   } catch (error) {
-    console.error('Signup error:', error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -640,7 +651,7 @@ async function completeSlackOAuth({ code, state }) {
     client_id:     process.env.SLACK_CLIENT_ID,
     client_secret: process.env.SLACK_CLIENT_SECRET,
     code,
-    redirect_uri: `${process.env.APP_URL}/api/slack/oauth/callback`,
+    redirect_uri: `${APP_URL}/api/slack/oauth/callback`,
   });
 
   const slackRes = await fetch(`${SLACK_API_URL}oauth.v2.access`, {
@@ -716,14 +727,7 @@ async function completeSlackOAuth({ code, state }) {
 
         // Send setup email with 72h token so the installer can set their password
         if (email) {
-          const setupToken = crypto.randomBytes(32).toString('hex');
-          const expiresAt  = new Date(Date.now() + 72 * 60 * 60 * 1000); // 72 hours
-          await pool.query(
-            'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
-            [setupToken, userId, expiresAt]
-          );
-          const appUrl    = process.env.APP_URL || 'https://koryo.vercel.app';
-          const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
+          const setupLink = await createPasswordLink(userId, 72);
           await mailer.sendMail({
             from: `"Koryo" <${process.env.SMTP_USER}>`,
             to: email,
@@ -783,8 +787,7 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
     const { status, body } = await completeSlackOAuth(req.query);
     res.status(status).json(body);
   } catch (error) {
-    console.error('OAuth provision error:', error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -793,7 +796,7 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
 // does the same: finish the OAuth and send the browser on to the matching page.
 receiver.app.get('/api/slack/oauth/callback', async (req, res) => {
   const { code, error, state } = req.query;
-  const appUrl = process.env.APP_URL || '';
+  const appUrl = APP_URL;
   // A state means "Connect Slack" from an existing company: failures go back to the Users page
   const isAttach = !!state;
   const oauthFailed = () => res.redirect(isAttach ? `${appUrl}/users?slack_error=oauth_failed` : `${appUrl}/login?error=slack_oauth_failed`);
@@ -822,7 +825,7 @@ const SLACK_SCOPES = 'chat:write,users:read,users:read.email';
 
 // "Add to Slack" install URL helper
 receiver.app.get('/api/slack/install-url', (req, res) => {
-  const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${SLACK_SCOPES}&redirect_uri=${encodeURIComponent(`${process.env.APP_URL}/api/slack/oauth/callback`)}`;
+  const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${SLACK_SCOPES}&redirect_uri=${encodeURIComponent(`${APP_URL}/api/slack/oauth/callback`)}`;
   res.json({ url });
 });
 
@@ -834,7 +837,7 @@ receiver.app.get('/api/slack/attach-url', requireAuth, requireRole('hr_admin'), 
     JWT_SECRET,
     { expiresIn: '10m' }
   );
-  const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${SLACK_SCOPES}&redirect_uri=${encodeURIComponent(`${process.env.APP_URL}/api/slack/oauth/callback`)}&state=${encodeURIComponent(state)}`;
+  const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${SLACK_SCOPES}&redirect_uri=${encodeURIComponent(`${APP_URL}/api/slack/oauth/callback`)}&state=${encodeURIComponent(state)}`;
   res.json({ url });
 });
 
@@ -846,8 +849,7 @@ receiver.app.patch('/api/workspace/rename', requireAuth, requireRole('hr_admin')
     await masterPool.query('UPDATE workspaces SET team_name = $1 WHERE slack_team_id = $2', [team_name.trim(), req.workspaceId]);
     res.json({ team_name: team_name.trim() });
   } catch (error) {
-    console.error('workspace rename error:', error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -879,8 +881,7 @@ receiver.app.get('/api/super-admin/workspaces', requireAuth, requireSuperAdmin, 
     }));
     res.json({ workspaces: result });
   } catch (e) {
-    console.error(e);
-    res.status(500).json({ error: e.message });
+    serverError(res, e);
   }
 });
 
@@ -897,8 +898,7 @@ receiver.app.post('/api/super-admin/switch', requireAuth, requireSuperAdmin, asy
     if (!user) return res.status(404).json({ error: 'No account found in this workspace' });
     res.json({ token: createToken(user, req.superAdminId), user: publicUser(user, req.superAdminId) });
   } catch (e) {
-    console.error(e);
-    res.status(500).json({ error: e.message });
+    serverError(res, e);
   }
 });
 
@@ -941,14 +941,7 @@ receiver.app.post('/api/super-admin/workspaces', requireAuth, requireSuperAdmin,
         );
         const u = userRes.rows[0];
         if (u) {
-          const setupToken = crypto.randomBytes(32).toString('hex');
-          const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
-          await pool.query(
-            'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
-            [setupToken, u.id, expiresAt]
-          );
-          const appUrl = process.env.APP_URL || 'https://koryo.vercel.app';
-          const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
+          const setupLink = await createPasswordLink(u.id, 72);
           await mailer.sendMail({
             from: `"Koryo" <${process.env.SMTP_USER}>`,
             to: u.email,
@@ -1001,8 +994,7 @@ receiver.app.post('/api/super-admin/workspaces', requireAuth, requireSuperAdmin,
 
     res.json({ workspace: { ...workspace, user_count: 0, active_users: 0, can_switch: false } });
   } catch (e) {
-    console.error(e);
-    res.status(500).json({ error: e.message });
+    serverError(res, e);
   }
 });
 
@@ -1032,8 +1024,7 @@ receiver.app.post('/api/super-admin/create-access', requireAuth, requireSuperAdm
 
     res.json({ token: createToken(user, req.superAdminId), user: publicUser(user, req.superAdminId) });
   } catch (e) {
-    console.error(e);
-    res.status(500).json({ error: e.message });
+    serverError(res, e);
   }
 });
 
@@ -1055,8 +1046,7 @@ receiver.app.put('/api/super-admin/workspaces/:slack_team_id/plan', requireAuth,
     );
     res.json({ updated: true, ...mapped });
   } catch (e) {
-    console.error(e);
-    res.status(500).json({ error: e.message });
+    serverError(res, e);
   }
 });
 
@@ -1091,8 +1081,7 @@ receiver.app.delete('/api/super-admin/workspaces/:slack_team_id', requireAuth, r
 
     res.json({ deleted: true });
   } catch (e) {
-    console.error(e);
-    res.status(500).json({ error: e.message });
+    serverError(res, e);
   }
 });
 
@@ -1159,8 +1148,12 @@ receiver.app.get('/api/users/sync', requireAuth, requireRole('hr_admin'), async 
 
     res.json({ synced: users.length, new: newCount, deactivated: deactivatedCount });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
+    // Slack's own refusals (revoked token, missing scope…) are something the admin can act on
+    if (error.data?.error) {
+      console.error('User sync refused by Slack:', error.data.error);
+      return res.status(502).json({ error: `Slack refused the sync (${error.data.error}). Try to connect Slack again.` });
+    }
+    serverError(res, error);
   }
 });
 
@@ -1177,8 +1170,7 @@ receiver.app.get('/api/users', requireAuth, requireRole('hr_admin'), async (req,
     );
     res.json({ users: result.rows });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -1226,8 +1218,7 @@ receiver.app.get('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cre
     const result = await pool.query(query, params);
     res.json({ surveys: result.rows });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -1254,7 +1245,7 @@ receiver.app.get('/api/surveys/with-stats', requireAuth, requireRole('hr_admin',
     `, [workspaceId]);
     res.json({ surveys: result.rows });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -1269,8 +1260,7 @@ receiver.app.post('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cr
     );
     res.json({ id: result.rows[0].id });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -1334,7 +1324,7 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
   // SMTP pool a few at a time ---
   let emailsSent = 0;
   let emailWarnings = [];
-  const appUrl = process.env.APP_URL || 'https://koryo-phi.vercel.app';
+  const appUrl = APP_URL;
   const emailRecipients = [];
   for (const userId of emailUsers) {
     if (userMap[userId]?.email) emailRecipients.push(userId);
@@ -1431,8 +1421,7 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
     );
     res.json({ sent: slack + email, slack, email, warnings });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -1494,8 +1483,7 @@ receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin'
       comments: commentsByQuestion,
     });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2234,7 +2222,7 @@ receiver.app.get("/api/groups", requireAuth, requireRole('hr_admin'), async (req
     const result = await pool.query("SELECT * FROM groups WHERE workspace_id = $1 ORDER BY name", [workspaceId]);
     res.json({ groups: result.rows });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2249,7 +2237,7 @@ receiver.app.post("/api/groups", requireAuth, requireRole('hr_admin'), async (re
     );
     res.json(result.rows[0]);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2271,7 +2259,7 @@ receiver.app.delete('/api/surveys/:id', requireAuth, requireRole('hr_admin', 'po
     res.json({ deleted: true });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   } finally {
     client.release();
   }
@@ -2284,7 +2272,7 @@ receiver.app.delete("/api/groups/:id", requireAuth, requireRole('hr_admin'), asy
     await pool.query("DELETE FROM groups WHERE id = $1 AND workspace_id = $2", [req.params.id, workspaceId]);
     res.json({ deleted: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2300,7 +2288,7 @@ receiver.app.put('/api/users/:id', requireAuth, requireRole('hr_admin'), async (
     );
     res.json({ updated: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2336,7 +2324,7 @@ receiver.app.put('/api/users/:id/app-role', requireAuth, requireRole('hr_admin')
 
     res.json({ updated: true, needsSetup: needsSetup ?? null });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2359,15 +2347,7 @@ receiver.app.post('/api/users/:id/send-setup-email', requireAuth, requireRole('h
     // Invalidate any previous unused tokens for this user
     await pool.query('UPDATE password_reset_tokens SET used = true WHERE user_id = $1 AND used = false', [u.id]);
 
-    const setupToken = crypto.randomBytes(32).toString('hex');
-    const expiresAt  = new Date(Date.now() + 72 * 60 * 60 * 1000);
-    await pool.query(
-      'INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)',
-      [setupToken, u.id, expiresAt]
-    );
-
-    const appUrl    = process.env.APP_URL || 'https://koryo.vercel.app';
-    const setupLink = `${appUrl}/reset-password?token=${setupToken}`;
+    const setupLink = await createPasswordLink(u.id, 72);
     const roleLabel = u.app_role === 'hr_admin' ? 'HR Admin' : 'Polls Creator';
 
     await mailer.sendMail({
@@ -2417,8 +2397,7 @@ receiver.app.post('/api/users/:id/send-setup-email', requireAuth, requireRole('h
     console.log(`Setup email sent to ${u.email} (${u.id})`);
     res.json({ sent: true });
   } catch (error) {
-    console.error('send-setup-email error:', error.message);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2431,7 +2410,7 @@ receiver.app.put('/api/users/:id/survey-channel', requireAuth, requireRole('hr_a
     await pool.query('UPDATE users SET survey_channel = $1 WHERE id = $2 AND workspace_id = $3', [survey_channel, req.params.id, workspaceId]);
     res.json({ updated: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2457,7 +2436,7 @@ receiver.app.delete('/api/users/:id', requireAuth, requireRole('hr_admin'), asyn
     res.json({ deleted: true });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   } finally {
     client.release();
   }
@@ -2473,7 +2452,7 @@ receiver.app.get('/api/preferences/:key', requireAuth, async (req, res) => {
     );
     res.json({ value: result.rows[0]?.value ?? null });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2490,7 +2469,7 @@ receiver.app.put('/api/preferences/:key', requireAuth, async (req, res) => {
     );
     res.json({ saved: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2504,7 +2483,7 @@ receiver.app.get('/api/custom-fields', requireAuth, requireRole('hr_admin'), asy
     );
     res.json({ fields: result.rows });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2530,7 +2509,7 @@ receiver.app.post('/api/custom-fields', requireAuth, requireRole('hr_admin'), as
     );
     res.json({ field: result.rows[0] });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2542,7 +2521,7 @@ receiver.app.delete('/api/custom-fields/:id', requireAuth, requireRole('hr_admin
     );
     res.json({ deleted: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2588,8 +2567,7 @@ receiver.app.get('/api/users/template', requireAuth, requireRole('hr_admin'), as
     res.setHeader('Content-Disposition', 'attachment; filename="koryo_users_template.xlsx"');
     res.send(buf);
   } catch (error) {
-    console.error('Template error:', error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2611,7 +2589,7 @@ receiver.app.post('/api/users', requireAuth, requireRole('hr_admin'), async (req
     );
     res.json({ user: result.rows[0] });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2624,9 +2602,14 @@ receiver.app.post('/api/users/import', requireAuth, requireRole('hr_admin'), upl
       'SELECT * FROM custom_fields WHERE workspace_id = $1 ORDER BY created_at ASC', [workspaceId]
     )).rows;
 
-    const wb = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true });
-    const ws = wb.Sheets[wb.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
+    let rows;
+    try {
+      const wb = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true });
+      rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+    } catch (error) {
+      console.error('Import: unreadable file:', error.message);
+      return res.status(400).json({ error: 'The file could not be read. Upload an Excel file (.xlsx or .xls).' });
+    }
 
     if (!rows.length) return res.status(400).json({ error: 'File is empty' });
 
@@ -2705,8 +2688,7 @@ receiver.app.post('/api/users/import', requireAuth, requireRole('hr_admin'), upl
 
     res.json({ created, updated, skipped, errors });
   } catch (error) {
-    console.error('Import error:', error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2721,7 +2703,7 @@ receiver.app.put('/api/groups/:id', requireAuth, requireRole('hr_admin'), async 
     );
     res.json(result.rows[0]);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2735,7 +2717,7 @@ receiver.app.get('/api/surveys/:id/sends', requireAuth, requireRole('hr_admin', 
     );
     res.json({ sends: result.rows });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2761,8 +2743,7 @@ receiver.app.get('/api/workspace/trial', requireAuth, async (req, res) => {
     const hasSlack = !!(ws.bot_token && ws.bot_token.length > 0);
     res.json({ plan: ws.plan || 'trial', planTier, daysLeft, expired, hasSlack, teamName: ws.team_name || null });
   } catch (error) {
-    console.error('workspace/trial error:', error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2796,7 +2777,7 @@ receiver.app.post('/api/stripe/checkout', requireAuth, requireRole('hr_admin'), 
       );
     }
 
-    const appUrl = process.env.APP_URL || 'https://koryo.vercel.app';
+    const appUrl = APP_URL;
     const session = await stripe.checkout.sessions.create({
       customer: customerId,
       payment_method_types: ['card'],
@@ -2809,8 +2790,7 @@ receiver.app.post('/api/stripe/checkout', requireAuth, requireRole('hr_admin'), 
 
     res.json({ url: session.url });
   } catch (error) {
-    console.error('stripe/checkout error:', error.message);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2843,8 +2823,7 @@ receiver.app.get('/api/stripe/verify', requireAuth, requireRole('hr_admin'), asy
 
     res.json({ plan: 'active', planTier: tier });
   } catch (error) {
-    console.error('stripe/verify error:', error.message);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2859,7 +2838,7 @@ receiver.app.post('/api/stripe/portal', requireAuth, requireRole('hr_admin'), as
     const customerId = wsResult.rows[0]?.stripe_customer_id;
     if (!customerId) return res.status(400).json({ error: 'No billing account found. Please upgrade first.' });
 
-    const appUrl = process.env.APP_URL || 'https://koryo.vercel.app';
+    const appUrl = APP_URL;
     const session = await stripe.billingPortal.sessions.create({
       customer: customerId,
       return_url: `${appUrl}/settings`,
@@ -2867,8 +2846,7 @@ receiver.app.post('/api/stripe/portal', requireAuth, requireRole('hr_admin'), as
 
     res.json({ url: session.url });
   } catch (error) {
-    console.error('stripe/portal error:', error.message);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -2969,8 +2947,7 @@ Respond ONLY with valid JSON, no markdown, no explanation:
       }
       return res.json({ questions: (result.questions || []).map(toQuestion).filter(q => q.text) });
     } catch (error) {
-      console.error('suggest-questions error:', error);
-      return res.status(500).json({ error: error.message });
+      return serverError(res, error);
     }
   }
 
@@ -3037,8 +3014,7 @@ receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_cr
       return res.json({ summary, insights: rest });
     } catch (error) {
       if (error.name === 'AbortError') return;
-      console.error('AI analysis error:', error);
-      return res.status(500).json({ error: error.message });
+      return serverError(res, error);
     }
   }
 
@@ -3100,8 +3076,7 @@ Respond ONLY with valid JSON, no markdown, no explanation:
     }
     res.json(normalizeClassification(result.category, result.subcategory));
   } catch (error) {
-    console.error('Categorize error:', error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -3124,8 +3099,7 @@ receiver.app.post('/api/ai-gateway/generate', aiGatewayRateLimit, async (req, re
     });
     res.json({ response });
   } catch (error) {
-    console.error('AI gateway error:', error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -3142,7 +3116,7 @@ receiver.app.post('/api/surveys/:id/clone', requireAuth, requireRole('hr_admin',
     );
     res.json({ survey: clone.rows[0] });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 // Shared function: processes all expired deadlines, deletes Slack messages for non-responders.
@@ -3196,7 +3170,7 @@ receiver.app.post('/api/surveys/process-deadlines', requireAuth, requireRole('hr
     const result = await processExpiredDeadlines();
     res.json(result);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -3210,7 +3184,7 @@ receiver.app.delete('/api/surveys/:id/schedule', requireAuth, requireRole('hr_ad
     );
     res.json({ cancelled: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -3231,7 +3205,7 @@ receiver.app.post('/api/surveys/:id/schedule', requireAuth, requireRole('hr_admi
     if (result.rowCount === 0) return res.status(404).json({ error: 'Survey not found' });
     res.json({ scheduled: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -3376,9 +3350,15 @@ receiver.app.post('/api/surveys/:id/remind', requireAuth, requireRole('hr_admin'
     });
     res.json({ reminded: sent.filter(Boolean).length });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
+// Survey links carry a UUID; anything else can't be one of ours
+receiver.app.param('token', (req, res, next, token) => {
+  if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(token)) return next();
+  res.status(404).json({ error: 'Invalid link' });
+});
+
 // Public: get survey data for email token (no auth required)
 receiver.app.get('/api/survey/token/:token', async (req, res) => {
   try {
@@ -3405,8 +3385,7 @@ receiver.app.get('/api/survey/token/:token', async (req, res) => {
 
     res.json({ survey: { id: survey.id, title: survey.title, questions: survey.questions, survey_type: survey.survey_type }, deadline, partial_answers: partialAnswers });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -3427,8 +3406,7 @@ receiver.app.put('/api/survey/token/:token/partial', async (req, res) => {
     );
     res.json({ saved: true });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -3475,8 +3453,7 @@ receiver.app.post('/api/survey/token/:token/submit', async (req, res) => {
 
     res.json({ submitted: true });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
 });
 
@@ -3530,8 +3507,17 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
 
     res.json({ closed: true, closedSends: toClose.rows.length, deletedMessages: deleted });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    serverError(res, error);
   }
+});
+
+// Errors raised before a route runs (body parsing, uploads) or that it didn't catch
+receiver.app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  if (error.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'The file is too big (5 MB at most)' });
+  const status = error.status || error.statusCode;
+  if (error.name === 'MulterError' || (status >= 400 && status < 500)) return res.status(status || 400).json({ error: 'Invalid request' });
+  serverError(res, error);
 });
 
 (async () => {
@@ -3742,6 +3728,10 @@ receiver.app.post('/api/surveys/:id/close', requireAuth, requireRole('hr_admin',
     await runOnce('2026-12-complete-slack-poll-answers', `
       UPDATE responses r SET completed = true FROM surveys s
       WHERE s.id = r.survey_id AND s.survey_type = 'polls' AND NOT r.completed AND r.workspace_id IS NOT NULL
+    `);
+    // Password codes used to be stored as they were emailed; links already sent keep working
+    await runOnce('2026-12-hash-reset-tokens', `
+      UPDATE password_reset_tokens SET token = encode(sha256(convert_to(token, 'UTF8')), 'hex')
     `);
     // Slackbot rows from before the users sync filtered it out
     await runOnce('2026-12-remove-slackbot', `DELETE FROM users WHERE LOWER(name) = 'slackbot' OR id = 'USLACKBOT'`);

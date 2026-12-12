@@ -144,4 +144,13 @@ describe('Slack flows', { skip: SKIP }, () => {
     assert.deepEqual(rows.map(r => r.id), ['U_A', 'U_B', 'U_INSTALLER']);
     assert.ok(rows.every(r => r.password_hash === null));
   });
+
+  it('says what to do when Slack rejects the sync', async () => {
+    slack.fail('users.list', 'token_revoked');
+    const res = await server.request('GET', '/api/users/sync', { token: adminToken });
+    slack.fail('users.list', null);
+    assert.equal(res.status, 502);
+    assert.match(res.body.error, /connect Slack again/i);
+    assert.match(res.body.error, /token_revoked/);
+  });
 });
