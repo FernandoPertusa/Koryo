@@ -70,6 +70,15 @@ describe('password reset links', { skip: SKIP }, () => {
     assert.equal(login.status, 200);
   });
 
+  it('tells the admin when the mail server rejects an address', async () => {
+    const { token } = await signup(server);
+    const created = await server.request('POST', '/api/users', { token, body: { email: 'rejected@example.test', app_role: 'hr_admin' } });
+    assert.equal(created.status, 200);
+    const res = await server.request('POST', `/api/users/${created.body.user.id}/send-setup-email`, { token });
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /rejected this email address/);
+  });
+
   it('keeps links sent before the change working', async () => {
     const { user } = await signup(server);
     const code = crypto.randomBytes(32).toString('hex');
@@ -118,13 +127,23 @@ describe('user import', { skip: SKIP }, () => {
     assert.deepEqual(rows, [{ name: 'Nora New', role: 'Designer', app_role: 'end_user', join_date: '2026-03-09' }]);
   });
 
+  it('imports the rest when a row has a mistyped date', async () => {
+    const res = await upload(workbook([
+      { Name: 'Typo', Email: 'typo@example.test', 'Start Date': '12/31/20260' },
+      { Name: 'Fine', Email: 'fine@example.test', 'Start Date': '2026-01-02' },
+    ]));
+    assert.equal(res.status, 200);
+    assert.equal(res.body.created, 2);
+    assert.deepEqual(res.body.errors, ['typo@example.test: start date not understood, left out']);
+  });
+
   it('re-imports its own template without changes', async () => {
     const res = await fetch(`${server.url}/api/users/template`, { headers: { Authorization: `Bearer ${admin.token}` } });
     assert.equal(res.status, 200);
     const again = await upload(Buffer.from(await res.arrayBuffer()));
     assert.equal(again.status, 200);
     assert.equal(again.body.created, 0);
-    assert.equal(again.body.updated, 2);
+    assert.equal(again.body.updated, 4);
   });
 
   it('explains a file it cannot read and one that is too big', async () => {

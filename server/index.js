@@ -2397,6 +2397,10 @@ receiver.app.post('/api/users/:id/send-setup-email', requireAuth, requireRole('h
     console.log(`Setup email sent to ${u.email} (${u.id})`);
     res.json({ sent: true });
   } catch (error) {
+    if (error.code === 'EENVELOPE') {
+      console.error('Setup email address rejected:', error.message);
+      return res.status(400).json({ error: 'The mail server rejected this email address. Check it and try again.' });
+    }
     serverError(res, error);
   }
 });
@@ -2636,7 +2640,9 @@ receiver.app.post('/api/users/import', requireAuth, requireRole('hr_admin'), upl
       let startDate = null;
       if (startDateRaw) {
         const d = startDateRaw instanceof Date ? startDateRaw : new Date(startDateRaw);
-        if (!isNaN(d)) startDate = d.toISOString().split('T')[0];
+        // A mistyped year (20260) is a valid JavaScript date but not one Postgres accepts
+        if (!isNaN(d) && d.getUTCFullYear() >= 1900 && d.getUTCFullYear() <= 2100) startDate = d.toISOString().split('T')[0];
+        else errors.push(`${email}: start date not understood, left out`);
       }
       const accessRaw = (row['Access'] || row['access'] || '').toString().trim().toLowerCase();
       const appRole = APP_ROLE_MAP[accessRaw] || null;

@@ -222,7 +222,7 @@ async function startFakeSlack(handlers = {}) {
   };
 }
 
-// A stand-in for the SMTP server that accepts every email. `env` points the server at it and
+// A stand-in for the SMTP server. It accepts every email except to rejected@… . `env` points the server at it and
 // `emails` holds the raw messages, with quoted-printable line wraps undone.
 async function startFakeSmtp() {
   const emails = [];
@@ -246,6 +246,7 @@ async function startFakeSmtp() {
           socket.write('250 ok\r\n');
         } else if (/^EHLO/i.test(line)) socket.write('250-fake\r\n250 AUTH PLAIN\r\n');
         else if (/^AUTH/i.test(line)) socket.write('235 ok\r\n');
+        else if (/^RCPT TO:<rejected@/i.test(line)) socket.write('550 no such user\r\n');
         else if (/^DATA/i.test(line)) { message = []; socket.write('354 go\r\n'); }
         else socket.write('250 ok\r\n');
       }
