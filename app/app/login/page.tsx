@@ -60,7 +60,6 @@ function LoginContent() {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [shaking, setShaking] = useState(false);
-  const [redirectTo, setRedirectTo] = useState('/');
 
   // Public self-service signup
   const [companyName, setCompanyName] = useState('');
@@ -86,8 +85,8 @@ function LoginContent() {
   }, [workspaceParam]);
 
   useEffect(() => {
-    if (!loading && user) router.replace(redirectTo);
-  }, [user, loading, router, redirectTo]);
+    if (!loading && user) router.replace('/');
+  }, [user, loading, router]);
 
   const shake = () => { setShaking(true); setTimeout(() => setShaking(false), 800); };
 
@@ -136,7 +135,7 @@ function LoginContent() {
     setSubmitting(true);
     try {
       await login(email.trim(), password, selectedWorkspaceId || undefined);
-      router.replace(redirectTo);
+      router.replace('/');
     } catch (err: any) {
       setError(err?.response?.data?.error || 'Login failed');
       shake();
@@ -519,44 +518,27 @@ function LoginContent() {
 
         {/* Create your company — only shown in email step (no workspace context) */}
         {view === 'email' && (
-          <div style={{ marginTop: '20px', textAlign: 'center' }}>
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', margin: '24px 0 16px' }}>
+              <span style={{ flex: 1, height: '1px', background: '#B4B5C3' }} />
+              <span style={{ fontSize: '0.75rem', color: '#4B5563', fontWeight: 600 }}>New to Koryo?</span>
+              <span style={{ flex: 1, height: '1px', background: '#B4B5C3' }} />
+            </div>
             <button
               type="button"
               onClick={() => { setError(''); setNoAccountFound(false); setView('signup'); }}
               style={{
-                fontSize: '0.78rem', background: 'none', border: 'none', cursor: 'pointer',
-                color: '#4F46E5', fontWeight: 600,
+                width: '100%', padding: '12px', borderRadius: '10px', border: '1.5px solid #4F46E5',
+                background: 'white', color: '#4F46E5', fontSize: '0.875rem', fontWeight: 600, cursor: 'pointer',
                 fontFamily: 'var(--font-sora), Arial, sans-serif',
               }}
             >
-              Create your company →
+              Create your company
             </button>
-          </div>
-        )}
-
-        {/* Temp super admin link — only shown in email step (no workspace context) */}
-        {view === 'email' && (
-          <div style={{ marginTop: '10px', textAlign: 'center' }}>
-            <button
-              type="button"
-              onClick={() => setRedirectTo('/super-admin')}
-              style={{
-                display: 'inline-flex', alignItems: 'center', gap: '5px',
-                fontSize: '0.7rem', background: 'none', border: 'none', cursor: 'pointer',
-                color: redirectTo === '/super-admin' ? '#7C3AED' : '#6B7280',
-                fontFamily: 'var(--font-sora), Arial, sans-serif',
-                opacity: redirectTo === '/super-admin' ? 1 : 0.6,
-                transition: 'all 0.15s',
-              }}
-              onMouseEnter={e => (e.currentTarget.style.opacity = '1')}
-              onMouseLeave={e => { if (redirectTo !== '/super-admin') e.currentTarget.style.opacity = '0.6'; }}
-            >
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-              </svg>
-              {redirectTo === '/super-admin' ? 'Continue → Super admin' : 'Super admin'}
-            </button>
-          </div>
+            <p style={{ fontSize: '0.75rem', color: '#4B5563', textAlign: 'center', marginTop: '10px', textWrap: 'balance' }}>
+              Make one up to look around. It takes a minute, no Slack needed.
+            </p>
+          </>
         )}
       </div>
     </div>
