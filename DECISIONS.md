@@ -2,6 +2,12 @@
 
 Short log of decisions and why. Newest first.
 
+## 2026-12-13 — The page finishes "Connect Slack", not Slack's redirect
+
+Slack's redirect only carries a code, so it cannot say who is asking. It now leads to the page, which
+finishes the connection with the admin's own session, and the server checks it is the admin who
+started it. Sessions no longer travel in an address. A fresh "Add to Slack" install works as before.
+
 ## 2026-12-12 — Answers from survey links are checked on the server
 
 Submitting needs a valid answer to every question, as the form already asked; otherwise it is refused

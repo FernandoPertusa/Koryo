@@ -16,38 +16,29 @@ export async function GET(req: NextRequest) {
     return NextResponse.redirect(dest);
   }
 
+  // The page finishes the connection with the admin's own session (POST /api/slack/attach)
+  if (state) {
+    return NextResponse.redirect(`${origin}/slack-connected?${new URLSearchParams({ code, state })}`);
+  }
+
   try {
     // Server-to-server call (runs inside the app container) — use the internal Docker
     // network address when available, since the public tailnet URL isn't reachable
     // from inside the container. NEXT_PUBLIC_API_URL remains the browser-facing fallback.
     const backendUrl = process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || '';
     const qs = new URLSearchParams({ code });
-    if (state) qs.set('state', state);
     const res = await fetch(`${backendUrl}/api/slack/oauth?${qs.toString()}`);
     const data = await res.json();
 
     if (!res.ok || !data.success) {
       console.error('OAuth provision failed:', data.error);
-      const dest = isAttach
-        ? `${origin}/users?slack_error=${encodeURIComponent(data.error || 'provision_failed')}`
-        : `${origin}/login?error=slack_provision_failed`;
-      return NextResponse.redirect(dest);
-    }
-
-    if (data.mode === 'attach') {
-      const params = new URLSearchParams({
-        token: data.token,
-        team: data.team?.name || '',
-        previous: data.previousCompanyName || '',
-      });
-      return NextResponse.redirect(`${origin}/slack-connected?${params.toString()}`);
+      return NextResponse.redirect(`${origin}/login?error=slack_provision_failed`);
     }
 
     const reinstallParam = data.isReinstall ? '&reinstall=1' : '';
     return NextResponse.redirect(`${origin}/install-success?team=${encodeURIComponent(data.team?.name || '')}${reinstallParam}`);
   } catch (err) {
     console.error('OAuth callback error:', err);
-    const dest = isAttach ? `${origin}/users?slack_error=oauth_failed` : `${origin}/login?error=slack_oauth_failed`;
-    return NextResponse.redirect(dest);
+    return NextResponse.redirect(`${origin}/login?error=slack_oauth_failed`);
   }
 }

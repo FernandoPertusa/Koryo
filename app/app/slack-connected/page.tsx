@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Suspense } from 'react';
 import api from '../lib/api';
@@ -10,25 +10,37 @@ function ConnectedContent() {
   const router = useRouter();
   const { setSession } = useAuth();
 
-  const token = searchParams.get('token') || '';
-  const team = searchParams.get('team') || '';
-  const previous = searchParams.get('previous') || '';
+  const code = searchParams.get('code');
+  const state = searchParams.get('state');
 
+  const started = useRef(false);
+  const [team, setTeam] = useState('');
+  const [previous, setPrevious] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [renaming, setRenaming] = useState(false);
   const [done, setDone] = useState(false);
 
+  // Slack sends the browser here with a one-time code. The server accepts it only with the session
+  // of the admin who started the connection, so a link from someone else does nothing.
   useEffect(() => {
-    if (!token) { setStatus('error'); return; }
-    localStorage.setItem('koryo-token', token);
-    api.get('/api/auth/me')
+    if (started.current) return; // the code works once
+    started.current = true;
+    if (!code) { router.replace('/users'); return; } // reloaded after connecting, or opened directly
+    api.post('/api/slack/attach', { code, state })
       .then(res => {
-        setSession(token, res.data.user);
+        setSession(res.data.token, res.data.user);
+        setTeam(res.data.team?.name || '');
+        setPrevious(res.data.previousCompanyName || '');
         setStatus('ready');
+        window.history.replaceState(null, '', '/slack-connected'); // the code is spent: a reload must not resend it
       })
-      .catch(() => setStatus('error'));
+      .catch(error => {
+        setErrorMsg(error?.response?.data?.error || '');
+        setStatus('error');
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+  }, []);
 
   const finish = () => router.push('/users');
 
@@ -71,14 +83,14 @@ function ConnectedContent() {
               <div style={{ fontSize: '3rem', marginBottom: '16px' }}>⚠️</div>
               <h1 style={{ color: '#111827', fontSize: '1.4rem', fontWeight: 700, margin: '0 0 12px' }}>Something went wrong</h1>
               <p style={{ color: '#6B7280', fontSize: '0.9rem', lineHeight: 1.7, margin: '0 0 32px' }}>
-                We couldn&apos;t finish connecting Slack. Please log in and try again from the Users page.
+                {errorMsg || 'We couldn’t finish connecting Slack. Please try again from the Users page.'}
               </p>
-              <a href="/login" style={{
+              <a href="/users" style={{
                 display: 'block', background: 'linear-gradient(135deg,#6366F1,#4F46E5)',
                 color: 'white', padding: '13px 24px', borderRadius: '10px',
                 textDecoration: 'none', fontWeight: 700, fontSize: '0.9rem',
               }}>
-                Go to login
+                Go to Users
               </a>
             </>
           )}

@@ -18,7 +18,10 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401 && typeof window !== 'undefined') {
+    // A late answer to a request made with an older session must not end the current one
+    const sentToken = String(error.config?.headers?.Authorization || '').slice('Bearer '.length);
+    const isCurrentSession = typeof window !== 'undefined' && sentToken === (localStorage.getItem('koryo-token') || '');
+    if (error.response?.status === 401 && isCurrentSession) {
       localStorage.removeItem('koryo-token');
       window.location.href = '/login';
     }
