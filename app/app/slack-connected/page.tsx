@@ -26,12 +26,14 @@ function ConnectedContent() {
   useEffect(() => {
     if (started.current) return; // the code works once
     started.current = true;
+    if (!code) { router.replace('/users'); return; } // reloaded after connecting, or opened directly
     api.post('/api/slack/attach', { code, state })
       .then(res => {
         setSession(res.data.token, res.data.user);
         setTeam(res.data.team?.name || '');
         setPrevious(res.data.previousCompanyName || '');
         setStatus('ready');
+        window.history.replaceState(null, '', '/slack-connected'); // the code is spent: a reload must not resend it
       })
       .catch(error => {
         setErrorMsg(error?.response?.data?.error || '');

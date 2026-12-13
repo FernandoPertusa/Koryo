@@ -3,7 +3,10 @@
 // "Connect Slack" from a company that already exists: only the admin who started it can finish it
 const { describe, it, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { SKIP, startServer, startFakeSlack, signup } = require('./helpers');
+const jwt = require('jsonwebtoken');
+const { SKIP, TEST_JWT_SECRET, startServer, startFakeSlack, signup } = require('./helpers');
+
+const SUPER_ADMIN = 'u_super';
 
 describe('connecting Slack to an existing company', { skip: SKIP }, () => {
   let server, slack, team = 0;
@@ -14,7 +17,7 @@ describe('connecting Slack to an existing company', { skip: SKIP }, () => {
         ok: true, access_token: 'xoxb-test-token', team: { id: `T_TEAM${team}`, name: 'Slack Team' }, authed_user: { id: `U_SLACK${team}` },
       }),
     });
-    server = await startServer({ env: { SLACK_API_URL: slack.url } });
+    server = await startServer({ env: { SLACK_API_URL: slack.url, SUPER_ADMIN_USER_IDS: SUPER_ADMIN } });
   });
   beforeEach(() => { team += 1; slack.calls.length = 0; });
   after(async () => {
@@ -54,6 +57,29 @@ describe('connecting Slack to an existing company', { skip: SKIP }, () => {
     const me = await server.request('GET', '/api/auth/me', { token: res.body.token });
     assert.equal(me.status, 200);
     assert.equal(me.body.user.email, admin.email);
+  });
+
+  it('changes nothing when it fails halfway, and works on the next try', async () => {
+    const admin = await signup(server);
+    await server.master.query(`
+      CREATE FUNCTION refuse() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'master is down'; END $$ LANGUAGE plpgsql;
+      CREATE TRIGGER refuse BEFORE UPDATE ON workspaces FOR EACH ROW EXECUTE FUNCTION refuse();`);
+    try {
+      assert.equal((await finish(await start(admin), admin.token)).status, 500);
+    } finally {
+      await server.master.query('DROP TRIGGER refuse ON workspaces; DROP FUNCTION refuse();');
+    }
+    assert.equal((await server.request('GET', '/api/workspace/trial', { token: admin.token })).status, 200);
+    assert.equal((await finish(await start(admin), admin.token)).status, 200);
+  });
+
+  it('keeps super admin access in the new session', async () => {
+    const admin = await signup(server);
+    const token = jwt.sign({ id: admin.user.id, sa: SUPER_ADMIN }, TEST_JWT_SECRET, { expiresIn: '1h' });
+    const res = await finish(await start({ token }), token);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.user.is_super_admin, true);
+    assert.equal((await server.request('GET', '/api/super-admin/workspaces', { token: res.body.token })).status, 200);
   });
 
   it('refuses someone else\'s connection, with or without a session of their own', async () => {

@@ -611,6 +611,12 @@ async function attachSlackToWorkspace({ attachWorkspaceId, teamId, teamName, bot
       }
     }
 
+    // Point the workspace record, in the other database, at the real Slack team id. Last step
+    // before the commit: if it fails, nothing has changed and the admin can simply try again.
+    await masterPool.query(
+      'UPDATE workspaces SET slack_team_id = $1, bot_token = $2 WHERE slack_team_id = $3',
+      [teamId, encrypt(botToken), attachWorkspaceId]
+    );
     await client.query('COMMIT');
   } catch (e) {
     await client.query('ROLLBACK');
@@ -619,13 +625,6 @@ async function attachSlackToWorkspace({ attachWorkspaceId, teamId, teamName, bot
     client.release();
   }
 
-  // Point the workspace record at the real Slack team id. Safe to retry: if this step alone
-  // fails and the admin tries again, the client-DB step above just no-ops (nothing left at the
-  // old id) and this one runs again.
-  await masterPool.query(
-    'UPDATE workspaces SET slack_team_id = $1, bot_token = $2 WHERE slack_team_id = $3',
-    [teamId, encrypt(botToken), attachWorkspaceId]
-  );
   botTokenCache.delete(attachWorkspaceId);
   botTokenCache.delete(teamId);
 
@@ -842,8 +841,8 @@ receiver.app.post('/api/slack/attach', requireAuth, requireRole('hr_admin'), asy
     res.json({
       team: { id: data.team.id, name: data.team.name },
       previousCompanyName: result.previousCompanyName,
-      token: createToken(rows[0]),
-      user: publicUser(rows[0]),
+      token: createToken(rows[0], req.superAdminId),
+      user: publicUser(rows[0], req.superAdminId),
     });
   } catch (error) {
     serverError(res, error);
