@@ -61,6 +61,18 @@ describe('answers sent through an email link', { skip: SKIP }, () => {
     assert.deepEqual(reopened.body.partial_answers, { answer_0: '8' });
   });
 
+  it('stores a comment with characters Postgres cannot hold, without them', async () => {
+    const { stored, link } = await survey();
+    const res = await server.request('POST', `${link}/submit`, {
+      body: { answers: { answer_0: '8', answer_1: '6', comment_0: 'a\u0000b 🎉', comment_1: '\u0000' } },
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await stored())[0].answers, { answer_0: '8', answer_1: '6', comment_0: 'ab 🎉' });
+    const other = await survey();
+    const broken = await server.request('POST', `${other.link}/submit`, { body: { answers: { answer_0: '8', answer_1: '6', comment_0: 'x\ud800' } } });
+    assert.equal(broken.status, 200);
+  });
+
   it('answers a request without a body with a 400', async () => {
     const { link } = await survey();
     assert.equal((await server.request('POST', `${link}/submit`)).status, 400);

@@ -4,6 +4,9 @@
 
 const isText = value => typeof value === 'string' && value !== '';
 
+// Text without what a jsonb column refuses (NUL and broken emoji halves), or null if nothing is left
+const cleanText = value => (isText(value) && value.replaceAll('\0', '').toWellFormed()) || null;
+
 function cleanAnswer(survey, question, value) {
   if (survey.survey_type !== 'polls') {
     const score = typeof value === 'number' ? String(value) : value;
@@ -12,7 +15,7 @@ function cleanAnswer(survey, question, value) {
   if (question?.type === 'predefined' && question.options?.length > 0) {
     return question.options.includes(value) ? value : null;
   }
-  return isText(value) ? value : null;
+  return cleanText(value);
 }
 
 /** Only the valid answers and comments for this survey, or null if `answers` is not an object. */
@@ -22,8 +25,8 @@ function cleanAnswers(survey, answers) {
   (survey.questions || []).forEach((question, i) => {
     const answer = cleanAnswer(survey, question, answers[`answer_${i}`]);
     if (answer !== null) clean[`answer_${i}`] = answer;
-    const comment = answers[`comment_${i}`];
-    if (isText(comment)) clean[`comment_${i}`] = comment;
+    const comment = cleanText(answers[`comment_${i}`]);
+    if (comment !== null) clean[`comment_${i}`] = comment;
   });
   return clean;
 }
