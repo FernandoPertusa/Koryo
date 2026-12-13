@@ -2,7 +2,11 @@
 // lives, and shows text that anyone with a survey link can write. So `html` escapes every value put
 // into a template, and only other `html` pieces go in as markup.
 
-type Html = { markup: string };
+// A class, not a shape: JSON from the API can look like { markup }, but is never an instance
+class Html {
+  markup: string;
+  constructor(markup: string) { this.markup = markup; }
+}
 type Value = string | number | Html | Html[];
 
 const escapeHtml = (text: string) => text
@@ -14,12 +18,11 @@ const escapeHtml = (text: string) => text
 
 const render = (value: Value): string => {
   if (Array.isArray(value)) return value.map(render).join('');
-  return typeof value === 'object' ? value.markup : escapeHtml(String(value));
+  return value instanceof Html ? value.markup : escapeHtml(String(value));
 };
 
-const html = (strings: TemplateStringsArray, ...values: Value[]): Html => ({
-  markup: strings.reduce((out, part, i) => out + render(values[i - 1]) + part),
-});
+const html = (strings: TemplateStringsArray, ...values: Value[]): Html =>
+  new Html(strings.reduce((out, part, i) => out + render(values[i - 1]) + part));
 
 type Question = { text: string; score: number; comments: string[] };
 type Category = { name: string; score: number; areas: { name: string; questions: Question[] }[] };

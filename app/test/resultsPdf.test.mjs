@@ -18,6 +18,15 @@ describe('resultsPdf', () => {
     }
   });
 
+  it('does not trust data shaped like its own markup', () => {
+    // The API stores questions as JSON, so a text can arrive as an object, a list or null
+    const attack = '<img src=x onerror=alert(1)>';
+    for (const question of [{ markup: attack }, [{ markup: attack }], [attack]]) {
+      assert.ok(!report({ question }).includes('<img'), JSON.stringify(question));
+    }
+    assert.doesNotThrow(() => report({ question: null }));
+  });
+
   it('keeps an ampersand or an already escaped text as the person wrote it', () => {
     assert.ok(report({ comment: 'R&D &lt;3' }).includes('R&amp;D &amp;lt;3'));
   });
