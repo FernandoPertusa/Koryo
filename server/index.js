@@ -574,13 +574,15 @@ async function attachSlackToWorkspace({ attachWorkspaceId, teamId, teamName, bot
   if (target.rows[0].bot_token) return { error: 'Your company is already connected to Slack.' };
   const previousCompanyName = target.rows[0].team_name;
 
+  let rekeyedUserId = actingUserId;
+
   // Migrate every workspace-scoped client table in one transaction — all or nothing.
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const workspaceScopedTables = [
       'users', 'surveys', 'survey_sends', 'responses', 'response_comments',
-      'groups', 'custom_fields', 'user_preferences', 'email_survey_tokens',
+      'groups', 'custom_fields', 'user_preferences',
     ];
     for (const t of workspaceScopedTables) {
       await client.query(`UPDATE ${t} SET workspace_id = $1 WHERE workspace_id = $2`, [teamId, attachWorkspaceId]);
@@ -589,7 +591,6 @@ async function attachSlackToWorkspace({ attachWorkspaceId, teamId, teamName, bot
 
     // Re-key the connecting admin's row to their real Slack user id, so a later Slack sync
     // recognizes them as the same person instead of inserting a duplicate row for them.
-    let rekeyedUserId = actingUserId;
     if (authedSlackUserId && actingUserId && authedSlackUserId !== actingUserId) {
       const existingSlackRow = await client.query('SELECT id FROM users WHERE id = $1', [authedSlackUserId]);
       if (existingSlackRow.rows.length === 0) {
@@ -631,23 +632,8 @@ async function attachSlackToWorkspace({ attachWorkspaceId, teamId, teamName, bot
   return { previousCompanyName, rekeyedUserId };
 }
 
-// Exchanges a Slack OAuth code: installs Koryo for a new workspace, or connects Slack to an
-// existing company when `state` comes from /api/slack/attach-url. Returns { status, body }.
-async function completeSlackOAuth({ code, state }) {
-  if (!code) return { status: 400, body: { error: 'Missing code' } };
-
-  // A signed state means this is a "Connect Slack" request from an already-existing company,
-  // not a fresh install — see /api/slack/attach-url.
-  let attach = null;
-  if (state) {
-    try {
-      const decoded = jwt.verify(state, JWT_SECRET);
-      if (decoded.purpose === 'slack_attach') attach = decoded;
-    } catch (e) {
-      return { status: 400, body: { error: 'This Slack connection link has expired. Please try connecting again.' } };
-    }
-  }
-
+// Trades the one-time code from Slack's redirect for the workspace's bot token
+async function exchangeSlackCode(code) {
   const params = new URLSearchParams({
     client_id:     process.env.SLACK_CLIENT_ID,
     client_secret: process.env.SLACK_CLIENT_SECRET,
@@ -661,36 +647,22 @@ async function completeSlackOAuth({ code, state }) {
     body: params.toString(),
   });
   const data = await slackRes.json();
+  if (!data.ok) console.error('Slack OAuth error:', data.error);
+  return data;
+}
 
-  if (!data.ok) {
-    console.error('Slack OAuth error:', data.error);
-    return { status: 400, body: { error: data.error } };
-  }
+// Installs Koryo for a new workspace. Returns { status, body }.
+async function completeSlackInstall({ code, state }) {
+  if (!code) return { status: 400, body: { error: 'Missing code' } };
+  // A state means "Connect Slack" from an existing company, which needs POST /api/slack/attach
+  if (state) return { status: 400, body: { error: 'Please connect Slack from the Users page.' } };
+
+  const data = await exchangeSlackCode(code);
+  if (!data.ok) return { status: 400, body: { error: data.error } };
 
   const teamId   = data.team.id;
   const teamName = data.team.name;
   const botToken = data.access_token;
-
-  if (attach) {
-    const result = await attachSlackToWorkspace({
-      attachWorkspaceId: attach.attachWorkspaceId, teamId, teamName, botToken,
-      actingUserId: attach.userId, authedSlackUserId: data.authed_user?.id,
-    });
-    if (result.error) return { status: 409, body: { error: result.error } };
-
-    const actingUserRes = await pool.query('SELECT * FROM users WHERE id = $1', [result.rekeyedUserId || attach.userId]);
-    const actingUser = actingUserRes.rows[0];
-    if (!actingUser) return { status: 404, body: { error: 'Your account could not be found after connecting. Please log in again.' } };
-
-    return { status: 200, body: {
-      success: true,
-      mode: 'attach',
-      team: { id: teamId, name: teamName },
-      previousCompanyName: result.previousCompanyName,
-      token: createToken(actingUser),
-      user: publicUser(actingUser),
-    } };
-  }
 
   // Register workspace in master DB
   const { isReinstall } = await provisionWorkspace({ teamId, teamName, botToken });
@@ -785,7 +757,7 @@ async function completeSlackOAuth({ code, state }) {
 // JSON form, used by the Next.js callback route when it reaches this API directly
 receiver.app.get('/api/slack/oauth', async (req, res) => {
   try {
-    const { status, body } = await completeSlackOAuth(req.query);
+    const { status, body } = await completeSlackInstall(req.query);
     res.status(status).json(body);
   } catch (error) {
     serverError(res, error);
@@ -794,7 +766,9 @@ receiver.app.get('/api/slack/oauth', async (req, res) => {
 
 // Slack's OAuth redirect target. When /api/* is routed to this server (Tailscale Funnel, the
 // Cloudflare Tunnel edge) the Next.js route of the same path never sees the request, so this
-// does the same: finish the OAuth and send the browser on to the matching page.
+// does the same: finish the install and send the browser on to the matching page. Connecting an
+// existing company is not finished here, because nothing in this request says who is asking: the
+// page does it through POST /api/slack/attach, with the admin's session.
 receiver.app.get('/api/slack/oauth/callback', async (req, res) => {
   const { code, error, state } = req.query;
   const appUrl = APP_URL;
@@ -802,17 +776,12 @@ receiver.app.get('/api/slack/oauth/callback', async (req, res) => {
   const isAttach = !!state;
   const oauthFailed = () => res.redirect(isAttach ? `${appUrl}/users?slack_error=oauth_failed` : `${appUrl}/login?error=slack_oauth_failed`);
   if (error || !code) return oauthFailed();
+  if (isAttach) return res.redirect(`${appUrl}/slack-connected?${new URLSearchParams({ code, state })}`);
   try {
-    const { status, body } = await completeSlackOAuth({ code, state });
+    const { status, body } = await completeSlackInstall({ code });
     if (status !== 200 || !body.success) {
       console.error('OAuth provision failed:', body.error);
-      return res.redirect(isAttach
-        ? `${appUrl}/users?slack_error=${encodeURIComponent(body.error || 'provision_failed')}`
-        : `${appUrl}/login?error=slack_provision_failed`);
-    }
-    if (body.mode === 'attach') {
-      const params = new URLSearchParams({ token: body.token, team: body.team?.name || '', previous: body.previousCompanyName || '' });
-      return res.redirect(`${appUrl}/slack-connected?${params}`);
+      return res.redirect(`${appUrl}/login?error=slack_provision_failed`);
     }
     res.redirect(`${appUrl}/install-success?team=${encodeURIComponent(body.team?.name || '')}${body.isReinstall ? '&reinstall=1' : ''}`);
   } catch (e) {
@@ -831,7 +800,7 @@ receiver.app.get('/api/slack/install-url', (req, res) => {
 });
 
 // "Connect Slack" URL for an existing (e.g. self-signup) company — same install flow, but the
-// state param tells /api/slack/oauth which company to attach to instead of creating a new one.
+// state param says which company to connect and who started it (see POST /api/slack/attach).
 receiver.app.get('/api/slack/attach-url', requireAuth, requireRole('hr_admin'), (req, res) => {
   const state = jwt.sign(
     { purpose: 'slack_attach', attachWorkspaceId: req.workspaceId, userId: req.user.id },
@@ -840,6 +809,45 @@ receiver.app.get('/api/slack/attach-url', requireAuth, requireRole('hr_admin'), 
   );
   const url = `https://slack.com/oauth/v2/authorize?client_id=${process.env.SLACK_CLIENT_ID}&scope=${SLACK_SCOPES}&redirect_uri=${encodeURIComponent(`${APP_URL}/api/slack/oauth/callback`)}&state=${encodeURIComponent(state)}`;
   res.json({ url });
+});
+
+// Finishes "Connect Slack". Only the admin who started it may: otherwise someone could send their
+// own link to another admin, who would connect their Slack to a stranger's company. Connecting
+// gives the admin their Slack user id, so the answer carries a new session for it.
+receiver.app.post('/api/slack/attach', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  try {
+    const { code, state } = req.body || {};
+    let started = null;
+    try {
+      started = jwt.verify(state, JWT_SECRET);
+    } catch { /* reported below */ }
+    if (!code || started?.purpose !== 'slack_attach') {
+      return res.status(400).json({ error: 'This Slack connection link has expired. Please try connecting again.' });
+    }
+    if (started.userId !== req.user.id || started.attachWorkspaceId !== req.workspaceId) {
+      return res.status(403).json({ error: 'This Slack connection was started from another account. Please try connecting again from the Users page.' });
+    }
+
+    const data = await exchangeSlackCode(code);
+    if (!data.ok) return res.status(400).json({ error: 'Slack did not accept the connection. Please try connecting again.' });
+
+    const result = await attachSlackToWorkspace({
+      attachWorkspaceId: req.workspaceId, teamId: data.team.id, teamName: data.team.name, botToken: data.access_token,
+      actingUserId: req.user.id, authedSlackUserId: data.authed_user?.id,
+    });
+    if (result.error) return res.status(409).json({ error: result.error });
+
+    const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [result.rekeyedUserId]);
+    if (!rows[0]) return res.status(404).json({ error: 'Your account could not be found after connecting. Please log in again.' });
+    res.json({
+      team: { id: data.team.id, name: data.team.name },
+      previousCompanyName: result.previousCompanyName,
+      token: createToken(rows[0]),
+      user: publicUser(rows[0]),
+    });
+  } catch (error) {
+    serverError(res, error);
+  }
 });
 
 // Rename the current workspace — used after connecting Slack, to optionally adopt the Slack team's name
