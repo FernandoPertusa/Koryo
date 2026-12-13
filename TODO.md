@@ -33,7 +33,7 @@ listed here until a fix lands; each fix PR removes its own lines.
   copy (encrypted) would cover fire or theft.
 - A failed backup only shows in `journalctl -u koryo-backup.service` on the mini or in
   `~/Library/Logs/koryo-pull-backups.log` on the Mac; nothing alerts.
-- ESLint reports 125 errors, 86 of them `no-explicit-any`; Next 16.5.1 added stricter React rules.
+- ESLint reports 120 errors, 81 of them `no-explicit-any`; Next 16.5.1 added stricter React rules.
   CI shows lint without blocking on it.
 
 ## Architecture
