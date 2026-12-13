@@ -11,6 +11,7 @@ const {
 } = require('./ai-helpers');
 const { computeInsights, trendAlerts } = require('./insights');
 const { escapeHtml } = require('./email-html');
+const { cleanAnswers, missingAnswers } = require('./survey-answers');
 const { mapWithConcurrency } = require('./concurrency');
 const { buildAnalysisPrompt, analysisSchema, extractHeadline, finalizeSummary } = require('./analysis-prompt');
 const Stripe = require('stripe');
@@ -3395,15 +3396,23 @@ receiver.app.get('/api/survey/token/:token', async (req, res) => {
   }
 });
 
+async function surveyForAnswers(surveyId) {
+  const { rows } = await pool.query('SELECT questions, survey_type FROM surveys WHERE id = $1', [surveyId]);
+  return rows[0] || null;
+}
+
 // Public: save partial survey answers (no auth required)
 receiver.app.put('/api/survey/token/:token/partial', async (req, res) => {
   try {
     const { token } = req.params;
-    const { answers } = req.body;
     const tokenResult = await pool.query('SELECT * FROM email_survey_tokens WHERE token = $1', [token]);
     if (tokenResult.rows.length === 0) return res.status(404).json({ error: 'Invalid link' });
     const record = tokenResult.rows[0];
     if (record.submitted_at) return res.status(410).json({ error: 'Already submitted' });
+    const survey = await surveyForAnswers(record.survey_id);
+    if (!survey) return res.status(404).json({ error: 'Survey not found' });
+    const answers = cleanAnswers(survey, req.body?.answers);
+    if (!answers) return res.status(400).json({ error: 'Invalid answers' });
     await pool.query(
       `INSERT INTO responses (survey_id, user_id, answers, completed)
        VALUES ($1, $2, $3, false)
@@ -3420,7 +3429,6 @@ receiver.app.put('/api/survey/token/:token/partial', async (req, res) => {
 receiver.app.post('/api/survey/token/:token/submit', async (req, res) => {
   try {
     const { token } = req.params;
-    const { answers } = req.body;
 
     const tokenResult = await pool.query(
       'SELECT * FROM email_survey_tokens WHERE token = $1',
@@ -3433,6 +3441,13 @@ receiver.app.post('/api/survey/token/:token/submit', async (req, res) => {
     const sendResult = await pool.query('SELECT deadline FROM survey_sends WHERE id = $1', [record.send_id]);
     const deadline = sendResult.rows[0]?.deadline || null;
     if (deadline && new Date(deadline) < new Date()) return res.status(410).json({ error: 'Survey closed' });
+
+    const survey = await surveyForAnswers(record.survey_id);
+    if (!survey) return res.status(404).json({ error: 'Survey not found' });
+    const answers = cleanAnswers(survey, req.body?.answers);
+    if (!answers || missingAnswers(survey, answers) > 0) {
+      return res.status(400).json({ error: 'Some answers are missing or not valid. Please check them and try again.' });
+    }
 
     // Save response (avoid ON CONFLICT to not depend on unique constraint existence)
     const existing = await pool.query(

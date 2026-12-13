@@ -2,6 +2,12 @@
 
 Short log of decisions and why. Newest first.
 
+## 2026-12-12 — Answers from survey links are checked on the server
+
+Submitting needs a valid answer to every question, as the form already asked; otherwise it is refused
+and the link keeps working. Half-finished saves keep the valid answers and drop the rest. Why: the
+links are public, and one unusable row was enough to stop Results from opening that survey.
+
 ## 2026-12-12 — The overall score is the average of every answer
 
 The big number on Results averaged the categories instead, so a category with one question weighed

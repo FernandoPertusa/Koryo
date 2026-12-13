@@ -15,8 +15,6 @@ listed here until a fix lands; each fix PR removes its own lines.
   old email if Slack later changes their email; login only refuses the current address.
 - Any end user who runs the public "Add to Slack" install again is promoted to `hr_admin` and
   emailed a setup link (when their Slack workspace lets members install apps).
-- The public submit endpoint for email surveys (`/api/survey/token/:token/submit`) stores whatever
-  `answers` it gets. A valid link sending `null` can leave Results unable to open that survey.
 - The AI summary's headline can say an area "dips" because its score is low even when it went up
   since the last survey (3 of 7 runs on the same sample survey). The figures next to it are right.
 
