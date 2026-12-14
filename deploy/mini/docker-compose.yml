@@ -32,6 +32,8 @@ services:
     environment:
       DATABASE_URL: postgresql://koryo:${POSTGRES_PASSWORD}@postgres:5432/umami
       APP_SECRET: ${UMAMI_APP_SECRET}
+      # Visits from these addresses are not recorded (see .env.example)
+      IGNORE_IP: ${UMAMI_IGNORE_IP:-}
     ports:
       # Loopback only - this box has no firewall, so an explicit bind is the only thing
       # keeping it off the LAN. Reached via `tailscale serve` (see deploy/mini/README.md).
