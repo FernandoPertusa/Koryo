@@ -2,6 +2,12 @@
 
 Short log of decisions and why. Newest first.
 
+## 2026-12-14 — Own visits are left out of analytics by IP
+
+`UMAMI_IGNORE_IP` (Umami's `IGNORE_IP`) lists addresses whose visits are not recorded. Why by IP and
+not a flag in the browser: a device on the tailnet always arrives with the same Tailscale IP, so one
+setting covers every browser on it. With Tailscale off, the device counts as any other visitor.
+
 ## 2026-12-13 — The page finishes "Connect Slack", not Slack's redirect
 
 Slack's redirect only carries a code, so it cannot say who is asking. It now leads to the page, which
