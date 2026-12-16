@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { CONTACT_EMAIL } from '../lib/contact';
 
 export const metadata: Metadata = { title: 'Privacy · Koryo' };
@@ -41,7 +42,7 @@ export default function PrivacyPage() {
   return (
     <main style={{ minHeight: '100vh', background: '#F9FAFB', padding: '48px 20px', color: '#374151', lineHeight: 1.65, fontSize: '0.92rem' }}>
       <div style={{ maxWidth: '640px', margin: '0 auto' }}>
-        <a href="/login" style={{ color: '#4F46E5', fontWeight: 700, textDecoration: 'none' }}>koryo</a>
+        <Link href="/login" style={{ color: '#4F46E5', fontWeight: 700, textDecoration: 'none' }}>koryo</Link>
         <h1 style={{ fontSize: '1.6rem', fontWeight: 700, color: '#111827', margin: '20px 0 8px' }}>Privacy</h1>
         <p style={{ margin: 0 }}>
           Koryo is open source, and each copy is run by whoever installed it. If you are only trying it out,

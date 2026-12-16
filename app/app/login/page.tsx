@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import { useAuth } from '../context/AuthContext';
 import api from '../lib/api';
 
@@ -543,7 +544,7 @@ function LoginContent() {
 
         {(view === 'email' || view === 'signup') && (
           <p style={{ fontSize: '0.75rem', textAlign: 'center', marginTop: '18px' }}>
-            <a href="/privacy" style={{ color: '#4B5563', textDecoration: 'underline' }}>Privacy</a>
+            <Link href="/privacy" style={{ color: '#4B5563', textDecoration: 'underline' }}>Privacy</Link>
           </p>
         )}
       </div>
