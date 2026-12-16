@@ -10,6 +10,7 @@ const {
   CATEGORY_LIST, categorizeSchema, suggestSchema, normalizeClassification, createArrayItemExtractor, readOllamaStream,
 } = require('./ai-helpers');
 const { computeInsights, trendAlerts, MIN_RESPONSES } = require('./insights');
+const { sampleSurveys } = require('./sample-data');
 const { escapeHtml } = require('./email-html');
 const { cleanAnswers, missingAnswers } = require('./survey-answers');
 const { mapWithConcurrency } = require('./concurrency');
@@ -1273,6 +1274,68 @@ receiver.app.post('/api/surveys', requireAuth, requireRole('hr_admin', 'polls_cr
   }
 });
 
+// --- Sample data: two made-up surveys so someone trying Koryo alone can see the results pages ---
+
+const SAMPLE_NOT_SENT = 'This is sample data. Clone the survey to send it.';
+
+receiver.app.post('/api/sample-data', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  if (!req.workspaceId) return res.status(400).json({ error: 'Please log in again' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    // One request at a time per company, so a double click can't add it twice
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('sample-data'), hashtext($1))", [req.workspaceId]);
+    const existing = await client.query(
+      'SELECT id FROM surveys WHERE workspace_id = $1 AND is_sample ORDER BY created_at DESC LIMIT 1', [req.workspaceId]);
+    let latestId = existing.rows[0]?.id;
+    if (!latestId) {
+      for (const survey of sampleSurveys()) {
+        const sentAt = new Date(Date.now() - survey.daysAgo * 24 * 60 * 60 * 1000);
+        const deadline = new Date(sentAt.getTime() + 3 * 24 * 60 * 60 * 1000); // closed, so nothing offers to remind anyone
+        const { rows } = await client.query(
+          `INSERT INTO surveys (title, questions, survey_type, workspace_id, created_at, is_sample)
+           VALUES ($1, $2, 'engagement', $3, $4, true) RETURNING id`,
+          [survey.title, JSON.stringify(survey.questions), req.workspaceId, sentAt]);
+        latestId = rows[0].id;
+        await client.query(
+          'INSERT INTO survey_sends (survey_id, user_ids, sent_at, deadline, workspace_id) VALUES ($1, $2, $3, $4, $5)',
+          [latestId, survey.recipients, sentAt, deadline, req.workspaceId]);
+        await client.query(
+          `INSERT INTO responses (survey_id, user_id, answers, completed, workspace_id)
+           SELECT $1, r->>'userId', r->'answers', true, $2 FROM jsonb_array_elements($3::jsonb) r`,
+          [latestId, req.workspaceId, JSON.stringify(survey.responses)]);
+      }
+    }
+    await client.query('COMMIT');
+    res.json({ latest_id: latestId });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    serverError(res, error);
+  } finally {
+    client.release();
+  }
+});
+
+receiver.app.delete('/api/sample-data', requireAuth, requireRole('hr_admin'), async (req, res) => {
+  if (!req.workspaceId) return res.status(400).json({ error: 'Please log in again' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query('SELECT id FROM surveys WHERE workspace_id = $1 AND is_sample FOR UPDATE', [req.workspaceId]);
+    const ids = rows.map(r => r.id);
+    await client.query('DELETE FROM response_comments WHERE survey_id = ANY($1)', [ids]);
+    await client.query('DELETE FROM responses WHERE survey_id = ANY($1)', [ids]);
+    await client.query('DELETE FROM surveys WHERE id = ANY($1)', [ids]); // its sends go with it
+    await client.query('COMMIT');
+    res.json({ deleted: ids.length });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    serverError(res, error);
+  } finally {
+    client.release();
+  }
+});
+
 // Sends a survey to each user over their channel (Slack DM, or an email link when the
 // workspace has no Slack bot) and records the send. Shared by immediate and scheduled sends.
 async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, reminder_enabled, timeZone) {
@@ -1425,6 +1488,7 @@ receiver.app.post('/api/surveys/:id/send', requireAuth, requireRole('hr_admin', 
     if (surveyResult.rows.length === 0) {
       return res.status(404).json({ error: 'Survey not found' });
     }
+    if (surveyResult.rows[0].is_sample) return res.status(400).json({ error: SAMPLE_NOT_SENT });
     const { slack, email, warnings } = await deliverSurvey(
       surveyResult.rows[0], workspaceId, user_ids, deadline, reminder_enabled, validTimeZone(time_zone)
     );
@@ -1528,20 +1592,22 @@ async function loadSurveyData(surveyId) {
   return { responses: responses.rows, comments, sentTo, lastSentAt };
 }
 
-// Engagement surveys of a workspace that were sent and have enough answers to show, newest first
-async function answeredSurveysBefore(workspaceId, { before = null, excludeId = null, limit = 1 } = {}) {
+// Engagement surveys of a workspace that were sent and have enough answers to show, newest first.
+// Either the real ones or the sample ones: the two are never compared
+async function answeredSurveysBefore(workspaceId, { before = null, excludeId = null, limit = 1, sample = false } = {}) {
   const { rows } = await pool.query(
     `SELECT s.id, s.title, s.questions, MAX(ss.sent_at) AS last_sent_at
      FROM surveys s JOIN survey_sends ss ON ss.survey_id = s.id
      WHERE s.workspace_id = $1
        AND COALESCE(s.survey_type, 'engagement') <> 'polls'
+       AND s.is_sample = $6
        AND ($2::int IS NULL OR s.id <> $2::int)
        AND (SELECT COUNT(DISTINCT r.user_id) FROM responses r WHERE r.survey_id = s.id AND r.completed = true) >= $5
      GROUP BY s.id
      HAVING $3::timestamptz IS NULL OR MAX(ss.sent_at) < $3::timestamptz
      ORDER BY last_sent_at DESC, s.id DESC
      LIMIT $4`,
-    [workspaceId, excludeId, before, limit, MIN_RESPONSES]
+    [workspaceId, excludeId, before, limit, MIN_RESPONSES, sample]
   );
   return rows;
 }
@@ -1550,14 +1616,14 @@ const TOO_FEW_RESPONSES = `Results appear once at least ${MIN_RESPONSES} people 
 
 // null when the survey doesn't exist; { withheld: true } when too few people have answered
 async function loadSurveyInsights(surveyId, workspaceId) {
-  const { rows } = await pool.query('SELECT id, title, questions FROM surveys WHERE id = $1 AND workspace_id = $2', [surveyId, workspaceId]);
+  const { rows } = await pool.query('SELECT id, title, questions, is_sample FROM surveys WHERE id = $1 AND workspace_id = $2', [surveyId, workspaceId]);
   const survey = rows[0];
   if (!survey) return null;
   const data = await loadSurveyData(survey.id);
   if (new Set(data.responses.map(r => r.user_id)).size < MIN_RESPONSES) return { withheld: true };
   let previous = null;
   if (data.lastSentAt) {
-    const [prev] = await answeredSurveysBefore(workspaceId, { before: data.lastSentAt, excludeId: survey.id });
+    const [prev] = await answeredSurveysBefore(workspaceId, { before: data.lastSentAt, excludeId: survey.id, sample: survey.is_sample });
     if (prev) {
       const prevData = await loadSurveyData(prev.id);
       previous = { title: prev.title, date: prev.last_sent_at, questions: prev.questions || [], responses: prevData.responses };
@@ -1593,7 +1659,11 @@ receiver.app.get('/api/surveys/:id/insights', requireAuth, requireRole('hr_admin
 receiver.app.get('/api/ai/trends', requireAuth, requireRole('hr_admin', 'polls_creator'), async (req, res) => {
   try {
     if (!req.workspaceId) return res.status(400).json({ error: 'Please log in again' });
-    const latestTwo = await answeredSurveysBefore(req.workspaceId, { limit: 2 });
+    let latestTwo = await answeredSurveysBefore(req.workspaceId, { limit: 2 });
+    if (latestTwo.length < 2) {
+      const samples = await answeredSurveysBefore(req.workspaceId, { limit: 2, sample: true });
+      if (samples.length === 2) latestTwo = samples;
+    }
     if (latestTwo.length < 2) {
       return res.json({ message: `You need two surveys with at least ${MIN_RESPONSES} responses each to compare`, surveysFound: latestTwo.length });
     }
@@ -3237,6 +3307,8 @@ receiver.app.post('/api/surveys/:id/schedule', requireAuth, requireRole('hr_admi
     if (!scheduled_at || isNaN(new Date(scheduled_at).getTime())) return res.status(400).json({ error: 'Pick a date and time' });
     if (deadline && isNaN(new Date(deadline).getTime())) return res.status(400).json({ error: 'Invalid deadline' });
     if (!Array.isArray(user_ids) || user_ids.length === 0) return res.status(400).json({ error: 'Select at least one recipient' });
+    const sample = await pool.query('SELECT 1 FROM surveys WHERE id = $1 AND workspace_id = $2 AND is_sample', [req.params.id, workspaceId]);
+    if (sample.rows.length > 0) return res.status(400).json({ error: SAMPLE_NOT_SENT });
     const result = await pool.query(
       `UPDATE surveys SET scheduled_at = $1, scheduled_user_ids = $2, scheduled_deadline = $3,
          scheduled_reminder_enabled = $4, scheduled_time_zone = $5
@@ -3733,6 +3805,7 @@ receiver.app.use((error, req, res, next) => {
     await pool.query(`ALTER TABLE surveys ADD COLUMN IF NOT EXISTS scheduled_deadline TIMESTAMPTZ`);
     await pool.query(`ALTER TABLE surveys ADD COLUMN IF NOT EXISTS scheduled_reminder_enabled BOOLEAN DEFAULT false`);
     await pool.query(`ALTER TABLE surveys ADD COLUMN IF NOT EXISTS scheduled_time_zone TEXT`);
+    await pool.query(`ALTER TABLE surveys ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false`);
     await pool.query(`ALTER TABLE survey_sends ADD COLUMN IF NOT EXISTS last_reminder_at TIMESTAMPTZ`);
 
     // ── Custom fields + import ───────────────────────────────────────────────

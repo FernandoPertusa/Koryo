@@ -57,6 +57,7 @@ device:
 
 ### Results dashboard
 - Hidden until at least 5 people have answered, so nobody can be singled out in a small group
+- **Sample data** on request: two made-up surveys that show the page at work, for that company only and removable in one click
 - Response rate, average score, and per-category breakdown
 - Individual question scores with comment collection
 - Score-over-time timeline (global, by category, or eNPS view)
