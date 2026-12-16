@@ -132,6 +132,35 @@ describe('Slack flows', { skip: SKIP }, () => {
     assert.deepEqual(results.responses[0].answers, { answer_0: 'Sushi' });
   });
 
+  it('keeps submitted answers when the survey is opened again and left half-way', async () => {
+    const questions = Array.from({ length: 6 }, (_, i) => ({ text: `Question ${i}`, category: 'Wellbeing' }));
+    const { body: { id } } = await server.request('POST', '/api/surveys', { token: adminToken, body: { title: 'Long pulse', questions } });
+    const submitted = { answer_0: '8', answer_5: '9' };
+    const stored = async () => (await server.db.query('SELECT answers, completed FROM responses WHERE survey_id = $1', [id])).rows;
+    await postInteraction(viewSubmission('U_A', {
+      callback_id: `survey_confirm_${id}`,
+      private_metadata: JSON.stringify({ surveyId: id, answers: submitted, workspaceId: TEAM.id }),
+      state: { values: {} },
+    }));
+    await eventually(async () => (await stored())[0]?.completed);
+
+    const reopened = {
+      callback_id: `survey_modal_${id}`, state: { values: {} },
+      private_metadata: JSON.stringify({ page: 0, surveyId: id, totalPages: 2, answers: { answer_0: '1' } }),
+    };
+    // Next page answers once the save is done
+    await postInteraction(viewSubmission('U_A', reopened));
+    assert.deepEqual(await stored(), [{ answers: submitted, completed: true }]);
+
+    // Closing is acknowledged before saving. A second person's close marks when the first is done
+    const close = userId => postInteraction({ ...viewSubmission(userId, reopened), type: 'view_closed', is_cleared: false });
+    await close('U_A');
+    await close('U_B');
+    const rows = await eventually(async () => { const r = await stored(); return r.length === 2 && r; });
+    assert.deepEqual(rows.find(r => r.completed), { answers: submitted, completed: true });
+    assert.deepEqual(rows.find(r => !r.completed), { answers: { answer_0: '1' }, completed: false });
+  });
+
   it('syncs every page of Slack members, without passwords', async () => {
     const res = await server.request('GET', '/api/users/sync', { token: adminToken });
     assert.equal(res.status, 200);

@@ -1824,7 +1824,8 @@ app.view({ callback_id: /^survey_modal_/, type: 'view_closed' }, async ({ ack, v
   await pool.query(
     `INSERT INTO responses (survey_id, user_id, answers, completed, workspace_id)
      VALUES ($1, $2, $3, false, $4)
-     ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
+     ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers
+     WHERE responses.completed IS NOT TRUE`,
     [surveyId, userId, JSON.stringify(currentAnswers), workspaceId]
   );
 });
@@ -2137,7 +2138,8 @@ app.view(/^survey_modal_/, async ({ ack, view, body, client }) => {
     await pool.query(
       `INSERT INTO responses (survey_id, user_id, answers, completed, workspace_id)
        VALUES ($1, $2, $3, false, $4)
-       ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
+       ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers
+       WHERE responses.completed IS NOT TRUE`,
       [surveyId, userId, JSON.stringify(currentAnswers), workspaceId]
     );
 
@@ -3408,7 +3410,7 @@ async function surveyForAnswers(surveyId) {
   return rows[0] || null;
 }
 
-// Public: save partial survey answers (no auth required)
+// Public: save partial survey answers (no auth required). Submitted answers are never replaced.
 receiver.app.put('/api/survey/token/:token/partial', async (req, res) => {
   try {
     const { token } = req.params;
@@ -3416,17 +3418,21 @@ receiver.app.put('/api/survey/token/:token/partial', async (req, res) => {
     if (tokenResult.rows.length === 0) return res.status(404).json({ error: 'Invalid link' });
     const record = tokenResult.rows[0];
     if (record.submitted_at) return res.status(410).json({ error: 'Already submitted' });
+    const sendResult = await pool.query('SELECT deadline FROM survey_sends WHERE id = $1', [record.send_id]);
+    const deadline = sendResult.rows[0]?.deadline || null;
+    if (deadline && new Date(deadline) < new Date()) return res.status(410).json({ error: 'Survey closed' });
     const survey = await surveyForAnswers(record.survey_id);
     if (!survey) return res.status(404).json({ error: 'Survey not found' });
     const answers = cleanAnswers(survey, req.body?.answers);
     if (!answers) return res.status(400).json({ error: 'Invalid answers' });
-    await pool.query(
+    const { rowCount } = await pool.query(
       `INSERT INTO responses (survey_id, user_id, answers, completed)
        VALUES ($1, $2, $3, false)
-       ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers`,
+       ON CONFLICT (survey_id, user_id) DO UPDATE SET answers = EXCLUDED.answers
+       WHERE responses.completed IS NOT TRUE`,
       [record.survey_id, record.user_id, JSON.stringify(answers)]
     );
-    res.json({ saved: true });
+    res.json({ saved: rowCount > 0 });
   } catch (error) {
     serverError(res, error);
   }
