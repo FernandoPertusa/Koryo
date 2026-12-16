@@ -1,3 +1,10 @@
+# Docker keeps logs forever by default; these hold emails and IP addresses
+x-logging: &bounded-logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -47,6 +54,7 @@ services:
     build:
       context: ../../server
     container_name: koryo-server
+    logging: *bounded-logs
     restart: unless-stopped
     env_file: .env
     environment:
@@ -71,7 +79,9 @@ services:
         NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL}
         NEXT_PUBLIC_UMAMI_SCRIPT_URL: ${NEXT_PUBLIC_UMAMI_SCRIPT_URL}
         NEXT_PUBLIC_UMAMI_WEBSITE_ID: ${NEXT_PUBLIC_UMAMI_WEBSITE_ID}
+        NEXT_PUBLIC_CONTACT_EMAIL: ${NEXT_PUBLIC_CONTACT_EMAIL:-}
     container_name: koryo-app
+    logging: *bounded-logs
     restart: unless-stopped
     environment:
       INTERNAL_API_URL: http://server:8080
@@ -86,6 +96,7 @@ services:
   edge:
     image: nginx:alpine
     container_name: koryo-edge
+    logging: *bounded-logs
     restart: unless-stopped
     volumes:
       - ./edge.conf:/etc/nginx/conf.d/default.conf:ro

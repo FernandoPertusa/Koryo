@@ -252,7 +252,7 @@ export default function PublicSurveyPage() {
 
         {/* Disclaimer */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#F5F3FF', border: '1px solid #DDD6FE', borderRadius: '8px', padding: '9px 14px', marginBottom: '24px', textAlign: 'center' }}>
-          <span style={{ color: '#6D28D9', fontSize: '0.78rem', fontWeight: 500 }}>Your name is never shown with your answers. Results only appear once {MIN_RESPONSES} people have answered.</span>
+          <span style={{ color: '#6D28D9', fontSize: '0.78rem', fontWeight: 500 }}>Your name is never shown with your answers. Results only appear once {MIN_RESPONSES} people have answered. <a href="/privacy" target="_blank" rel="noopener" style={{ color: 'inherit', textDecoration: 'underline' }}>Privacy</a></span>
         </div>
 
         {/* Page progress */}
