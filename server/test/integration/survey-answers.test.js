@@ -23,7 +23,7 @@ describe('answers sent through an email link', { skip: SKIP }, () => {
     const { rows: [{ token }] } = await server.db.query(
       'INSERT INTO email_survey_tokens (survey_id, send_id, user_id) VALUES ($1, $2, $3) RETURNING token', [id, send.id, admin.user.id]);
     const stored = async () => (await server.db.query('SELECT answers, completed FROM responses WHERE survey_id = $1', [id])).rows;
-    return { id, stored, link: `/api/survey/token/${token}` };
+    return { id, sendId: send.id, stored, link: `/api/survey/token/${token}` };
   }
 
   it('refuses unusable answers, stores nothing and leaves the link working', async () => {
@@ -59,6 +59,27 @@ describe('answers sent through an email link', { skip: SKIP }, () => {
     assert.deepEqual(await stored(), [{ answers: { answer_0: '8' }, completed: false }]);
     const reopened = await server.request('GET', link);
     assert.deepEqual(reopened.body.partial_answers, { answer_0: '8' });
+  });
+
+  it('never replaces submitted answers with a half-finished save from another link', async () => {
+    const { id, sendId, stored, link } = await survey();
+    const { rows: [{ token }] } = await server.db.query(
+      'INSERT INTO email_survey_tokens (survey_id, send_id, user_id) VALUES ($1, $2, $3) RETURNING token', [id, sendId, admin.user.id]);
+    const answers = { answer_0: '8', answer_1: '6' };
+    assert.equal((await server.request('POST', `${link}/submit`, { body: { answers } })).status, 200);
+
+    const res = await server.request('PUT', `/api/survey/token/${token}/partial`, { body: { answers: { answer_0: '1' } } });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.saved, false);
+    assert.deepEqual(await stored(), [{ answers, completed: true }]);
+  });
+
+  it('does not save a half-finished survey after the deadline', async () => {
+    const { sendId, stored, link } = await survey();
+    await server.db.query("UPDATE survey_sends SET deadline = NOW() - INTERVAL '1 minute' WHERE id = $1", [sendId]);
+    const res = await server.request('PUT', `${link}/partial`, { body: { answers: { answer_0: '8' } } });
+    assert.equal(res.status, 410);
+    assert.deepEqual(await stored(), []);
   });
 
   it('stores a comment with characters Postgres cannot hold, without them', async () => {
