@@ -18,7 +18,7 @@ const PLANS = [
     color: '#374151',
     accentBg: '#F9FAFB',
     border: '#E5E7EB',
-    features: ['Unlimited pulse surveys', 'Anonymous responses', 'Basic results dashboard', 'Weekly & monthly cadences', 'Email & Slack delivery'],
+    features: ['Unlimited pulse surveys', 'Answers shown without names', 'Basic results dashboard', 'Weekly & monthly cadences', 'Email & Slack delivery'],
   },
   {
     tier: 'ai',

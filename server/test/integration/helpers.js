@@ -190,6 +190,14 @@ async function signup(server, { company = 'Acme', name = 'Ada Admin', email, pas
   return { token: res.body.token, user: res.body.user, email: address, password, workspaceId: rows[0].workspace_id };
 }
 
+// Completes a survey for `count` made-up people, for tests that need results to be shown
+async function addResponses(server, surveyId, count, answers = {}) {
+  for (let i = 0; i < count; i += 1) {
+    await server.db.query('INSERT INTO responses (survey_id, user_id, answers, completed) VALUES ($1, $2, $3, true)',
+      [surveyId, `filler_${i}`, JSON.stringify(answers)]);
+  }
+}
+
 // A stand-in for Slack's Web API. `handlers` maps a method name ('users.list') to a function of
 // the call's params that returns the reply; other methods reply { ok: true }. Every call is
 // recorded in `calls`. Pass `url` to the server as SLACK_API_URL.
@@ -278,4 +286,4 @@ async function eventually(check, timeoutMs = 5000) {
   }
 }
 
-module.exports = { SKIP, TEST_JWT_SECRET, startServer, signup, startFakeSlack, startFakeSmtp, slackSignature, eventually };
+module.exports = { SKIP, TEST_JWT_SECRET, startServer, signup, addResponses, startFakeSlack, startFakeSmtp, slackSignature, eventually };

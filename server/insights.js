@@ -11,6 +11,9 @@ const OUTCOME_SUBS = new Set(['Engagement', 'Loyalty']);
 const DEMAND_SUBS = new Set(['Workload', 'Role-related stress', 'Balance']);
 const RESOURCE_SUBS = new Set(['Management Support', 'Caring', 'Autonomy', 'Openness', 'Recognition', 'Peer Relationships', 'Social Wellbeing']);
 
+// Results are only shown once this many people have answered, so an answer can't be traced to its
+// author in a small group. Fixed on purpose: employees are told this number before they answer.
+const MIN_RESPONSES = 5;
 const MIN_IMPACT_RESPONSES = 10; // below this a correlation is noise
 const MIN_IMPACT_WEIGHT = 0.2;
 const LOW_SAMPLE = 5;
@@ -292,4 +295,4 @@ function trendAlerts(latest, previous) {
   return alerts;
 }
 
-module.exports = { computeInsights, trendAlerts, pearson, computeEnps, MIN_IMPACT_RESPONSES };
+module.exports = { computeInsights, trendAlerts, pearson, computeEnps, MIN_IMPACT_RESPONSES, MIN_RESPONSES };
