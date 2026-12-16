@@ -41,8 +41,11 @@ function calculateNPS(responses: any[], npsIndex: number) {
 export default function ResultsPage() {
   const { user, isAIEnabled } = useAuth();
   const isPollsCreator = user?.app_role === 'polls_creator';
+  const isAdmin = user?.app_role === 'hr_admin';
   const [search, setSearch] = useState('');
   const [allSurveys, setAllSurveys] = useState<any[]>([]);
+  const [surveysLoaded, setSurveysLoaded] = useState(false);
+  const [sampleBusy, setSampleBusy] = useState(false);
   const [filteredSurveys, setFilteredSurveys] = useState<any[]>([]);
   const [selectedSurvey, setSelectedSurvey] = useState<any>(null);
   const [data, setData] = useState<any>(null);
@@ -120,8 +123,12 @@ export default function ResultsPage() {
     const res = await api.get('/api/surveys/with-stats');
     setAllSurveys(res.data.surveys);
     setFilteredSurveys(res.data.surveys);
+    setSurveysLoaded(true);
 
-    const eligible = res.data.surveys.filter((s: any) => s.survey_type !== 'polls' && s.response_count >= MIN_RESPONSES && s.last_sent_at);
+    const answered = res.data.surveys.filter((s: any) => s.survey_type !== 'polls' && s.response_count >= MIN_RESPONSES && s.last_sent_at);
+    // Sample surveys never share a chart with real ones
+    const real = answered.filter((s: any) => !s.is_sample);
+    const eligible = real.length > 0 ? real : answered;
     const results = await Promise.all(
       eligible.map((s: any) => api.get(`/api/surveys/${s.id}/results`).catch(() => null))
     );
@@ -313,6 +320,37 @@ export default function ResultsPage() {
     }
   };
 
+  const addSampleData = async () => {
+    setSampleBusy(true);
+    try {
+      const { data: { latest_id } } = await api.post('/api/sample-data');
+      const res = await api.get('/api/surveys/with-stats');
+      setSearch('');
+      loadAllSurveys();
+      const latest = res.data.surveys.find((s: any) => s.id === latest_id);
+      if (latest) loadResults(latest);
+    } catch {
+      alert('Could not add the sample data. Please try again.');
+    } finally {
+      setSampleBusy(false);
+    }
+  };
+
+  const removeSampleData = async () => {
+    setSampleBusy(true);
+    try {
+      await api.delete('/api/sample-data');
+      analyzeAbortRef.current?.abort();
+      resultsRequestRef.current++;
+      setSelectedSurvey(null); setData(null); setInsights(null); setTrends(null); setSearch('');
+      await loadAllSurveys();
+    } catch {
+      alert('Could not remove the sample data. Please try again.');
+    } finally {
+      setSampleBusy(false);
+    }
+  };
+
   // Set once the tour has opened (or tried to open) a result, so a failed load isn't retried on every nudge
   const tourOpenedRef = useRef(false);
   useTourAction(action => {
@@ -421,6 +459,8 @@ export default function ResultsPage() {
     );
   };
 
+  const hasSample = allSurveys.some(s => s.is_sample);
+  const hasRealResults = allSurveys.some(s => !s.is_sample && s.survey_type !== 'polls' && s.response_count >= MIN_RESPONSES);
   const structure = buildStructure();
   const responseRate = data ? Math.round((data.responded / Math.max(data.sent_to, 1)) * 100) : 0;
   const globalScore = data ? overallScore(data.questions, data.responses) : null;
@@ -580,6 +620,26 @@ export default function ResultsPage() {
             </button>
           </div>
         </div>
+
+        {/* SAMPLE DATA: offered until a real survey has results to show */}
+        {isAdmin && activeResultsTab === 'engagement' && surveysLoaded && (hasSample ? (
+          <div className="bg-indigo-50 border border-indigo-100 rounded-xl px-5 py-3 mb-6 flex items-center justify-between gap-3 flex-wrap">
+            <p className="text-sm text-gray-700">Surveys that start with “Sample” are made up. No real person answered them.</p>
+            <button onClick={removeSampleData} disabled={sampleBusy} className="bg-white border text-gray-600 px-3 py-1.5 rounded-lg text-sm hover:bg-gray-100">
+              {sampleBusy ? 'Removing…' : 'Remove sample data'}
+            </button>
+          </div>
+        ) : !hasRealResults && (
+          <div className="bg-white rounded-xl shadow p-5 mb-6 flex items-center justify-between gap-4 flex-wrap">
+            <div style={{ flex: '1 1 260px' }}>
+              <p className="font-semibold text-gray-800">See what results look like</p>
+              <p className="text-sm text-gray-500 mt-1">Add two made-up surveys, already answered by 12 people who don’t exist. Only your company sees them, and you can remove them at any time.</p>
+            </div>
+            <button onClick={addSampleData} disabled={sampleBusy} className="text-white px-4 py-2 rounded-lg text-sm font-semibold" style={{ background: sampleBusy ? '#C7D2FE' : '#4F46E5' }}>
+              {sampleBusy ? 'Adding…' : 'Add sample data'}
+            </button>
+          </div>
+        ))}
 
         {/* AI TREND ALERTS — engagement only */}
         {activeResultsTab === 'engagement' && timelineAll.length >= 2 && (
