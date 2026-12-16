@@ -1325,7 +1325,8 @@ receiver.app.delete('/api/sample-data', requireAuth, requireRole('hr_admin'), as
     const ids = rows.map(r => r.id);
     await client.query('DELETE FROM response_comments WHERE survey_id = ANY($1)', [ids]);
     await client.query('DELETE FROM responses WHERE survey_id = ANY($1)', [ids]);
-    await client.query('DELETE FROM surveys WHERE id = ANY($1)', [ids]); // its sends go with it
+    await client.query('DELETE FROM survey_sends WHERE survey_id = ANY($1)', [ids]);
+    await client.query('DELETE FROM surveys WHERE id = ANY($1)', [ids]);
     await client.query('COMMIT');
     res.json({ deleted: ids.length });
   } catch (error) {
@@ -3438,6 +3439,9 @@ receiver.app.post('/api/surveys/:id/remind', requireAuth, requireRole('hr_admin'
     if (!workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const { message } = req.body;
     const { id } = req.params;
+
+    const sample = await pool.query('SELECT 1 FROM surveys WHERE id = $1 AND workspace_id = $2 AND is_sample', [id, workspaceId]);
+    if (sample.rows.length > 0) return res.status(400).json({ error: SAMPLE_NOT_SENT });
 
     const sends = await pool.query(
       'SELECT user_ids FROM survey_sends WHERE survey_id = $1 AND workspace_id = $2',

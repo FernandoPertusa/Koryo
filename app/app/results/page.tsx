@@ -325,7 +325,6 @@ export default function ResultsPage() {
     try {
       const { data: { latest_id } } = await api.post('/api/sample-data');
       const res = await api.get('/api/surveys/with-stats');
-      setActiveResultsTab('engagement');
       setSearch('');
       loadAllSurveys();
       const latest = res.data.surveys.find((s: any) => s.id === latest_id);

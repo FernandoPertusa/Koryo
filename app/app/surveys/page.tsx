@@ -964,7 +964,7 @@ export default function SurveysPage() {
                               );
                             })()}
                             <button
-                              onClick={() => { setCloningSurvey(s); setCloneTitle(`Copy of ${s.title}`); }}
+                              onClick={() => { setCloningSurvey(s); setCloneTitle(s.is_sample ? s.title.replace(/^Sample: /, '') : `Copy of ${s.title}`); }}
                               className="text-xs text-indigo-500 px-3 py-1.5 rounded-lg border bg-indigo-50 hover:bg-indigo-100"
                             >
                               Clone

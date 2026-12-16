@@ -68,13 +68,14 @@ describe('sample data', { skip: SKIP }, () => {
     assert.match((await call('GET', '/api/ai/trends')).body.latestSurvey, /^Sample/); // one real survey can't show a trend yet
   });
 
-  it('cannot be sent or scheduled, but a copy is a normal survey', async () => {
+  it('cannot be sent, scheduled or reminded, but a copy is a normal survey', async () => {
     const admin = await signup(server);
     const call = as(admin);
     const { body: { latest_id: id } } = await call('POST', '/api/sample-data');
     const body = { user_ids: [admin.user.id], scheduled_at: '2030-01-01T10:00:00Z' };
     assert.equal((await call('POST', `/api/surveys/${id}/send`, body)).status, 400);
     assert.equal((await call('POST', `/api/surveys/${id}/schedule`, body)).status, 400);
+    assert.equal((await call('POST', `/api/surveys/${id}/remind`, { message: 'Hi' })).status, 400);
     assert.equal((await call('POST', `/api/surveys/${id}/clone`, { title: 'Mine' })).body.survey.is_sample, false);
   });
 
