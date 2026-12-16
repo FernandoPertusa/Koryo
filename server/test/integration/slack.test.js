@@ -4,7 +4,7 @@
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const jwt = require('jsonwebtoken');
-const { SKIP, TEST_JWT_SECRET, startServer, startFakeSlack, slackSignature, eventually } = require('./helpers');
+const { SKIP, TEST_JWT_SECRET, startServer, startFakeSlack, slackSignature, eventually, addResponses } = require('./helpers');
 
 const TEAM = { id: 'T_TEST', name: 'Test Team' };
 const member = id => ({ id, team_id: TEAM.id, real_name: `Member ${id}`, profile: { email: `${id.toLowerCase()}@example.test` } });
@@ -121,15 +121,16 @@ describe('Slack flows', { skip: SKIP }, () => {
       token: adminToken,
       body: { title: 'Lunch', questions: [{ text: 'Pizza or sushi?', type: 'choice', options: ['Pizza', 'Sushi'] }], survey_type: 'polls' },
     });
+    await addResponses(server, poll.body.id, 4, { answer_0: 'Pizza' });
     await postInteraction(viewSubmission('U_A', {
       callback_id: `poll_modal_${poll.body.id}`,
       state: { values: { q0: { poll_answer_0: { type: 'static_select', selected_option: { value: 'Sushi' } } } } },
     }));
     const results = await eventually(async () => {
       const res = await server.request('GET', `/api/surveys/${poll.body.id}/results`, { token: adminToken });
-      return res.body.responses?.length === 1 && res.body;
+      return res.body.responses?.length === 5 && res.body;
     });
-    assert.deepEqual(results.responses[0].answers, { answer_0: 'Sushi' });
+    assert.equal(results.responses.filter(r => r.answers.answer_0 === 'Sushi').length, 1);
   });
 
   it('keeps submitted answers when the survey is opened again and left half-way', async () => {

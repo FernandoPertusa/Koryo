@@ -177,7 +177,7 @@ const MORE_STEPS: Step[] = [
     id: 'results-score', section: 'Results', route: '/results', action: 'results:open-first',
     selector: '[data-tour="results-score"]',
     title: 'Score and eNPS',
-    body: 'The overall score from 0 to 10. Switch to eNPS to see promoters, passives and detractors.',
+    body: 'The overall score from 0 to 10, shown once 5 people have answered. Switch to eNPS to see promoters, passives and detractors.',
     roles: ADMIN,
   },
   {
@@ -191,7 +191,7 @@ const MORE_STEPS: Step[] = [
     id: 'results-breakdown', section: 'Results', route: '/results', action: 'results:open-first',
     selector: '[data-tour="results-breakdown"]',
     title: 'By category',
-    body: 'Scores per category, lowest first, with each question and its anonymous comments. Switch to the radar chart for the big picture.',
+    body: 'Scores per category, lowest first, with each question and its comments, without names. Switch to the radar chart for the big picture.',
     roles: ADMIN,
   },
   {

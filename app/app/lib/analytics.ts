@@ -1,5 +1,5 @@
 // What Umami may record. Survey links carry a personal single-use code and answers are promised to
-// be anonymous, so those pages are never sent. Other query strings can hold session or password
+// be shown without names, so those pages are never sent. Other query strings can hold session or password
 // reset tokens, so only campaign tags (utm_*) survive.
 
 type UmamiPayload = { url?: string; referrer?: string; [key: string]: unknown };

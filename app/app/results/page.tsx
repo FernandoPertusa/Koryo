@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef } from 'react';
 import api, { streamAI, StreamError, type AISummary } from '../lib/api';
 import { overallScore, roundScore } from '../lib/scores';
+import { MIN_RESPONSES } from '../lib/minResponses';
 import { resultsPdf } from '../lib/resultsPdf';
 import { useAuth } from '../context/AuthContext';
 import { useTourAction } from '../components/Tour';
@@ -120,7 +121,7 @@ export default function ResultsPage() {
     setAllSurveys(res.data.surveys);
     setFilteredSurveys(res.data.surveys);
 
-    const eligible = res.data.surveys.filter((s: any) => s.survey_type !== 'polls' && s.response_count > 0 && s.last_sent_at);
+    const eligible = res.data.surveys.filter((s: any) => s.survey_type !== 'polls' && s.response_count >= MIN_RESPONSES && s.last_sent_at);
     const results = await Promise.all(
       eligible.map((s: any) => api.get(`/api/surveys/${s.id}/results`).catch(() => null))
     );
@@ -290,7 +291,7 @@ export default function ResultsPage() {
     setSelectedSurvey(survey); setLoading(true); setInsights(null);
     setOpenCategories({}); setAllExpanded(false); setActiveTab('categories');
     // Start loading the AI model (~15 s on CPU) in case they click "Analyze with AI"
-    if (isAIEnabled && survey.response_count > 0) api.post('/api/ai/warmup', { task: 'analyze' }).catch(() => {});
+    if (isAIEnabled && survey.response_count >= MIN_RESPONSES) api.post('/api/ai/warmup', { task: 'analyze' }).catch(() => {});
     if (radarChartRef.current) { radarChartRef.current.destroy(); radarChartRef.current = null; }
     const isPoll = survey.survey_type === 'polls';
     const requestId = ++resultsRequestRef.current;
@@ -298,7 +299,7 @@ export default function ResultsPage() {
       const [res, ins] = await Promise.all([
         api.get(`/api/surveys/${survey.id}/results`),
         // Insights are a bonus: the results still show if they fail
-        isPoll || survey.response_count === 0 ? null : api.get(`/api/surveys/${survey.id}/insights`).catch(() => null),
+        isPoll || survey.response_count < MIN_RESPONSES ? null : api.get(`/api/surveys/${survey.id}/insights`).catch(() => null),
       ]);
       if (requestId !== resultsRequestRef.current) return;
       setData(res.data);
@@ -317,7 +318,7 @@ export default function ResultsPage() {
   useTourAction(action => {
     if (action === 'results:open-first' && !selectedSurvey && !tourOpenedRef.current) {
       const inTab = filteredSurveys.filter(s => (s.survey_type || 'engagement') === activeResultsTab);
-      const first = inTab.find(s => s.response_count > 0) || inTab[0];
+      const first = inTab.find(s => s.response_count >= MIN_RESPONSES) || inTab[0];
       if (first) { tourOpenedRef.current = true; loadResults(first); }
     }
     if (action === 'reset') {
@@ -800,7 +801,15 @@ export default function ResultsPage() {
                           </div>
                         </div>
 
-                        {selectedSurvey?.survey_type === 'polls' ? (
+                        {data.withheld ? (
+                          /* TOO FEW RESPONSES: the server sends no answers */
+                          <div className="bg-white rounded-xl border px-5 py-6 text-center">
+                            <p className="text-sm font-semibold text-gray-800">Results appear once {MIN_RESPONSES} people have answered</p>
+                            <p className="text-sm text-gray-500 mt-1">
+                              {data.responded} so far. In a small group it is easy to guess who said what, so scores and comments stay hidden until then.
+                            </p>
+                          </div>
+                        ) : selectedSurvey?.survey_type === 'polls' ? (
                           /* POLL RESULTS */
                           <div className="mt-3">
                             {data.questions.map((q: any, i: number) => {

@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
 import { useParams } from 'next/navigation';
+import { MIN_RESPONSES } from '../../lib/minResponses';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 const QUESTIONS_PER_PAGE = 5;
@@ -250,8 +251,8 @@ export default function PublicSurveyPage() {
         {!deadline && <div style={{ marginBottom: '8px' }} />}
 
         {/* Disclaimer */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#F5F3FF', border: '1px solid #DDD6FE', borderRadius: '8px', padding: '9px 14px', marginBottom: '24px' }}>
-          <span style={{ color: '#6D28D9', fontSize: '0.78rem', fontWeight: 500 }}>Your responses are anonymous and confidential</span>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#F5F3FF', border: '1px solid #DDD6FE', borderRadius: '8px', padding: '9px 14px', marginBottom: '24px', textAlign: 'center' }}>
+          <span style={{ color: '#6D28D9', fontSize: '0.78rem', fontWeight: 500 }}>Your name is never shown with your answers. Results only appear once {MIN_RESPONSES} people have answered.</span>
         </div>
 
         {/* Page progress */}
