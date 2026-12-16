@@ -9,6 +9,8 @@ listed here until a fix lands; each fix PR removes its own lines.
 
 ## Bugs
 
+- People who left Slack are hidden from the Users page, so an HR admin can't delete them or their
+  answers there; only the API can.
 - Slack modal submissions don't check the survey deadline (expired messages are deleted, open modals aren't).
 - An installer from an old install who never set a password keeps the placeholder hash of their
   old email if Slack later changes their email; login only refuses the current address.

@@ -1074,7 +1074,7 @@ receiver.app.delete('/api/super-admin/workspaces/:slack_team_id', requireAuth, r
 
     // Delete all workspace data in order (respect FK dependencies where they exist)
     const wid = slack_team_id;
-    await pool.query('DELETE FROM response_comments  WHERE workspace_id = $1', [wid]);
+    await pool.query('DELETE FROM response_comments  WHERE workspace_id = $1 OR survey_id IN (SELECT id FROM surveys WHERE workspace_id = $1)', [wid]);
     await pool.query('DELETE FROM email_survey_tokens WHERE survey_id IN (SELECT id FROM surveys WHERE workspace_id = $1)', [wid]);
     // Answers sent through an email link don't carry the company's id, so also by survey
     await pool.query('DELETE FROM responses           WHERE workspace_id = $1 OR survey_id IN (SELECT id FROM surveys WHERE workspace_id = $1)', [wid]);
@@ -1396,7 +1396,7 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
             </div>
 
             <p style="text-align:center;color:#A5B4FC;font-size:0.7rem;margin-top:24px;">
-              Sent by <a href="${APP_URL}" style="color:#A5B4FC;text-decoration:none;font-weight:600;">Koryo</a> &nbsp;&#183;&nbsp; Employee Experience
+              Sent by <a href="${APP_URL}" style="color:#A5B4FC;text-decoration:none;font-weight:600;">Koryo</a> &nbsp;&#183;&nbsp; Employee Experience &nbsp;&#183;&nbsp; <a href="${APP_URL}/privacy" style="color:#A5B4FC;">Privacy</a>
             </p>
           </div>
           </body>
@@ -2237,7 +2237,7 @@ app.view(/^survey_confirm_/, async ({ ack, view, body, client }) => {
     text: 'Thank you for your feedback! 🎉 Your answers have been recorded.',
   });
 
-  console.log(`Survey ${surveyId} completed by ${userId}`);
+  console.log(`Survey ${surveyId} completed`);
 });
 
 receiver.app.get("/api/groups", requireAuth, requireRole('hr_admin'), async (req, res) => {
@@ -2462,6 +2462,9 @@ receiver.app.delete('/api/users/:id', requireAuth, requireRole('hr_admin'), asyn
       await client.query(`DELETE FROM ${table} WHERE user_id = $1 AND survey_id IN (SELECT id FROM surveys WHERE workspace_id = $2)`, [userId, workspaceId]);
     }
     await client.query('DELETE FROM user_preferences WHERE user_id = $1 AND workspace_id = $2', [userId, workspaceId]);
+    await client.query('UPDATE groups SET member_ids = array_remove(member_ids, $1) WHERE workspace_id = $2 AND $1 = ANY(member_ids)', [userId, workspaceId]);
+    await client.query('UPDATE surveys SET scheduled_user_ids = array_remove(scheduled_user_ids, $1) WHERE workspace_id = $2 AND $1 = ANY(scheduled_user_ids)', [userId, workspaceId]);
+    await client.query('UPDATE survey_sends SET user_ids = array_remove(user_ids, $1) WHERE workspace_id = $2 AND $1 = ANY(user_ids)', [userId, workspaceId]);
     await client.query('DELETE FROM password_reset_tokens WHERE user_id = $1', [userId]);
     await client.query('DELETE FROM email_survey_tokens WHERE user_id = $1', [userId]).catch(() => {});
     await client.query('DELETE FROM users WHERE id = $1 AND workspace_id = $2', [userId, workspaceId]);

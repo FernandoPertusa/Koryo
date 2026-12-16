@@ -8,9 +8,10 @@ const SECTIONS: { title: string; points: string[] }[] = [
   {
     title: 'What is stored',
     points: [
-      'Your name, email and role, and your password as a hash. If your company connects Slack, also your Slack user id.',
+      'Your name and email, and your password as a hash. If your company connects Slack, also your Slack user id.',
+      'What your company adds about you: job title, start date, groups and any other field it creates.',
       'Surveys, who they were sent to, and the scores and comments people give.',
-      'Server logs, which include IP addresses.',
+      'Server logs, which include IP addresses and some email addresses.',
     ],
   },
   {
@@ -24,7 +25,7 @@ const SECTIONS: { title: string; points: string[] }[] = [
   {
     title: 'Where it goes',
     points: [
-      'AI summaries and suggestions are written by a model that runs with Koryo. Answers are not sent to an outside AI company.',
+      'AI summaries and suggestions are written by an open model on the operator’s own server. Answers are not sent to an outside AI company.',
       'Emails go through an email provider, and Slack messages and forms go through Slack if your company connects it.',
       'Visits may be counted with self-hosted, cookie-free analytics: page, referring site, device type and approximate location. Survey pages are never counted.',
     ],
@@ -32,8 +33,8 @@ const SECTIONS: { title: string; points: string[] }[] = [
   {
     title: 'How long it is kept',
     points: [
-      'Until it is deleted. An HR admin can delete people and surveys, with their answers. Whoever runs this server can delete a whole company.',
-      'Backups keep deleted data until they expire. With Koryo’s standard setup that takes up to 6 months.',
+      'Until it is deleted. An HR admin can delete people and surveys, with their answers. Whoever runs this server can delete a whole company, and people who already left its Slack.',
+      'Backups and logs keep deleted data until they are replaced by newer ones. With Koryo’s standard setup, backups last about 6 months.',
     ],
   },
 ];

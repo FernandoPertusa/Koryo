@@ -24,16 +24,24 @@ describe('deleting data', { skip: SKIP }, () => {
     await server.db.query('INSERT INTO responses (survey_id, user_id, completed) VALUES ($1, $2, true)', [id, people.email]);
     await server.db.query('INSERT INTO responses (survey_id, user_id, completed, workspace_id) VALUES ($1, $2, true, $3)', [id, people.slack, admin.workspaceId]);
     await server.db.query("INSERT INTO response_comments (survey_id, user_id, question_index, comment, workspace_id) VALUES ($1, $2, 0, 'Hi', $3)", [id, people.slack, admin.workspaceId]);
+    const everyone = Object.values(people);
+    await server.db.query('INSERT INTO survey_sends (survey_id, user_ids, workspace_id) VALUES ($1, $2, $3)', [id, everyone, admin.workspaceId]);
+    await server.db.query("INSERT INTO groups (name, member_ids, workspace_id) VALUES ('All', $1, $2)", [everyone, admin.workspaceId]);
+    await server.db.query('UPDATE surveys SET scheduled_user_ids = $1 WHERE id = $2', [everyone, id]);
+    const listed = async () => (await server.db.query(
+      `SELECT user_ids, member_ids, scheduled_user_ids FROM surveys s
+       JOIN survey_sends ss ON ss.survey_id = s.id JOIN groups g ON g.workspace_id = s.workspace_id WHERE s.id = $1`, [id])).rows[0];
     const left = async table => (await server.db.query(`SELECT user_id FROM ${table} WHERE survey_id = $1`, [id])).rows.map(r => r.user_id);
-    return { admin, people, left };
+    return { admin, people, left, listed };
   }
 
   it('removes the answers and comments of a deleted person, and nobody else\'s', async () => {
-    const { admin, people, left } = await company();
+    const { admin, people, left, listed } = await company();
     const other = await company();
     const remove = id => server.request('DELETE', `/api/users/${id}`, { token: admin.token });
     assert.equal((await remove(people.email)).status, 200);
     assert.deepEqual(await left('responses'), [people.slack]);
+    assert.deepEqual(await listed(), { user_ids: [people.slack], member_ids: [people.slack], scheduled_user_ids: [people.slack] });
     assert.equal((await remove(people.slack)).status, 200);
     assert.deepEqual(await left('responses'), []);
     assert.deepEqual(await left('response_comments'), []);
