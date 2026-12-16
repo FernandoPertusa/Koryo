@@ -3,7 +3,7 @@
 // What the public survey links accept, from the request to the stored row and the Results API
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { SKIP, startServer, signup } = require('./helpers');
+const { SKIP, startServer, signup, addResponses } = require('./helpers');
 
 describe('answers sent through an email link', { skip: SKIP }, () => {
   let server, admin;
@@ -37,8 +37,9 @@ describe('answers sent through an email link', { skip: SKIP }, () => {
 
     const ok = await server.request('POST', `${link}/submit`, { body: { answers: { answer_0: '8', answer_1: '6', comment_1: 'Busy month' } } });
     assert.equal(ok.status, 200);
+    await addResponses(server, id, 4);
     const results = await server.request('GET', `/api/surveys/${id}/results`, { token: admin.token });
-    assert.deepEqual(results.body.responses, [{ answers: { answer_0: '8', answer_1: '6', comment_1: 'Busy month' } }]);
+    assert.deepEqual(results.body.responses[0], { answers: { answer_0: '8', answer_1: '6', comment_1: 'Busy month' } });
     assert.deepEqual(results.body.comments, { 1: ['Busy month'] });
   });
 

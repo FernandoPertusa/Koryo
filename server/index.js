@@ -9,7 +9,7 @@ const { validTimeZone, formatDeadline } = require('./deadline');
 const {
   CATEGORY_LIST, categorizeSchema, suggestSchema, normalizeClassification, createArrayItemExtractor, readOllamaStream,
 } = require('./ai-helpers');
-const { computeInsights, trendAlerts } = require('./insights');
+const { computeInsights, trendAlerts, MIN_RESPONSES } = require('./insights');
 const { escapeHtml } = require('./email-html');
 const { cleanAnswers, missingAnswers } = require('./survey-answers');
 const { mapWithConcurrency } = require('./concurrency');
@@ -1388,7 +1388,7 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
                 <div style="margin-top:28px;padding-top:20px;border-top:1px solid #F3F4F6;display:flex;align-items:center;gap:8px;">
                   <img src="${appUrl}/icons/icons8-bloquear-24.png" width="16" height="16" style="flex-shrink:0;" alt="" />
                   <p style="color:#9CA3AF;font-size:0.75rem;margin:0;line-height:1.5;">
-                    This link is personal and single-use. Do not share it with others. Your responses are anonymous and confidential.
+                    This link is personal and single-use. Do not share it with others. Your name is never shown with your answers, and results only appear once ${MIN_RESPONSES} people have answered.
                   </p>
                 </div>
               </div>
@@ -1455,6 +1455,17 @@ receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin'
     const lastSentAt = sendsResult.rows[0]?.sent_at || null;
     // Usuarios únicos que han respondido (no número de respuestas)
     const uniqueResponders = [...new Set(responsesResult.rows.map(r => r.user_id))];
+    const participation = {
+      title: survey.title,
+      questions: survey.questions,
+      sent_to: allSentIds.length,
+      responded: uniqueResponders.length,
+      last_sent_at: lastSentAt,
+    };
+    // In a small group an answer is easy to trace, so none of it leaves the server
+    if (uniqueResponders.length < MIN_RESPONSES) {
+      return res.json({ ...participation, withheld: true, responses: [], comments: {} });
+    }
 
     const commentsResult = await pool.query(
       `SELECT question_index, array_agg(comment) as comments
@@ -1481,13 +1492,10 @@ receiver.app.get('/api/surveys/:id/results', requireAuth, requireRole('hr_admin'
     });
 
     res.json({
-      title: survey.title,
-      questions: survey.questions,
-      // Anonymous by design: answers only, never who gave them
+      ...participation,
+      withheld: false,
+      // Answers only, never who gave them
       responses: responsesResult.rows.map(r => ({ answers: r.answers })),
-      sent_to: allSentIds.length,
-      responded: uniqueResponders.length,
-      last_sent_at: lastSentAt,
       comments: commentsByQuestion,
     });
   } catch (error) {
@@ -1519,7 +1527,7 @@ async function loadSurveyData(surveyId) {
   return { responses: responses.rows, comments, sentTo, lastSentAt };
 }
 
-// Engagement surveys of a workspace that were sent and have answers, newest first
+// Engagement surveys of a workspace that were sent and have enough answers to show, newest first
 async function answeredSurveysBefore(workspaceId, { before = null, excludeId = null, limit = 1 } = {}) {
   const { rows } = await pool.query(
     `SELECT s.id, s.title, s.questions, MAX(ss.sent_at) AS last_sent_at
@@ -1527,21 +1535,25 @@ async function answeredSurveysBefore(workspaceId, { before = null, excludeId = n
      WHERE s.workspace_id = $1
        AND COALESCE(s.survey_type, 'engagement') <> 'polls'
        AND ($2::int IS NULL OR s.id <> $2::int)
-       AND EXISTS (SELECT 1 FROM responses r WHERE r.survey_id = s.id AND r.completed = true)
+       AND (SELECT COUNT(DISTINCT r.user_id) FROM responses r WHERE r.survey_id = s.id AND r.completed = true) >= $5
      GROUP BY s.id
      HAVING $3::timestamptz IS NULL OR MAX(ss.sent_at) < $3::timestamptz
      ORDER BY last_sent_at DESC, s.id DESC
      LIMIT $4`,
-    [workspaceId, excludeId, before, limit]
+    [workspaceId, excludeId, before, limit, MIN_RESPONSES]
   );
   return rows;
 }
 
+const TOO_FEW_RESPONSES = `Results appear once at least ${MIN_RESPONSES} people have answered.`;
+
+// null when the survey doesn't exist; { withheld: true } when too few people have answered
 async function loadSurveyInsights(surveyId, workspaceId) {
   const { rows } = await pool.query('SELECT id, title, questions FROM surveys WHERE id = $1 AND workspace_id = $2', [surveyId, workspaceId]);
   const survey = rows[0];
   if (!survey) return null;
   const data = await loadSurveyData(survey.id);
+  if (new Set(data.responses.map(r => r.user_id)).size < MIN_RESPONSES) return { withheld: true };
   let previous = null;
   if (data.lastSentAt) {
     const [prev] = await answeredSurveysBefore(workspaceId, { before: data.lastSentAt, excludeId: survey.id });
@@ -1567,6 +1579,7 @@ receiver.app.get('/api/surveys/:id/insights', requireAuth, requireRole('hr_admin
     if (!Number.isInteger(surveyId)) return res.status(400).json({ error: 'Invalid survey id' });
     const loaded = await loadSurveyInsights(surveyId, req.workspaceId);
     if (!loaded) return res.status(404).json({ error: 'Survey not found' });
+    if (loaded.withheld) return res.status(422).json({ error: TOO_FEW_RESPONSES });
     const { comments, ...insights } = loaded.insights; // comments already come with /results
     res.json(insights);
   } catch (error) {
@@ -1581,12 +1594,11 @@ receiver.app.get('/api/ai/trends', requireAuth, requireRole('hr_admin', 'polls_c
     if (!req.workspaceId) return res.status(400).json({ error: 'Please log in again' });
     const latestTwo = await answeredSurveysBefore(req.workspaceId, { limit: 2 });
     if (latestTwo.length < 2) {
-      return res.json({ message: 'You need at least two answered surveys to compare', surveysFound: latestTwo.length });
+      return res.json({ message: `You need two surveys with at least ${MIN_RESPONSES} responses each to compare`, surveysFound: latestTwo.length });
     }
-    const loaded = await loadSurveyInsights(latestTwo[0].id, req.workspaceId);
-    const { insights, survey } = loaded;
-    if (!insights.previous) {
-      return res.json({ message: 'You need at least two answered surveys to compare', surveysFound: 1 });
+    const { insights, survey } = await loadSurveyInsights(latestTwo[0].id, req.workspaceId);
+    if (!insights?.previous) {
+      return res.json({ message: `You need two surveys with at least ${MIN_RESPONSES} responses each to compare`, surveysFound: 1 });
     }
     res.json({
       latestSurvey: survey.title,
@@ -1607,6 +1619,10 @@ function buildSurveyBlocks(survey, surveyId) {
         type: 'mrkdwn',
         text: `*${survey.title}*\nYour opinion matters. Tap the button below to answer — it only takes a moment.`,
       },
+    },
+    {
+      type: 'context',
+      elements: [{ type: 'mrkdwn', text: `Your name is never shown with your answers. Results only appear once ${MIN_RESPONSES} people have answered.` }],
     },
     { type: 'divider' },
     {
@@ -1928,7 +1944,7 @@ app.action(/^add_comment_/, async ({ action, ack, body, client }) => {
     {
       type: 'input',
       block_id: 'comment_block',
-      label: { type: 'plain_text', text: 'Your comment (anonymous)' },
+      label: { type: 'plain_text', text: 'Your comment (shown without your name)' },
       element: {
         type: 'plain_text_input',
         action_id: 'comment_input',
@@ -3011,6 +3027,7 @@ receiver.app.post('/api/analyze', requireAuth, requireRole('hr_admin', 'polls_cr
     return res.status(500).json({ error: 'Could not compute insights' });
   }
   if (!loaded) return res.status(404).json({ error: 'Survey not found' });
+  if (loaded.withheld) return res.status(422).json({ error: TOO_FEW_RESPONSES });
   const { survey, insights } = loaded;
   // eNPS-only pulses have no areas but still get a headline
   if (!insights.drivers.length && !insights.enps) return res.status(422).json({ error: 'There are no scored answers to analyze yet' });

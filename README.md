@@ -54,6 +54,7 @@ device:
 - **Partial answer saving** — answers saved on each page; the survey pre-fills if reopened mid-way
 
 ### Results dashboard
+- Hidden until at least 5 people have answered, so nobody can be singled out in a small group
 - Response rate, average score, and per-category breakdown
 - Individual question scores with comment collection
 - Score-over-time timeline (global, by category, or eNPS view)
@@ -318,8 +319,11 @@ variables/secrets. On Vercel, set `NEXT_PUBLIC_API_URL` to the Cloud Run service
 
 ## Key design decisions
 
-- **Anonymous by design** — answers are stored without a user reference in the results view;
-  completion status (responded/not) is tracked separately from answer content
+- **Confidential, not anonymous** — results never say who gave an answer, and scores, comments, AI
+  summaries and exports stay hidden until 5 people have answered; the server doesn't send them
+  before that. The database does keep the user next to each response (to save half-finished
+  surveys, avoid duplicates and remind only who hasn't answered), so whoever runs the server could
+  look it up
 - **Idempotent webhooks** — Stripe webhook handlers use `ON CONFLICT DO UPDATE` so duplicate
   events are safe to replay
 - **Encrypted bot tokens** — Slack OAuth tokens are stored with AES-256-CBC encryption derived

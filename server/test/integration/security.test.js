@@ -4,7 +4,7 @@ const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { SKIP, startServer, signup } = require('./helpers');
+const { SKIP, startServer, signup, addResponses } = require('./helpers');
 
 const SUPER_ADMIN_ID = 'u_super_admin_test';
 
@@ -137,9 +137,10 @@ describe('security', { skip: SKIP }, () => {
       `INSERT INTO responses (survey_id, user_id, answers, completed, workspace_id) VALUES ($1, $2, $3, true, $4)`,
       [created.body.id, admin.user.id, JSON.stringify({ answer_0: '8' }), admin.workspaceId]
     );
+    await addResponses(server, created.body.id, 4, { answer_0: '8' });
     const res = await server.request('GET', `/api/surveys/${created.body.id}/results`, { token: admin.token });
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body.responses, [{ answers: { answer_0: '8' } }]);
+    assert.deepEqual(res.body.responses, Array(5).fill({ answers: { answer_0: '8' } }));
   });
 });
 
