@@ -79,13 +79,20 @@ export default function PublicSurveyPage() {
     setSavedComments(prev => new Set([...prev, idx]));
   };
 
+  // 410: the survey closed, or was already answered, while this page was open
+  const showEnded = async (res: Response) => {
+    const data = await res.json().catch(() => ({}));
+    setStatus(data.error === 'Survey closed' ? 'closed' : 'already_submitted');
+  };
+
   const savePartial = async (currentAnswers: Record<string, string>) => {
     try {
-      await fetch(`${API_URL}/api/survey/token/${token}/partial`, {
+      const res = await fetch(`${API_URL}/api/survey/token/${token}/partial`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ answers: currentAnswers }),
       });
+      if (res.status === 410) await showEnded(res);
     } catch { /* non-critical */ }
   };
 
@@ -142,7 +149,7 @@ export default function PublicSurveyPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ answers }),
       });
-      if (res.status === 410) { setStatus('already_submitted'); return; }
+      if (res.status === 410) { await showEnded(res); return; }
       if (!res.ok) {
         const data = await res.json();
         setErrorMsg(data.error || 'Submission failed. Please try again.');
