@@ -12,7 +12,7 @@ const sora = Sora({
 
 export const metadata: Metadata = {
   title: "Koryo",
-  description: "Employee Experience nativo en Slack",
+  description: "Employee pulse surveys by Slack or email. Open source and self-hosted.",
 };
 
 export default function RootLayout({

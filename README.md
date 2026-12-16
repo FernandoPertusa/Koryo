@@ -40,6 +40,8 @@ device:
   from the Users page; this imports its members and enables Slack DM delivery, while keeping all
   surveys, responses and users already created
 - Or install straight from Slack (`/api/slack/install-url`) if you'd rather start there
+- **Privacy page** at `/privacy`: what is stored, who sees it and for how long. Set
+  `NEXT_PUBLIC_CONTACT_EMAIL` so people can reach you
 - **Guided product tour** — a 5-step intro on first login, plus an optional "Show me more"
   walkthrough of Users, Surveys and Results (role-aware; it opens menus and forms to show them but
   never saves or sends anything). Replay it any time from Settings → Product tour

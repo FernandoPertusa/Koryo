@@ -11,7 +11,7 @@ export default function AuthShell({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
-  const isPublicPage = pathname === '/login' || pathname === '/reset-password' || pathname.startsWith('/survey/') || pathname === '/install-success';
+  const isPublicPage = pathname === '/login' || pathname === '/reset-password' || pathname.startsWith('/survey/') || pathname === '/install-success' || pathname === '/privacy';
   const isFullScreenPage = pathname === '/super-admin' || pathname === '/slack-connected';
 
   useEffect(() => {

@@ -540,6 +540,12 @@ function LoginContent() {
             </p>
           </>
         )}
+
+        {(view === 'email' || view === 'signup') && (
+          <p style={{ fontSize: '0.75rem', textAlign: 'center', marginTop: '18px' }}>
+            <a href="/privacy" style={{ color: '#4B5563', textDecoration: 'underline' }}>Privacy</a>
+          </p>
+        )}
       </div>
     </div>
   );

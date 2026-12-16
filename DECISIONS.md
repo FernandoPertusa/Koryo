@@ -2,6 +2,12 @@
 
 Short log of decisions and why. Newest first.
 
+## 2026-12-16 — A privacy page that describes the software, with the operator's own contact
+
+`/privacy` says what every Koryo instance stores, who sees it and how long backups keep it. The
+contact address is `NEXT_PUBLIC_CONTACT_EMAIL`, not hardcoded, because each copy has its own
+operator. Emails now link to the instance that sent them.
+
 ## 2026-12-14 — Own visits are left out of analytics by IP
 
 `UMAMI_IGNORE_IP` (Umami's `IGNORE_IP`) lists addresses whose visits are not recorded. Why by IP and

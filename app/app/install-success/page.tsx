@@ -1,6 +1,7 @@
 'use client';
 import { useSearchParams } from 'next/navigation';
 import { Suspense } from 'react';
+import { CONTACT_EMAIL } from '../lib/contact';
 
 function SuccessContent() {
   const searchParams = useSearchParams();
@@ -54,7 +55,7 @@ function SuccessContent() {
             </p>
           </div>
 
-          {isReinstall && (
+          {isReinstall && CONTACT_EMAIL && (
             <div style={{
               background: '#FFFBEB', borderRadius: '12px', padding: '14px 18px',
               border: '1px solid #FDE68A', marginBottom: '32px',
@@ -62,7 +63,7 @@ function SuccessContent() {
             }}>
               <p style={{ color: '#92400E', fontSize: '0.8rem', margin: 0, lineHeight: 1.6 }}>
                 Need to set up Koryo for a different Slack workspace under the same company?
-                Email us at <a href="mailto:info@axon-apps.com" style={{ color: '#92400E', fontWeight: 600 }}>info@axon-apps.com</a> and we&apos;ll get you sorted.
+                Email us at <a href={`mailto:${CONTACT_EMAIL}`} style={{ color: '#92400E', fontWeight: 600 }}>{CONTACT_EMAIL}</a> and we&apos;ll get you sorted.
               </p>
             </div>
           )}
