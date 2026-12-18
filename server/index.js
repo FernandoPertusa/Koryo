@@ -12,6 +12,7 @@ const {
 const { computeInsights, trendAlerts, MIN_RESPONSES } = require('./insights');
 const { sampleSurveys } = require('./sample-data');
 const { escapeHtml } = require('./email-html');
+const { mailFrom } = require('./mail-from');
 const { cleanAnswers, missingAnswers } = require('./survey-answers');
 const { mapWithConcurrency } = require('./concurrency');
 const { buildAnalysisPrompt, analysisSchema, extractHeadline, finalizeSummary } = require('./analysis-prompt');
@@ -444,7 +445,7 @@ receiver.app.post('/api/auth/forgot-password', forgotPasswordRateLimit, async (r
     const user = result.rows[0];
     const resetLink = await createPasswordLink(user.id, 24);
     await mailer.sendMail({
-      from: `"Koryo" <${process.env.SMTP_USER}>`,
+      from: mailFrom(),
       to: user.email,
       subject: 'Reset your Koryo password',
       html: `
@@ -702,7 +703,7 @@ async function completeSlackInstall({ code, state }) {
         if (email) {
           const setupLink = await createPasswordLink(userId, 72);
           await mailer.sendMail({
-            from: `"Koryo" <${process.env.SMTP_USER}>`,
+            from: mailFrom(),
             to: email,
             subject: 'Welcome to Koryo — set your password',
             html: `
@@ -952,7 +953,7 @@ receiver.app.post('/api/super-admin/workspaces', requireAuth, requireSuperAdmin,
         if (u) {
           const setupLink = await createPasswordLink(u.id, 72);
           await mailer.sendMail({
-            from: `"Koryo" <${process.env.SMTP_USER}>`,
+            from: mailFrom(),
             to: u.email,
             subject: 'Welcome to Koryo — set your password',
             html: `
@@ -1414,7 +1415,7 @@ async function deliverSurvey(survey, workspaceId, requestedUserIds, deadline, re
 
     try {
       await mailer.sendMail({
-        from: `"Koryo" <${process.env.SMTP_USER}>`,
+        from: mailFrom(),
         to: user.email,
         subject: `💜 ${survey.title} — share your feedback`,
         html: `
@@ -2449,7 +2450,7 @@ receiver.app.post('/api/users/:id/send-setup-email', requireAuth, requireRole('h
     const roleLabel = u.app_role === 'hr_admin' ? 'HR Admin' : 'Polls Creator';
 
     await mailer.sendMail({
-      from: `"Koryo" <${process.env.SMTP_USER}>`,
+      from: mailFrom(),
       to: u.email,
       subject: 'Welcome to Koryo — set your password',
       html: `

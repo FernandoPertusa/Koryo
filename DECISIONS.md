@@ -2,6 +2,13 @@
 
 Short log of decisions and why. Newest first.
 
+## 2026-12-18 — Emails go through a sending service, with SMTP_FROM as the sender
+
+The mailbox host behind the demo's emails stopped answering for days, and with it password resets
+and email surveys. A sending service built for app emails is more reliable than a shared hosting
+mailbox, but logs in with a fixed user, not an address, so the sender is now `SMTP_FROM`. It
+falls back to `SMTP_USER`, so existing setups with a plain mailbox keep working unchanged.
+
 ## 2026-12-16 — Sample data is added on request and has no users
 
 Results stay empty until 5 people answer, so someone trying Koryo alone never saw them. An HR admin
