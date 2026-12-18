@@ -44,7 +44,8 @@ describe('password reset links', { skip: SKIP }, () => {
   let server, smtp;
   before(async () => {
     smtp = await startFakeSmtp();
-    server = await startServer({ env: smtp.env });
+    // Login and sender differ, as with a sending service like Resend
+    server = await startServer({ env: { ...smtp.env, SMTP_USER: 'resend', SMTP_FROM: 'info@example.test' } });
   });
   after(async () => {
     await server?.stop();
@@ -58,6 +59,7 @@ describe('password reset links', { skip: SKIP }, () => {
     const sent = await server.request('POST', '/api/auth/forgot-password', { body: { email } });
     assert.equal(sent.status, 200);
     const code = smtp.emails.at(-1).match(/reset-password\?token=([0-9a-f]{64})/)[1];
+    assert.match(smtp.emails.at(-1), /^From: "?Koryo"? <info@example\.test>$/m);
 
     const { rows } = await server.db.query('SELECT token FROM password_reset_tokens WHERE user_id = $1', [user.id]);
     assert.deepEqual(rows, [{ token: sha256(code) }]);
